@@ -1,274 +1,254 @@
 ---
-title: Interfaces and Abstractions
+title: Interfaces
+description: Interface contracts in ShardScript v0.7 — declaration syntax, allowed members, struct implementation, indexer contracts, the built-in IHashable/IComparable<T>/IIndexable<T> interfaces, and interface dispatch through CALLMETHODSYMBOL.
 ---
 
 ## Summary
 
-  An `interface` in ShardScript declares a named contract of methods and
-  properties that a class or struct must provide. Interfaces enable polymorphic programming:
-  code can be written against the abstraction rather than a concrete type, and the virtual
-  machine resolves the right implementation at runtime through `CALLINTERFACE`.
+An `interface` declares a named contract: methods, properties, and indexers that an implementing type must provide. ShardScript has no `class`, so a `struct` — the only user-defined type — is what implements interfaces, and a struct's base list may contain interfaces only. An interface has no base list of its own, no member bodies, and it may not declare fields, constructors, or operators. Its members are always public and virtual, and a call through an interface reference is dispatched at run time by a vtable slot carried by the `call` instruction (`CALLMETHODSYMBOL`).
 
 ## Syntax
 
-  Declare an interface with the `interface` keyword, then implement it by
-  listing it after the class base clause.
+| Form | Grammar |
+| --- | --- |
+| Declaration | `public interface Name { members }` |
+| Generic | `public interface Name<T> { members }` |
+| Constrained | `public interface Name<T> where T : IHashable { members }` |
+| Marker | `public interface Name;` |
+| Method contract | `func Name(parameter: Type) -> ReturnType;` |
+| Property contract | `Count -> int { get; }` or `Count -> int { get; set; }` |
+| Indexer contract | `Item[index: int] -> string { get; }` |
+| Implementation | `public struct Type : IFirst, ISecond { ... }` |
 
-// interface_syntax.shard
+An interface declaration takes **no base list**. Writing `interface IDerived : IBase` is a parse error (the parser reports `Expected interface body '{' or semicolon ';'`). Only the implementing struct writes `:` followed by one or more interface names.
+
 ```csharp
-// Interface declaration
-public interface IName
+public interface IWidget
 {
-    // Method contract — no body required.
-    func MethodName(parameter: Type) -> ReturnType;
-
-    // Property contract — accessor requirements only.
-    PropertyName: Type { get; }
-    ReadWriteProperty: Type { get; set; }
+    func Get() -> int;
+    Count -> int { get; set; }
+    Item[index: int] -> string { get; }
 }
 
-// Generic interface
-public interface IContainer<T>
-{
-    func GetValue() -> T;
-}
-
-// Interface extension
-public interface IDerived : IBase
-{
-    func Extra() -> void;
-}
-
-// Implementation
-public class Example : IName, IDisposable
-{
-    public func MethodName(parameter: Type) -> ReturnType
-    {
-        // implementation
-    }
-
-    public PropertyName: Type
-    {
-        get { return value; }
-    }
-
-    public ReadWriteProperty: Type
-    {
-        get { return value; }
-        set { value = value; }
-    }
-
-    public func Dispose() -> void
-    {
-        // cleanup
-    }
-}
-
-// Generic interface implementation
-public class IntBox : IContainer<int>
+public struct Widget : IWidget
 {
     public Value: int;
 
-    public func GetValue() -> int
+    public new(value: int)
+    {
+        this.Value = value;
+    }
+
+    public func Get() -> int
     {
         return this.Value;
     }
+
+    public Count -> int
+    {
+        get
+        {
+            return this.Value;
+        }
+        set
+        {
+            this.Value = value;
+        }
+    }
+
+    public Item[index: int] -> string
+    {
+        get
+        {
+            return "item";
+        }
+    }
+}
+```
+
+An interface member is written exactly like a struct member — same `func`, `->`, and `[index: Type]` syntax — but ends with `;` instead of a body. Members take their accessibility from the interface: the compiler forces every declared member to public and virtual regardless of the modifiers written.
+
+A declaration that ends with `;` instead of a body is a marker interface. It carries no members and is used only as a tag in a struct's base list.
+
+```csharp
+public interface ISerializable;
+
+public struct Packet : ISerializable
+{
+    public Size: int;
 }
 ```
 
 ## Parameters / Arguments
 
-| Construct | Required | Description |
-| --- | --- | ---
-| `interface name` | Yes | The declared contract name, conventionally prefixed with I. |
-| `base interfaces` | No | One or more interfaces that this interface extends, separated by commas. |
-| `method signatures` | No* | Methods without bodies define required behavior. *At least one member is typical. |
-| `property signatures` | No | Properties declare required getters and/or setters. |
-| `class : interfaces` | No | A class or struct lists every interface it implements after a colon. |
-| `generic interface` | No | An interface may declare type parameters and be implemented with concrete type arguments. |
+| Construct | Rules |
+| --- | --- |
+| `interface Name` | The contract name. Conventionally prefixed with `I`. |
+| `<T>`, `<K, V>` | Type parameters. A struct supplies concrete arguments when it implements the interface (`IContainer<int>`). |
+| `where T : ...` | Constraints on the interface's own type parameters, for example `where T : IHashable`. |
+| `: IFirst, ISecond` | On the **implementing struct** only. One or more interface names, comma-separated. Any entry that is not an interface is an error. |
+| Method contract | `func`, a name, a parameter list, `-> ReturnType`, and `;`. No body. |
+| Property contract | `Name -> Type { get; }` or `Name -> Type { get; set; }`. No accessor body and no `= initializer`. |
+| Indexer contract | `Name[index: Type] -> Type { get; }` or `{ get; set; }`. No accessor body. |
+| Implementing member | Must be an **instance** member whose name and signature match the contract. A matching `static` member does not satisfy the contract. |
 
-  **Generic interface implementation.** When a class or struct implements a generic
-  interface, it supplies concrete type arguments for every type parameter of that interface. The
-  compiler substitutes those arguments when matching the implementing members against the interface
-  contract. For example, `IContainer<int>` requires a method whose return
-  type is `int`, not the interface type parameter `T`.
+Signature matching substitutes the constructed interface's arguments into the contract before comparing. When a struct implements `IContainer<int>`, its `GetValue` must return `int`, not the interface's type parameter `T`. An unresolved type parameter on the contract side matches anything, so `func Clone() -> T` is satisfied by `func Clone() -> Self` on a struct that implements `ICloneable<Self>`.
 
-  Interface members are matched by **name and signature**. A class member is an
-  implementation candidate when its name, parameter types, and return type match the interface
-  member exactly. Access modifiers on the implementing member must make it callable through the
-  interface, which usually means `public`.
+Parameter **names** are not part of the match, and indexers are matched by return type and parameter types alone — an implementing indexer may carry any name.
 
 ## Returns
 
 | Expression | Result |
-| --- | ---
-| `value is Type` | `bool` — `true` if the runtime type of `value` is assignable to `Type`; otherwise `false`. |
-| `value as Type` | `Type` on success, or `null` if the conversion is not valid. For primitives this performs a numeric cast. |
-| `interfaceMember()` | The return type declared by the interface member, dispatched to the concrete implementation at runtime. |
+| --- | --- |
+| `receiver.Member(args)` | The return type declared by the interface method, dispatched to the implementing member. |
+| `receiver.Prop` | The type declared by the property contract. It is readable when the contract has a `get`. |
+| `receiver[index]` | The type declared by the indexer contract. |
+| `value is I` | `bool`. Compiles to `ISINSTANCE`, which checks the value's shape against `I`. |
+| `value as I?` | A widening to the nullable interface type. The compiler accepts it only when the value already implements `I`. |
+
+An interface reference is itself a value, so it can be stored in locals, fields, parameters, and return types, and widened to any other interface the concrete type also implements.
 
 ## Exceptions / Errors
 
-  - **Missing implementation** — A class claims to implement an interface but does not provide a matching public member for every method and property.
-  - **Signature mismatch** — The implementing member differs in parameter count, parameter types, or return type from the interface member.
-  - **Invalid base type** — Only interfaces may appear in the base list of an interface declaration. Classes and structs are not valid base interfaces.
-  - **Fields in interfaces** — Interfaces cannot contain fields; they may only declare methods, properties, indexers, and events.
-  - **Null dispatch** — Calling an interface method through a `null` reference throws at runtime.
-  - **Invalid cast result** — Using a failed `as`  result without a `null` check throws when the member is invoked on `null`.
+Every entry below is a compile-time error unless stated otherwise.
+
+| Trigger | Diagnostic |
+| --- | --- |
+| An interface declared anywhere but namespace scope | `Interfaces can only be declared inside Namespace` |
+| A field inside an interface | `Interfaces cannot contain fields` |
+| A method contract with a `{ ... }` body | `Method should not have a Body, as it's declared inside interface` |
+| A property or indexer accessor with a body | `Accessor should not have a Body, as it's declared inside interface` |
+| A `new(...)` constructor inside an interface | `Constructors cannot be declared inside an interface` |
+| An `operator` inside an interface | `Operators cannot be declared inside an interface` |
+| A property contract with an `= initializer` | `Property should not have an initializer, as it's declared inside interface` |
+| An interface base list (`interface IDerived : IBase`) | `Expected interface body '{' or semicolon ';'` |
+| A struct whose base entry is not an interface | `Base type must be an interface` |
+| A missing or mismatched implementing member | `Type '<X>' does not implement member '<member>' of interface '<I>'` |
+| An implementing method with no body | `Method should have a Body, as it's not marked as 'abstract'` |
+
+At run time, if a null receiver ever reaches interface dispatch, the machine raises a `RuntimeException` whose message is `NullReferenceException`. A non-nullable interface reference cannot be null, and the nullable flow analysis rejects a `T?` use that has not been proven non-null, so well-analyzed code cannot reach that path.
 
 ## Remarks
 
-  **Implicit interface implementation.** ShardScript resolves interface members by
-  matching name and signature. If a class declares `public func Area() -> double`
-  and implements `IShape` with the same `Area()`
-  signature, the compiler records the mapping automatically. There is currently no syntax for
-  explicit interface implementation (such as `func IShape.Area()`); all
-  implementations are name-based.
+**Only a struct implements an interface.** A struct lists every interface it implements after `:`; a base entry that resolves to a struct, enum, or delegate is rejected with `Base type must be an interface`. There is no class inheritance and no interface inheritance, so two interfaces can never be combined into a derived interface — a struct simply lists each one.
 
-  **Interface inheritance.** An interface can extend other interfaces, and a class that
-  implements the derived interface must satisfy every member from the entire inheritance chain.
-  Interface extension is linearized during binding, so diamond-shaped interface hierarchies are
-  resolved by member name; if two unrelated base interfaces declare the same member name with
-  different signatures, the implementing class must provide a member that matches each interface
-  independently, which is not possible without explicit implementation syntax.
+**What an interface may declare.** Methods (`func Name(...) -> T;`), properties (`Name -> T { get; }` / `{ get; set; }`), and indexers (`Name[index: T] -> U { get; }` / `{ get; set; }`). Indexer contracts are fully supported and are how `IIndexable<T>` is expressed. Fields, constructors, operators, property initializers, and any accessor or method body are rejected.
 
-  **Virtual dispatch.** Calls through an interface are emitted as
-  `CALLINTERFACE`, not a direct call. The VM pops the `this`
-  reference, looks up the concrete type, finds the implementation via the type's interface method
-  map, and invokes it. This is how two different classes implementing the same interface produce
-  different behavior from the same call site.
+**Contract matching.** Conformance is nominal: the struct names the interface in its base list, and the compiler then matches each contract member against the struct's instance members by name and signature (indexers by signature only). Properties match on their accessors, so an interface contract of `Name -> T { get; set; }` requires the struct to supply both a getter and a setter. Generic interfaces are matched after substituting their arguments, which is what lets a struct implement `IComparable<Self>`.
 
-  **Type tests and safe casts.** The `is` operator compiles to
-  `ISINSTANCE`, which checks assignability using the semantic model's type
-  table. The `as` operator compiles to `CASTINTERFACE`
-  for reference/interface casts; on failure it pushes `null` instead of
-  throwing. For primitive conversions (for example `7 as double`),
-  `as` performs a value cast rather than a reference cast.
+**Dispatch.** A call whose receiver's static type is an interface is emitted as `CALLMETHODSYMBOL` with an interface vtable slot; the pragmatic phase assigns one stable slot per interface member, and each type's shape records the implementing method for that slot. The virtual machine reads the receiver's concrete shape, looks up the slot, and invokes the implementation. The disassembler prints the slot as an operand — this line is from the `IIndexable<T>` example further down:
 
-<Info>
-Prefer `is` followed by `as` (or a guarded cast and
-  null check) over direct member access on an `as` result. This mirrors the
-  defensive pattern used for host callbacks and library-returned references.
-</Info>
+```text
+SS_0054:             call get_Count [slot 10] [ret 5]
+```
 
-  **Abstract classes.** The parser and semantic model reserve space for the
-  `abstract` modifier, but it is not currently enabled. You cannot mark a
-  class or method `abstract`; use an interface to express a pure contract
-  and a concrete base class with stub implementations as a temporary substitute.
+A call whose receiver's static type is the concrete struct is emitted as an ordinary direct call with no slot. That is the only difference between the two call sites — there is no separate `CALLINTERFACE` opcode.
 
-<Warning title="Abstract classes not yet implemented">
-Abstract classes and abstract methods are planned but not available in the current compiler. The
-  workaround is to declare a base class with default method bodies and override the behavior in
-  derived classes, or to use an interface when no shared implementation is needed.
+**Built-in interfaces.** These live in the root namespace and can be implemented by any struct.
+
+| Interface | Members | Notes |
+| --- | --- | --- |
+| `IDisposable` | `func Dispose() -> void;` | A `defer name: Type = expr;` calls `Dispose` when the enclosing scope exits. |
+| `IPrintable` | `func ToString() -> string;` | `print` and `println` accept any `IPrintable`. |
+| `IHashable` | `func GetHashCode() -> int;` | Conformed to by `bool`, `int`, `float`, `char`, `byte`, `nint`, and `string`. |
+| `IComparable<T>` | `func CompareTo(other: T) -> int;` | Returns a negative value, zero, or a positive value. Each of those primitives also implements `IComparable<itself>`. |
+| `IIndexable<T>` | `Count -> int { get; }` and `Name[index: int] -> T { get; }` | The index-based iteration contract used by `for x in source`. |
+| `IEnumerable<T>` | `func GetEnumerator() -> IEnumerator<T>;` | The enumerator-based iteration contract. |
+| `IEnumerator<T>` | `func MoveNext() -> bool;` and `Current -> T { get; }` | Produced by an `IEnumerable<T>` implementation. |
+| `IThrowable` | `message -> string { get; }` and `stack_trace -> string { get; set; }` | Implemented by a custom exception so it can be caught as `IThrowable`. |
+
+**Primitive conformance.** The primitives listed above satisfy both `IHashable` and `IComparable<Self>`, which is what makes a constrained generic such as `func CompareOf<T>(left: T, right: T) -> int where T : IComparable<T>` usable with `int`, `float`, `string`, `bool`, `char`, `byte`, and `nint`. A struct that declares neither conformance cannot satisfy those constraints.
+
+**Equality helper.** The root namespace exposes a generic `Equals(left, right) -> bool` function, valid for any `T : IComparable<T>`. It reports whether `left.CompareTo(right)` is zero and is also reachable as an extension, `left.Equals(right)`.
+
+**Indexed iteration.** `IIndexable<T>` is the interface behind index-based `for x in source` loops: it requires a `Count` property and a single-`int` indexer. A `for` over a value whose static type is `IIndexable<T>` reads `Count` once and then the indexer per element through the interface slots. An array and a range are handled by dedicated iteration paths instead, and a struct may also iterate structurally with a `Count` property plus an indexer without naming `IIndexable<T>`.
+
+**Type tests and casts.** `value is I` compiles to `ISINSTANCE` and `value as I?` to a nullable cast. Both resolve against the value's shape, which for a reference that the compiler holds in an interface slot is the interface shape. Check the interface (`value is IShape`) or widen to another interface (`value as IPrintable?`). To reach the concrete members, keep a reference typed as the concrete struct: an interface-typed expression cannot be narrowed back to a struct (`Cannot cast from 'IShape' to 'Circle'`), and a value the compiler holds in an interface slot reports the interface shape to `is`.
+
+<Warning>
+The standard framework libraries — collections, LINQ, streams, filesystem, math, HTTP, sockets — are not documented yet. Nothing on this page depends on them.
 </Warning>
 
 ## Examples
 
-  **Basic interface declaration and implementation.**
+A contract with a method, a read/write property, and an indexer, dispatched through an interface parameter:
 
-// interface_basic.shard
 ```csharp
 using stdio;
 
 namespace demo;
 
-// A simple geometric contract.
-public interface IShape
+public interface IWidget
 {
-    func Area() -> double;
-    Name: string { get; }
+    func Get() -> int;
+    Count -> int { get; set; }
+    Item[index: int] -> string { get; }
 }
 
-public class Circle : IShape
+public struct Widget : IWidget
 {
-    private radius: double;
-    private label: string;
+    public Value: int;
 
-    public init(radius: double, name: string)
+    public new(value: int)
     {
-        this.radius = radius;
-        this.label = name;
+        this.Value = value;
     }
 
-    public func Area() -> double
+    public func Get() -> int
     {
-        return 3.14159 * this.radius * this.radius;
+        return this.Value;
     }
 
-    public Name: string
+    public Count -> int
     {
-        get { return this.label; }
+        get
+        {
+            return this.Value;
+        }
+        set
+        {
+            this.Value = value;
+        }
     }
+
+    public Item[index: int] -> string
+    {
+        get
+        {
+            return "item";
+        }
+    }
+}
+
+public static func Show(item: IWidget) -> void
+{
+    println(item.Get());
+    println(item.Count);
+    item.Count = 9;
+    println(item.Count);
+    println(item[1]);
 }
 
 public static func Main() -> void
 {
-    c: Circle = new Circle(5.0, "unit circle");
-    println(c.Name + " area: " + c.Area());   // unit circle area: 78.53975
+    widget: Widget = new Widget(3);
+    Show(widget);
+
+    stored: IWidget = widget;
+    println(stored.Get());
 }
 ```
 
-  **Polymorphic dispatch through an interface.**
-
-// interface_dispatch.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public interface IGreeter
-{
-    func Greet() -> string;
-}
-
-public class Human : IGreeter
-{
-    private name: string;
-
-    public init(name: string)
-    {
-        this.name = name;
-    }
-
-    public func Greet() -> string
-    {
-        return "Hello, I'm " + this.name;
-    }
-}
-
-public class Robot : IGreeter
-{
-    private id: int;
-
-    public init(id: int)
-    {
-        this.id = id;
-    }
-
-    public func Greet() -> string
-    {
-        return "Beep-boop #" + this.id;
-    }
-}
-
-// Accept any IGreeter; the VM resolves the right implementation.
-public static func Announce(greeter: IGreeter) -> void
-{
-    println(greeter.Greet());
-}
-
-public static func Main() -> void
-{
-    alice: IGreeter = new Human("Alice");
-    r2: IGreeter = new Robot(42);
-
-    Announce(alice);   // Hello, I'm Alice
-    Announce(r2);      // Beep-boop #42
-}
+```text
+3
+3
+9
+item
+9
 ```
 
-  **Implementing multiple interfaces.**
+Implementing several interfaces and passing the same object at each interface type:
 
-// interface_multiple.shard
 ```csharp
 using stdio;
 
@@ -276,7 +256,7 @@ namespace demo;
 
 public interface INameable
 {
-    Name: string { get; }
+    Name -> string { get; }
 }
 
 public interface ICountable
@@ -284,30 +264,27 @@ public interface ICountable
     func Count() -> int;
 }
 
-public class Tag : INameable, ICountable
+public struct Tag : INameable, ICountable
 {
-    private label: string;
-    private clicks: int;
+    public Label: string;
+    public Clicks: int;
 
-    public init(label: string)
+    public Name -> string
     {
-        this.label = label;
-        this.clicks = 0;
-    }
-
-    public func Click() -> void
-    {
-        this.clicks = this.clicks + 1;
-    }
-
-    public Name: string
-    {
-        get { return this.label; }
+        get
+        {
+            return this.Label;
+        }
     }
 
     public func Count() -> int
     {
-        return this.clicks;
+        return this.Clicks;
+    }
+
+    public func Click() -> void
+    {
+        this.Clicks = this.Clicks + 1;
     }
 }
 
@@ -323,160 +300,83 @@ public static func PrintCount(item: ICountable) -> void
 
 public static func Main() -> void
 {
-    tag: Tag = new Tag("urgent");
+    tag: Tag = new Tag();
+    tag.Label = "urgent";
     tag.Click();
     tag.Click();
 
-    PrintName(tag);    // urgent
-    PrintCount(tag);   // 2
+    PrintName(tag);
+    PrintCount(tag);
 }
 ```
 
-  **Interface extension.**
+```text
+urgent
+2
+```
 
-// interface_extension.shard
+An indexer contract with `IIndexable<T>`, iterated both directly and through the interface:
+
 ```csharp
 using stdio;
 
 namespace demo;
 
-public interface IReadable
+public struct Digits : IIndexable<int>
 {
-    func Read() -> string;
-}
+    public Items: int[];
 
-public interface IReadWrite : IReadable
-{
-    func Write(data: string) -> void;
-}
-
-public class Buffer : IReadWrite
-{
-    private data: string;
-
-    public init()
+    public Count -> int
     {
-        this.data = "";
+        get
+        {
+            return this.Items.Length;
+        }
     }
 
-    public func Read() -> string
+    public Item[index: int] -> int
     {
-        return this.data;
-    }
-
-    public func Write(data: string) -> void
-    {
-        this.data = data;
+        get
+        {
+            return this.Items[index];
+        }
     }
 }
 
-public static func Main() -> void
+public static func Total(source: IIndexable<int>) -> int
 {
-    buffer: Buffer = new Buffer();
-    rw: IReadWrite = buffer;
-
-    rw.Write("hello");
-    println(rw.Read());   // hello
-
-    // Upcast to the base interface.
-    r: IReadable = rw;
-    println(r.Read());    // hello
-}
-```
-
-  **Using `is` and `as`.**
-
-// interface_is_as.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public interface IShape
-{
-    func Area() -> double;
-}
-
-public class Circle : IShape
-{
-    public Radius: double;
-
-    public init(radius: double)
+    sum: int = 0;
+    for value in source
     {
-        this.Radius = radius;
+        sum = sum + value;
     }
 
-    public func Area() -> double
-    {
-        return 3.14159 * this.Radius * this.Radius;
-    }
-}
-
-public class Square : IShape
-{
-    public Side: double;
-
-    public init(side: double)
-    {
-        this.Side = side;
-    }
-
-    public func Area() -> double
-    {
-        return this.Side * this.Side;
-    }
-}
-
-public static func Describe(shape: IShape) -> void
-{
-    if (shape is Circle)
-    {
-        c: Circle = shape as Circle;
-        println("circle radius " + c.Radius + ", area " + c.Area());
-    }
-    else if (shape is Square)
-    {
-        s: Square = shape as Square;
-        println("square side " + s.Side + ", area " + s.Area());
-    }
-    else
-    {
-        println("unknown shape, area " + shape.Area());
-    }
-}
-
-public static func TryBox(shape: IShape) -> void
-{
-    // Safe cast returns null when the conversion is invalid.
-    box: Square = shape as Square;
-
-    if (box != null)
-    {
-        println("cast succeeded: side " + box.Side);
-    }
-    else
-    {
-        println("cast failed");
-    }
+    return sum;
 }
 
 public static func Main() -> void
 {
-    Describe(new Circle(2.0));   // circle radius 2, area 12.56636
-    Describe(new Square(3.0));   // square side 3, area 9
+    digits: Digits = new Digits();
+    digits.Items = [4, 5, 6];
 
-    TryBox(new Circle(1.0));     // cast failed
-    TryBox(new Square(4.0));     // cast succeeded: side 4
+    for value in digits
+    {
+        println(value);
+    }
 
-    // Primitive cast with 'as'.
-    whole: int = 9.5 as int;
-    println(whole);              // 9
+    println(Total(digits));
 }
 ```
 
-  **Implementing a generic interface.**
+```text
+4
+5
+6
+15
+```
 
-// interface_generic_implementation.shard
+A generic interface with two concrete implementations:
+
 ```csharp
 using stdio;
 
@@ -487,7 +387,7 @@ public interface IContainer<T>
     func GetValue() -> T;
 }
 
-public class IntBox : IContainer<int>
+public struct IntBox : IContainer<int>
 {
     public Value: int;
 
@@ -497,7 +397,7 @@ public class IntBox : IContainer<int>
     }
 }
 
-public class StringBox : IContainer<string>
+public struct StringBox : IContainer<string>
 {
     public Value: string;
 
@@ -507,191 +407,161 @@ public class StringBox : IContainer<string>
     }
 }
 
-public static func PrintValue<T>(box: IContainer<T>) -> void
+public static func ReadInt(box: IContainer<int>) -> int
 {
-    println(box.GetValue());
+    return box.GetValue();
+}
+
+public static func ReadString(box: IContainer<string>) -> string
+{
+    return box.GetValue();
 }
 
 public static func Main() -> void
 {
-    intBox: IContainer<int> = new IntBox();
+    intBox: IntBox = new IntBox();
     intBox.Value = 42;
-    PrintValue(intBox);
+    println(ReadInt(intBox));
 
-    stringBox: IContainer<string> = new StringBox();
+    stringBox: StringBox = new StringBox();
     stringBox.Value = "hello";
-    PrintValue(stringBox);
+    println(ReadString(stringBox));
 }
 ```
 
-  **Generic interface with `Self`.**
+```text
+42
+hello
+```
 
-// interface_generic_self.shard
+Implementing `IHashable` and `IComparable<T>` so the struct works with constrained generics:
+
 ```csharp
 using stdio;
 
 namespace demo;
 
-public interface ICloneable<T>
+public struct Score : IHashable, IComparable<Score>
 {
-    func Clone() -> T;
+    public Points: int;
+
+    public func GetHashCode() -> int
+    {
+        return this.Points;
+    }
+
+    public func CompareTo(other: Score) -> int
+    {
+        if (this.Points < other.Points)
+        {
+            return -1;
+        }
+
+        if (this.Points > other.Points)
+        {
+            return 1;
+        }
+
+        return 0;
+    }
 }
 
-public class Foo : ICloneable<Self>
+public static func HashOf<T>(value: T) -> int where T : IHashable
 {
-    public Value: int;
+    return value.GetHashCode();
+}
 
-    public func Clone() -> Self
-    {
-        result: Self = new Foo();
-        result.Value = this.Value;
-        return result;
-    }
+public static func CompareOf<T>(left: T, right: T) -> int where T : IComparable<T>
+{
+    return left.CompareTo(right);
 }
 
 public static func Main() -> void
 {
-    original: Foo = new Foo();
-    original.Value = 10;
+    low: Score = new Score();
+    low.Points = 3;
 
-    copy: Foo = original.Clone();
-    println(copy.Value);
+    high: Score = new Score();
+    high.Points = 8;
+
+    println(HashOf(low));
+    println(CompareOf(low, high));
+    println(CompareOf(high, low));
+    println(low.Equals(high));
 }
 ```
 
-  **Common mistake: non-public implementation.**
+```text
+3
+-1
+1
+false
+```
 
-// interface_accessibility.shard
+Implementing `IDisposable` so a `defer` releases the value at scope exit:
+
 ```csharp
 using stdio;
 
 namespace demo;
 
-public interface ILogger
+public struct Timer : IDisposable
 {
-    func Log(message: string) -> void;
-}
+    public Label: string;
+    public static Stopped: int;
 
-public class QuietLogger : ILogger
-{
-    // ERROR: this must be public to satisfy ILogger.
-    // private func Log(message: string) -> void
-    // {
-    //     println(message);
-    // }
-
-    public func Log(message: string) -> void
+    public new(label: string)
     {
-        println(message);
-    }
-}
-
-public static func Main() -> void
-{
-    logger: ILogger = new QuietLogger();
-    logger.Log("visible");   // visible
-}
-```
-
-  **Common mistake: assigning without a null check after `as`.**
-
-// interface_null_check.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public interface IShape
-{
-    func Area() -> double;
-}
-
-public class Circle : IShape
-{
-    public Radius: double;
-
-    public init(radius: double)
-    {
-        this.Radius = radius;
-    }
-
-    public func Area() -> double
-    {
-        return 3.14159 * this.Radius * this.Radius;
-    }
-}
-
-public static func Main() -> void
-{
-    shape: IShape = new Circle(1.0);
-
-    // Safe, because the guard prevents null dereference.
-    if (shape is Circle)
-    {
-        c: Circle = shape as Circle;
-        println(c.Radius);
-    }
-
-    // UNSAFE: this would compile but throw at runtime if shape were not a Circle.
-    // bad: Circle = shape as Circle;
-    // println(bad.Radius);
-}
-```
-
-  **Standard-library interface example: `IDisposable`.**
-
-// interface_disposable.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public class FileHandle : IDisposable
-{
-    private path: string;
-    private opened: bool;
-
-    public init(path: string)
-    {
-        this.path = path;
-        this.opened = true;
-        println("opened " + path);
+        this.Label = label;
+        println("start " + label);
     }
 
     public func Dispose() -> void
     {
-        if (this.opened)
-        {
-            this.opened = false;
-            println("closed " + this.path);
-        }
+        Timer.Stopped = Timer.Stopped + 1;
+        println("stop " + this.Label);
     }
 }
 
 public static func Main() -> void
 {
-    // defer calls Dispose when the scope exits.
-    defer handle: FileHandle = new FileHandle("data.txt");
-    println("working...");
-
-    // Output:
-    //   opened data.txt
-    //   working...
-    //   closed data.txt
+    defer timer: Timer = new Timer("loop");
+    println("working");
+    println(Timer.Stopped);
 }
 ```
 
+```text
+start loop
+working
+0
+stop loop
+```
+
+<Note>
+A custom exception is a struct that implements `IThrowable`: it must provide a `message -> string { get; }` property and a `stack_trace -> string { get; set; }` property. Throw it with `throw new MyError(...);` and catch it as `catch error: IThrowable`.
+</Note>
+
 ## See also
 
-  - [`classes`](/syntax/object-oriented/classes) — declaring classes that can implement interfaces.
-  - [`generics`](/syntax/object-oriented/generics) — generic types and type parameters.
-  - [`generic-constraints`](/syntax/object-oriented/generic-constraints) — restricting type parameters to interfaces.
-  - [`self-type`](/syntax/object-oriented/self-type) — referring to the enclosing type in interface implementations.
+- [Structs](/syntax/object-oriented/structs) — the only user-defined type, and the type that implements interfaces.
+- [Methods](/syntax/object-oriented/methods) — the method declaration that satisfies a method contract.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — the `Name -> Type { get; set; }` form used by property contracts.
+- [Constructors](/syntax/object-oriented/constructors) — `new(...)` bodies, which interfaces may not declare.
+- [Generics](/syntax/object-oriented/generics) — type parameters on an interface and their substitution at implementation.
+- [Generic Constraints](/syntax/object-oriented/generic-constraints) — `where T : IHashable` and `where T : IComparable<T>`.
+- [Self Type](/syntax/object-oriented/self-type) — supplying the implementing type, as in `ICloneable<Self>`.
+- [Deferred Execution](/syntax/control-flow/deferred-execution) — `defer`, which drives `IDisposable.Dispose`.
+- [Virtual Machine](/implementation-details/virtual-machine) — how an interface slot is resolved against a receiver's shape.
+- [Bytecode](/implementation-details/bytecode) — the `call` instruction and its slot and return-slot operands.
 
 ## Source
 
-  Interface parsing and semantic validation are implemented in
-  `ShardScript/src/parsing/SourceParser.cpp` and
-  `ShardScript/src/semantic/SemanticValidator.cpp`. Generic interface substitution
-  is handled by `SubstituteInterfaceType` in
-  `ShardScript/src/semantic/SemanticValidator.cpp`.
+- Interface parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp) (`read_interface_declaration`)
+- Member restrictions and virtual/public marking: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
+- Base-list binding and conformance: [`ShardScript/src/semantic/TypeBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/TypeBinder.cpp), [`ShardScript/src/semantic/SemanticModel.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SemanticModel.cpp)
+- Built-in interfaces: [`ShardScript/src/semantic/components/Interfaces.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Interfaces.cpp), [`ShardScript/src/semantic/components/Enumerables.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Enumerables.cpp)
+- Primitive `IHashable` / `IComparable<T>` conformance and `Equals`: [`ShardScript/src/semantic/components/PrimitiveHashAndCompare.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/PrimitiveHashAndCompare.cpp), [`ShardScript/src/semantic/components/Equality.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Equality.cpp)
+- Interface vtable slots and emission: [`ShardScript/src/pragmatic/PragmaticAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PragmaticAnalyzer.cpp), [`ShardScript/src/compilation/ByteCodeEmitter.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter.cpp)
+- Dispatch at run time: [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)
+- Tests: [`ShardScript/tests/semantic`](https://github.com/Rikitav/ShardScript/tree/master/tests/semantic)

@@ -1,245 +1,175 @@
 ---
 title: Installation
+description: Install the ShardScript 0.7.0 interpreter on Windows or Linux, place its native libraries where the interpreter looks for them, and verify the install.
 ---
 
-Getting ShardScript running is a three-piece affair: the `shard` interpreter
-  (which includes the compiler, the virtual machine, and the event loop), the
-  **Standard Shards Collection** of dynamic libraries, and — for dependency management —
-  the `geode` package manager (in development). This guide walks through
-  installing the interpreter and shards, configuring library paths, and wiring editors to the language
-  server.
+## Prerequisites
 
-## Install from a Release
+- A 64-bit Windows 10/11 or Linux machine. The published archives are built for x86-64.
+- A terminal: PowerShell on Windows, Bash on Linux.
+- Write access to the directory you install into, and permission to change your `PATH`.
+- No C++ toolchain. The interpreter already contains the compiler, the virtual machine, and the event loop.
 
-  Prebuilt binaries are published for Windows and Linux on the
-  [0.5.1 release](https://github.com/Rikitav/ShardScript/releases/tag/0.5.1)
-  page. The installer scripts below download the matching archive and extract it into a system-wide directory.
-  The `SHARDSCRIPT` environment variable is created for tooling convenience, but the
-  interpreter itself does not consult it when locating standard shards.
+<Note>
+This page describes **0.7.0** only. Directory layouts, flag names, and the interactive console changed between 0.6 and 0.7.0, so older instructions and older archives will not match what you see here.
+</Note>
 
-<h3 className="font-space text-lg font-semibold text-text-primary mb-3 mt-6">Windows</h3>
+## Goal
 
-  The PowerShell installer extracts the Windows archive into
-  `%ProgramFiles%\ShardScript` and creates the
-  `%SHARDSCRIPT%` environment variable.
+By the end of this guide you will have `shard` on your `PATH`, an interpreter that reports version `0.7.0`, and the native libraries a program needs either inside the `system` folder the interpreter scans or listed with `--library`. You will also have run a script and checked a file for errors without running it.
 
-// install-windows.ps1
+## Step-by-Step Instructions
+
+**1. Download the release archive.**
+
+Grab the archive for your platform from the [ShardScript releases page](https://github.com/Rikitav/ShardScript/releases):
+
+- Windows: `shardscript-0.7.0-windows.zip`
+- Linux: `shardscript-0.7.0-linux.tar.gz`
+
+**2. Extract it into a directory you own.**
+
+Windows:
+
 ```powershell
-# Option A: one-liner (run in an elevated PowerShell window)
-irm https://shardscript-lang.github.io/shardscript-info/install-shardscript.ps1 | iex
-
-# Option B: download the script first so you can inspect it
-Invoke-WebRequest -Uri "https://shardscript-lang.github.io/shardscript-info/install-shardscript.ps1" -OutFile "install-shardscript.ps1"
-.\install-shardscript.ps1
-
-# Optional: also add the install directory to your machine PATH
-.\install-shardscript.ps1 -AddToPath
-
-# One-liner with PATH registration
-& ([scriptblock]::Create((irm https://shardscript-lang.github.io/shardscript-info/install-shardscript.ps1))) -AddToPath
+Expand-Archive -Path .\shardscript-0.7.0-windows.zip -DestinationPath "$env:LOCALAPPDATA\ShardScript" -Force
 ```
 
-  After the script finishes, open a new terminal. The interpreter will be located at
-  `%ProgramFiles%\ShardScript\shard.exe` and the standard shards will be in the
-  `system` folder beside it.
+Linux:
 
-<h3 className="font-space text-lg font-semibold text-text-primary mb-3 mt-6">Linux</h3>
-
-  The Bash installer extracts the Linux archive into `/opt/shardscript`, symlinks
-  `shard` into `/usr/local/bin` so it is on the default PATH,
-  and writes `SHARDSCRIPT` to `/etc/profile.d/shardscript.sh`
-  for all users.
-
-// install-linux.sh
 ```bash
-# Option A: one-liner (run as root or with sudo)
-curl -fsSL https://shardscript-lang.github.io/shardscript-info/install-shardscript.sh | sudo bash
-
-# Option B: download the script first so you can inspect it
-curl -fsSL https://shardscript-lang.github.io/shardscript-info/install-shardscript.sh -o install-shardscript.sh
-sudo bash install-shardscript.sh
+mkdir -p "$HOME/.local/share/shardscript"
+tar -xzf shardscript-0.7.0-linux.tar.gz -C "$HOME/.local/share/shardscript"
+chmod +x "$HOME/.local/share/shardscript/shard"
 ```
 
-  After the script finishes, open a new terminal or run
-  `source /etc/profile.d/shardscript.sh`. The interpreter will be located at
-  `/opt/shardscript/shard`, the standard shards will be in
-  `/opt/shardscript/system`, and the `shard` command will be
-  available from any prompt.
+A per-user directory is enough. The interpreter locates its libraries relative to its own executable path, not a fixed system location, so `%ProgramFiles%` and `/opt` are only worth the elevation if you want the install shared by every account on the machine.
 
-<Info title="What the scripts do">
-Both installers require root/Administrator privileges because they write to system directories. They
-  download `shardscript-0.5.1-windows.zip` or
-  `shardscript-0.5.1-linux.tar.gz` from the
-  [0.5.1 release](https://github.com/Rikitav/ShardScript/releases/tag/0.5.1),
-  extract the archive, set `SHARDSCRIPT` to the install root, and make the
-  `shard` command available. The Windows script optionally appends the install root to
-  machine `PATH`; the Linux script creates a symlink in
-  `/usr/local/bin` instead.
-</Info>
+**3. Add the directory to `PATH`.**
 
-## The shard Command Line
+Windows, per user:
 
-  The `shard` binary is the friendly front-end for the
-  `ShardScript.Interpreter`. After installation you can run scripts, start the REPL, or
-  decompile bytecode. See `The shard CLI` in the Build Your Project section for the full
-  command reference.
+```powershell
+[Environment]::SetEnvironmentVariable("PATH", "$env:PATH;$env:LOCALAPPDATA\ShardScript", "User")
+```
 
-## The Standard Shards Collection
+Linux, for the current shell and every future one:
 
-  ShardScript has no monolithic standard library. Instead the **Standard Shards Collection**
-  ships each subsystem as its own DLL — a *shard*. At startup the interpreter auto-loads every
-  shard from its `system/` directory, so a script can simply
-  `using` the ones it needs. The collection currently includes:
+```bash
+echo 'export PATH="$HOME/.local/share/shardscript:$PATH"' >> "$HOME/.bashrc"
+export PATH="$HOME/.local/share/shardscript:$PATH"
+```
 
-<CardGroup cols={2}>
-  <Card title="stdio" icon="box">
-    Console I/O: print, println, input, cursor control
-  </Card>
-  <Card title="collections" icon="box">
-    List&lt;T&gt;, Dictionary&lt;K,V&gt;, Stack&lt;T&gt;, Queue&lt;T&gt;
-  </Card>
-  <Card title="strings" icon="box">
-    String manipulation and formatting
-  </Card>
-  <Card title="math" icon="box">
-    Math functions; math.random for RNG
-  </Card>
-  <Card title="json" icon="box">
-    JSON parsing and serialization
-  </Card>
-  <Card title="net" icon="box">
-    HTTP client/server and TCP sockets (http.shard.dll and socket.shard.dll register under net)
-  </Card>
-  <Card title="time" icon="box">
-    DateTime, TimeSpan, and clock operations
-  </Card>
-  <Card title="linq" icon="box">
-    Select, Where, OrderBy over IEnumerable
-  </Card>
-  <Card title="async" icon="box">
-    Task, TaskCompletionSource, cancellation
-  </Card>
-  <Card title="streams" icon="box">
-    Stream-based I/O
-  </Card>
-  <Card title="filesystem" icon="box">
-    File, directory, and path operations
-  </Card>
-  <Card title="environment" icon="box">
-    Environment variable access
-  </Card>
-  <Card title="interop" icon="box">
-    Native library calls and marshalling (cinterop.dll)
-  </Card>
-  <Card title="debug" icon="box">
-    typeof, sizeof, PrintGcInfo
-  </Card>
-  <Card title="reflection" icon="box">
-    Type, method, and field inspection
-  </Card>
-  <Card title="subprocess" icon="box">
-    Spawn and manage child processes
-  </Card>
-</CardGroup>
+Open a new terminal before continuing so the change is visible to it.
 
-<Tip title="Scope control">
-Pass `--no-std` to skip auto-loading the `system/`
-  directory entirely, then add only the shards you trust with `-l`. Combined with
-  the symbol-injection model, this lets the host control exactly which APIs a script can reach.
-</Tip>
+**4. Inspect the layout.**
 
-## Optional Third-Party Shards
+The archive mirrors the build output directory: everything is laid out flat at the archive root, in the directory you extracted it into.
 
-  The framework repository also builds several optional shards in
-  `third_party/`. These are not loaded by default and must be referenced explicitly
-  with `-l` or copied into the host&apos;s shard search path.
+```text
+<install dir>/
+|-- shard                  shard.exe on Windows
+|-- ShardScript.dll        libShardScript.so on Linux
+|-- Collections.dll        libCollections.so
+|-- Linq.dll               libLinq.so
+|-- Streams.dll            libStreams.so
+`-- FileSystem.dll         libFileSystem.so
+```
 
-<CardGroup cols={2}>
-  <Card title="raylib" icon="box">
-    2D/3D graphics, windowing, input, audio (optional third-party shard)
-  </Card>
-  <Card title="Database" icon="box">
-    SQLite3 connection and command execution (optional third-party shard)
-  </Card>
-  <Card title="terminality" icon="box">
-    Terminal UI host and controls (optional third-party shard)
-  </Card>
-</CardGroup>
+`shard` is the executable. `ShardScript` is the core runtime it links against. The remaining files are the framework libraries built from `ShardScript.Framework`.
 
-## Library Paths and Package Management
+There is no `system` folder in the archive, and that matters for the next step.
 
-  After installation the standard shards live in a `system/` folder next to the
-  interpreter. For details on how the interpreter discovers libraries, how to load extra shards, and the
-  planned `%SHARDSCRIPT%` layout, see `Library Search Paths`.
+<Note>
+The framework libraries themselves are not documented on this site yet. The pages here cover the language, the CLI, and the native C++ library SDK, not individual framework library surfaces.
+</Note>
 
-  Dependency management is handled by `geode`, the planned package manager. See
-  `Package Management with Geode` for setup instructions and the planned CLI verbs.
+**5. Put the libraries where the interpreter looks.**
 
-## Editor Integration
+At startup, `shard` adds every `.dll` (Windows) or `.so` (Linux) that sits directly inside a `system` folder next to the executable. Create that folder and move the framework libraries into it:
 
-  ShardScript includes a Language Server (the `lsp` binary, built from
-  `ShardScript.LspServer`) that speaks the Language Server Protocol over stdio.
-  Editors connect to it like any other LSP server.
+Windows, from the install directory:
 
-<Warning title="In development and Win32-only">
-The language server builds and runs on Windows today. Linux/Unix support is not yet implemented, and
-  the server is still rough — expect missing diagnostics and incomplete completions.
-</Warning>
+```powershell
+New-Item -ItemType Directory -Force .\system | Out-Null
+Move-Item Collections.dll, Linq.dll, Streams.dll, FileSystem.dll .\system\
+```
 
-<Info title="No first-party extensions yet">
-There are no packaged Zed, VS Code, or Neovim extensions published today. Each editor is wired to the
-  `lsp` binary manually as a generic LSP server; some editors may also need a small
-  file-type association for `.shard` files.
-</Info>
+Linux, from the install directory:
 
-<h3 className="font-space text-lg font-semibold text-text-primary mb-3 mt-6">Neovim</h3>
+```bash
+mkdir -p system
+mv libCollections.so libLinq.so libStreams.so libFileSystem.so system/
+```
 
-  With `nvim-lspconfig`, register a custom server pointing at the binary:
+Leave `shard` and the core runtime where they are: the core library is a dependency of both the interpreter and the framework libraries, so it does not belong in `system`. Windows resolves it from the executable's directory; on Linux, export `LD_LIBRARY_PATH="$HOME/.local/share/shardscript:$LD_LIBRARY_PATH"` so `libShardScript.so` is found.
 
-// init.lua
-```lua
--- Neovim: register the ShardScript language server via lspconfig
-local configs = require('lspconfig.configs')
-local util    = require('lspconfig.util')
+If you would rather not move anything, pass each library explicitly with `--library` on every run instead; the two mechanisms are alternatives, not a sequence. Steps for that are in [The shard CLI and Interactive Console](/getting-started/cli-and-repl).
 
-configs.shardscript = {
-  default_config = {
-    cmd = { '/absolute/path/to/lsp' },
-    filetypes = { 'shard' },
-    root_dir = util.find_git_ancestor,
-  },
+**6. Run a program.**
+
+Create `hello.shard`:
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    println("Hello, World!");
 }
-
-require('lspconfig').shardscript.setup( )
 ```
 
-<h3 className="font-space text-lg font-semibold text-text-primary mb-3 mt-6">VS Code and Zed</h3>
+Then run it:
 
-  VS Code needs a client extension to launch an arbitrary server; use a generic LSP-client extension (or
-  a tiny generated extension) configured to spawn `lsp` for
-  `.shard` files. In Zed, register the binary under the
-  `lsp` key in your settings and associate it with the ShardScript language. In both
-  cases the server itself is the same `lsp` binary — only the hosting glue differs.
+```bash
+shard hello.shard
+```
 
-<Tip title="You are set up">
-With `shard` installed, the standard shards in `system/`,
-  and your editor wired to the language server, you have the core toolchain. Geode and additional SDKs are
-  in development. Head to `Hello World` to run your first program.
-</Tip>
+`println` comes from `stdio`, which the interpreter registers itself. It needs no library file, so it works even on an install where step 5 was skipped.
+
+**7. Check a file without running it.**
+
+```bash
+shard --lint hello.shard
+```
+
+`--lint` parses and analyzes the file, prints any diagnostics, and then exits instead of generating bytecode or running `Main`. Silence plus exit code `0` means the file passed the checks.
+
+## Verification
+
+Run these four checks:
+
+1. `shard --help` prints `ShardScript interpreter v0.7.0` and a usage line.
+2. `shard hello.shard` prints `Hello, World!`.
+3. `shard --lint hello.shard` prints nothing and exits `0`.
+4. The `system` folder next to the executable contains the libraries you moved there. Skip this check if you load them with `--library` instead.
+
+To read the exit code of the last run, use `echo $?` in Bash or `echo $LASTEXITCODE` in PowerShell.
 
 ## Troubleshooting
 
-  - ** `shard` is not recognized after installation. **  On Windows make sure the install directory is on your machine PATH, or restart your terminal after the installer finishes. On Linux run `source /etc/profile.d/shardscript.sh` or open a new shell.
-  - **Standard shards are missing.** Verify that a  `system/` folder exists next to the `shard` executable and contains the DLLs or shared objects.
-  - **Linux installer fails.** The Bash installer must run as root or with `sudo` because it writes to `/opt` and creates a symlink in `/usr/local/bin`.
-  - **Language server does not start.** The `lsp`  binary is separate from the interpreter. Make sure it is built and that the editor configuration points to its absolute path.
+- **`shard` is not recognized.** The `PATH` change has not reached this shell. Open a new terminal, or re-link the directory into the current one before retrying.
+- **`Error: Source file not found 'main.shard'.`** The positional argument matched no file. Positional arguments are glob patterns expanded by the interpreter itself, so a name that exists but is spelled differently still fails. Check the path relative to the directory you ran `shard` from.
+- **A framework type is unknown even though its file sits next to `shard`.** Only the `system` subfolder is scanned automatically. Move the file into `system`, or add it with `--library <path>`.
+- **`Library not found: <path>`.** A `--library` path that does not exist aborts the run. Use an absolute path, or one relative to the current directory.
+- **`error: ...` followed by a code excerpt.** These are compile-time diagnostics; the run never starts and the exit code is `1`. The format is the diagnostic severity, the message, then the location and the offending line:
+
+  ```text
+  error: Type mismatch: expected 'int' but got 'string'
+   --> hello.shard:5:5
+      |
+    5 |     value: int = "text";
+      |     ^^^^^^^^^^^^^^^^^^^^
+  ```
+
+- **`Unhandled exception: ...`.** The program started and an exception escaped the entry point. The exit code is `1`. See [Exceptions](/syntax/control-flow/exceptions) for the `catch` syntax and for the `try <expr>` prefix that propagates a throwing call explicitly.
+- **`Nothing to do. Run with --help to see usage.`** No source file was passed and the interactive console was not requested. This is not an error; the exit code is `0`.
+- **`Permission denied` on Linux.** A zip-based transfer can drop the executable bit. Restore it with `chmod +x shard`.
+- **`error while loading shared libraries: libShardScript.so` on Linux.** The dynamic loader cannot see the install directory. Add it with `export LD_LIBRARY_PATH="$HOME/.local/share/shardscript:$LD_LIBRARY_PATH"` and run `shard` from that environment.
 
 ## See also
 
-  - `Hello World` — write and run your first ShardScript program.
-  - `Building from Source` — compile the interpreter and standard shards yourself.
-  - `Runtime Architecture` — how the compiler, VM, and event loop work together.
-  - `The shard CLI` — command-line reference for the interpreter.
-  - `Project Configuration` — organizing source files and compiler options.
-  - `Library Search Paths` — how the interpreter discovers shards at startup.
-  - `Package Management with Geode` — resolving and publishing shard packages.
+- [The shard CLI and Interactive Console](/getting-started/cli-and-repl) — every flag, the exit codes, and the interactive console.
+- [Hello World](/getting-started/hello-world) — write and run a first program.
+- [Building from Source](/getting-started/building-from-source) — build the interpreter and the framework libraries yourself.
+- [Runtime Architecture](/getting-started/runtime-architecture) — how the compiler, the virtual machine, and the event loop fit together.

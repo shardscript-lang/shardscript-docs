@@ -1,285 +1,335 @@
 ---
-title: Build Setup & CMake Integration
+title: Set Up a Library Build
+description: Build a C++ ShardScript native library with CMake, either as an in-tree framework library or as a standalone out-of-tree project, and load the result in the interpreter.
 ---
 
-A ShardScript native library is any shared library that exports the two C-linkage symbols
-  `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be
-  built from one or more C++ source files, inside the ShardScript.Framework tree or in a completely
-  separate project. This guide focuses on the standalone-directory case: writing a normal CMake target,
-  locating the ShardScript headers, linking against the ShardScript shared library, choosing an output
-  directory, and loading the result at runtime.
+A native library is an ordinary shared library — `.dll` on Windows, `.so` on Linux, `.dylib` on macOS — that exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one C++ source file or many, and it can live inside the ShardScript repository or in a completely separate project. This guide covers both project flavours: the in-tree framework layout, which reuses the engine's build, and a standalone project, which locates the engine through a finder module.
 
 ## Prerequisites
 
-  - CMake 3.20 or later and a C++20 toolchain (MSVC on Windows, GCC or Clang on Linux, Clang on macOS).
-  - A built ShardScript runtime shared library and the headers in  `ShardScript/include`.
-  - Optional: an external library already available through `find_package`,  `FetchContent`, or a system package manager.
+- CMake 3.30 or later and a C++20 toolchain (clang-cl or MSVC on Windows, GCC or Clang elsewhere).
+- A built ShardScript runtime: `ShardScript` (`ShardScript.dll` / `libShardScript.so`) plus the headers in `ShardScript/include`. The engine's vendored `mimalloc` and `libuv` must stay the copies the runtime exports — do not vendor a second one.
+- In-tree only: a checkout of the ShardScript repository, with `ShardScript.Framework/CMakeLists.txt` available to edit.
+- Out-of-tree only: a finder module (`cmake/FindShardScript.cmake`) that turns a `SHARDSCRIPT_ROOT` cache variable into the engine's include and library paths. Copy one from an existing out-of-tree project rather than inventing your own layout assumptions.
+- The `shard` interpreter built from the same checkout, so the ABI matches.
 
 ## Goal
 
-  Produce a shared library from one or more C++ source files in a project that is not inside the
-  ShardScript repository, link it against the ShardScript runtime, and make it loadable by the
-  interpreter.
+Produce one shared library from your C++ sources, link it against the ShardScript runtime, place it where the interpreter will find it, and confirm that a registered type is visible to script code.
 
 ## Step-by-Step Instructions
 
-  **1. Create the project layout.**
+### 1. Pick the project flavour
 
-  Place your source files in a dedicated directory. This example uses two files so registration and
-  implementation are separated, but a single file is also valid.
+| | In-tree framework library | Standalone out-of-tree library |
+| --- | --- | --- |
+| Location | `ShardScript.Framework/<Lib>/` | its own repository or directory |
+| Registered with | `add_subdirectory(<Lib>)` in `ShardScript.Framework/CMakeLists.txt` | nothing — it builds on its own |
+| Reaches the engine through | the engine's own build (`target_link_libraries(... ShardScript)`) | a finder module that sets cache variables |
+| Best for | libraries that ship with the runtime | opt-in or third-party libraries |
 
-| Path | Purpose |
-| --- | ---
-| my-library/CMakeLists.txt | Build script for the shared library. |
-| my-library/library.cpp | Metadata and symbol registration. |
-| my-library/callbacks.cpp | Native callback implementations. |
+Both produce the same kind of binary. The only build coupling the engine cares about is that the shared library ends up where the loader looks.
 
-  **2. Write the C++ source files.**
+### 2. Lay out the sources
 
-  Include `shard/ShardScriptLIB.hpp` and the semantic headers, then export the two
-  required entry points. The example below registers one namespace with a single static method.
+One type or operator per `.cpp`, grouped by role.
 
-// callbacks.cpp
-```cpp
-#include <shard/ShardScriptLIB.hpp>
-#include <shard/runtime/ObjectInstance.hpp>
-#include <shard/runtime/MethodCallState.hpp>
-
-using namespace shard;
-
-ObjectInstance* MyLibrary_Double(const CallState& context)
-{
-    std::int64_t value = context.Args[0]->AsInteger();
-    return context.Collector.FromValue(value * 2);
-}
+```text
+MyGraphics/
+  CMakeLists.txt
+  include/mygraphics/
+    MyGraphics.hpp      void register_mygraphics(CompilationContext&);
+    Vector3.hpp         StructSymbol* register_type(CompilationContext&, NamespaceSymbol*);
+  src/
+    MyGraphics.cpp      register_mygraphics + the SHARDLIB_* exports
+    math/
+      Vector3.cpp       slot enum + symbol cache + callbacks + registration
 ```
 
-// library.cpp
+### 3. Write the entry point and one registration unit
+
+The entry point exports the two C-linkage symbols the loader reads, creates the owning namespace, and calls each type's registration function. Both macros expand to `extern "C"` functions, so they belong at file scope, never inside a namespace.
+
+`src/MyGraphics.cpp`:
+
 ```cpp
-#include <shard/ShardScriptLIB.hpp>
-#include <shard/CompilationContext.hpp>
-#include <shard/semantic/SymbolBuilder.hpp>
+#include <ShardScript.hpp>
 
-using namespace shard;
+#include <mygraphics/MyGraphics.hpp>
+#include <mygraphics/Vector3.hpp>
 
-ObjectInstance* MyLibrary_Double(const CallState& context);
+namespace shard::mygraphics
+{
+    void register_mygraphics(CompilationContext& context)
+    {
+        SymbolTable& table = context.get_semantic_model().get_table();
+        NamespaceSymbol* graphicsNamespace = table.get_root_namespace()->lookup_or_create(L"graphics", table);
+
+        Vector3Type::register_type(context, graphicsNamespace);
+    }
+}
 
 SHARDLIB_GETMETADATA
 {
-    lib.Name        = L"shard.math_ext";
-    lib.Description = L"Extended math helpers";
-    lib.Version     = L"1.0.0";
+    lib.Name        = L"shard.mygraphics";
+    lib.Description = L"Vector math for the graphics namespace";
+    lib.Version     = L"0.1.0";
 }
 
 SHARDLIB_ENTRYPOINT
 {
-    SymbolBuilder<NamespaceSymbol> mathExt(context, L"math_ext");
-
-    mathExt.AddMethod(L"Double", TYPE_INT, LINK_STATIC, ACS_PUBLIC)
-        .AddParameter(L"value", TYPE_INT)
-        .SetCallback(&MyLibrary_Double);
+    shard::mygraphics::register_mygraphics(context);
 }
 ```
 
-  The `SHARDLIB_GETMETADATA` and `SHARDLIB_ENTRYPOINT`
-  macros produce the `extern &quot;C&quot;` exports that the runtime loader expects.
+`src/math/Vector3.cpp` registers one type and caches its symbol:
 
-  **3. Write the CMakeLists.txt.**
+```cpp
+#include <mygraphics/Vector3.hpp>
 
-  The CMake target is a normal shared library. Locate the ShardScript runtime library with
-  `find_library`, add the include directory, and link. On Windows, enable
-  `WINDOWS_EXPORT_ALL_SYMBOLS` or explicitly export the two entry points so they are
-  visible to the runtime loader.
+#include <cmath>
 
-// CMakeLists.txt
+namespace shard::mygraphics
+{
+    namespace
+    {
+        enum Vector3Slot : std::uint32_t
+        {
+            XSlot = 0,
+            YSlot = 1,
+            ZSlot = 2
+        };
+
+        StructSymbol* vector3Type = nullptr;
+
+        void vector3_ctor(FuncCallState& state)
+        {
+            state.field(XSlot).write_as<double>(0.0);
+            state.field(YSlot).write_as<double>(0.0);
+            state.field(ZSlot).write_as<double>(0.0);
+        }
+
+        void vector3_length(FuncCallState& state)
+        {
+            double x = state.field(XSlot).read_as<double>();
+            double y = state.field(YSlot).read_as<double>();
+            double z = state.field(ZSlot).read_as<double>();
+
+            state.set_return_float(std::sqrt((x * x) + (y * y) + (z * z)));
+        }
+    }
+
+    StructSymbol* Vector3Type::register_type(CompilationContext& context, NamespaceSymbol* graphicsNamespace)
+    {
+        SymbolTable& table = context.get_semantic_model().get_table();
+
+        SymbolBuilder<StructSymbol> builder(table, L"Vector3", graphicsNamespace);
+        vector3Type = builder.get();
+
+        builder.add_field(L"x", table.get_float_primitive(), LINK_INSTANCE, ACS_PUBLIC);
+        builder.add_field(L"y", table.get_float_primitive(), LINK_INSTANCE, ACS_PUBLIC);
+        builder.add_field(L"z", table.get_float_primitive(), LINK_INSTANCE, ACS_PUBLIC);
+
+        builder.add_constructor(ACS_PUBLIC)
+            .set_mutates_instance(true)
+            .set_callback(&vector3_ctor);
+
+        builder.add_method(L"length", table.get_float_primitive(), LINK_INSTANCE, ACS_PUBLIC)
+            .set_callback(&vector3_length);
+
+        return builder.get();
+    }
+}
+```
+
+<Warning>
+Never include `<Windows.h>` before `<ShardScript.hpp>`. The umbrella header enforces this with a hard `#error`, because Windows' macros collide with engine declarations.
+</Warning>
+
+### 4a. In-tree: write the subproject CMakeLists.txt
+
+Create `ShardScript.Framework/MyGraphics/CMakeLists.txt`. It uses the engine's build directly: it links the `ShardScript` target and sends its output to `<build>/bin`, next to `shard`.
+
 ```cmake
-cmake_minimum_required(VERSION 3.20)
-project(MyLibrary CXX)
+project(MyGraphics)
+
+add_library(${PROJECT_NAME} SHARED
+	src/MyGraphics.cpp
+	src/math/Vector3.cpp
+)
+
+target_link_libraries(${PROJECT_NAME} PRIVATE ShardScript)
+
+target_include_directories(${PROJECT_NAME} PUBLIC
+	"${CMAKE_SOURCE_DIR}/ShardScript/include"
+	"${CMAKE_SOURCE_DIR}/ShardScript/third-party/string-intern/include"
+	"${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
+set(TARGET_OUTPUT_DIR "${CMAKE_BINARY_DIR}/bin")
+set_target_properties(${PROJECT_NAME} PROPERTIES
+	RUNTIME_OUTPUT_DIRECTORY "${TARGET_OUTPUT_DIR}"
+	RUNTIME_OUTPUT_DIRECTORY_DEBUG "${TARGET_OUTPUT_DIR}"
+	RUNTIME_OUTPUT_DIRECTORY_RELEASE "${TARGET_OUTPUT_DIR}"
+	LIBRARY_OUTPUT_DIRECTORY "${TARGET_OUTPUT_DIR}"
+	LIBRARY_OUTPUT_DIRECTORY_DEBUG "${TARGET_OUTPUT_DIR}"
+	LIBRARY_OUTPUT_DIRECTORY_RELEASE "${TARGET_OUTPUT_DIR}"
+)
+```
+
+Then register the subdirectory in `ShardScript.Framework/CMakeLists.txt`:
+
+```cmake
+project(ShardScript.Framework)
+
+add_subdirectory(Mathlib)
+add_subdirectory(Collections)
+add_subdirectory(Linq)
+add_subdirectory(Streams)
+add_subdirectory(FileSystem)
+add_subdirectory(MyGraphics)
+```
+
+<Info>
+The `third-party/string-intern/include` path is required, not optional: `ShardScript.hpp` reaches `gmt/Interner.hpp`, which includes `<string_intern.h>` from the vendored `string-intern` headers, so a translation unit that includes the umbrella header without that directory on the include path fails to compile. Add the `libuv` include directory only if you touch the event loop or async runtime directly.
+</Info>
+
+If your library opens the engine's event loop or uses shared `mimalloc`, link the engine's copies instead of vendoring your own:
+
+```cmake
+if(WIN32)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE USING_UV_SHARED)
+endif()
+
+target_compile_definitions(${PROJECT_NAME} PRIVATE MI_SHARED_LIB)
+```
+
+### 4b. Out-of-tree: locate the engine with a finder module
+
+A standalone project must not `add_subdirectory` the engine or assume its generator or output layout. Put a small finder module in `cmake/FindShardScript.cmake` that accepts `-DSHARDSCRIPT_ROOT` (and optionally `-DSHARDSCRIPT_BUILD_DIR`), validates that `ShardScript.hpp` and the runtime library exist, and exposes cache variables:
+
+| Variable | Contents |
+| --- | --- |
+| `SHARDSCRIPT_INCLUDE` | `<root>/ShardScript/include` |
+| `SHARDSCRIPT_THIRD_PARTY` | `<root>/ShardScript/third-party` |
+| `SHARDSCRIPT_LIBRARIES` | full paths to the runtime library for the link line (the import library on Windows) |
+| `SHARDSCRIPT_BIN` | the directory holding the runtime binary — `<build>/bin` in the engine's own build |
+| `SHARDSCRIPT_IMPLIB` | Windows only: the import library (`ShardScript.lib`) that pairs with the DLL |
+
+```cmake
+cmake_minimum_required(VERSION 3.30)
+project("mygraphics.shard" VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Adjust this path to point at your ShardScript checkout or install prefix.
-set(SHARDSCRIPT_ROOT "\${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
-    CACHE PATH "Root of the ShardScript repository or install prefix")
+include(cmake/FindShardScript.cmake)
 
-# ShardScript runtime library.
-find_library(SHARDSCRIPT_LIB
-    NAMES ShardScript libShardScript
-    PATHS
-        "\${SHARDSCRIPT_ROOT}/build/bin"
-        "\${SHARDSCRIPT_ROOT}/build/bin/Release"
-        "\${SHARDSCRIPT_ROOT}/lib"
-    NO_DEFAULT_PATH
-    REQUIRED
+add_library(my_graphics SHARED
+	src/MyGraphics.cpp
+	src/math/Vector3.cpp
 )
 
-add_library(my_library SHARED
-    library.cpp
-    callbacks.cpp
+add_library(ShardScript::Runtime SHARED IMPORTED GLOBAL)
+set_target_properties(ShardScript::Runtime PROPERTIES
+	INTERFACE_INCLUDE_DIRECTORIES
+		"${SHARDSCRIPT_INCLUDE}"
+		"${SHARDSCRIPT_THIRD_PARTY}/string-intern/include"
+	IMPORTED_LOCATION "${SHARDSCRIPT_BIN}/ShardScript.dll"
+	IMPORTED_IMPLIB "${SHARDSCRIPT_IMPLIB}"
 )
 
-set_target_properties(my_library PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
-)
-
-target_include_directories(my_library PRIVATE "\${SHARDSCRIPT_ROOT}/ShardScript/include")
-target_link_libraries(my_library PRIVATE \${SHARDSCRIPT_LIB})
+target_link_libraries(my_graphics PRIVATE ShardScript::Runtime)
+target_include_directories(my_graphics PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 ```
 
-  If your ShardScript build already exports an imported CMake target named
-  `ShardScript`, you can skip `find_library` and link against
-  it directly. You can also create an imported target yourself from a known library path:
+On Linux and macOS, drop `IMPORTED_IMPLIB` and point `IMPORTED_LOCATION` at `libShardScript.so` or `libShardScript.dylib` instead; only the Windows toolchain keeps a separate import library.
 
-// CMakeLists.txt
-```cmake
-add_library(ShardScript SHARED IMPORTED GLOBAL)
-set_target_properties(ShardScript PROPERTIES
-    IMPORTED_LOCATION "\${SHARDSCRIPT_ROOT}/build/bin/ShardScript.dll"
-    INTERFACE_INCLUDE_DIRECTORIES "\${SHARDSCRIPT_ROOT}/ShardScript/include"
-)
+<Warning>
+On Windows, an imported `SHARED` target needs **both** `IMPORTED_LOCATION` (the `.dll`, used at run time) and `IMPORTED_IMPLIB` (the `.lib` import library, used at link time). Setting only `IMPORTED_LOCATION` produces an unresolved-symbols or "cannot open input file" link error, because a DLL is not a linkable input on its own.
+</Warning>
 
-target_link_libraries(my_library PRIVATE ShardScript)
-```
-
-  **4. Choose an output directory.**
-
-  By default CMake writes the shared library next to the build tree. You can override this with
-  output-directory properties so the library is easier to find from your ShardScript launch scripts:
-
-// CMakeLists.txt
-```cmake
-set_target_properties(my_library PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
-    RUNTIME_OUTPUT_DIRECTORY "\${CMAKE_BINARY_DIR}/bin"
-    LIBRARY_OUTPUT_DIRECTORY "\${CMAKE_BINARY_DIR}/bin"
-    ARCHIVE_OUTPUT_DIRECTORY "\${CMAKE_BINARY_DIR}/lib"
-)
-```
-
-  If you need per-configuration output directories, set the DEBUG and RELEASE variants of these
-  properties, for example `RUNTIME_OUTPUT_DIRECTORY_DEBUG` and
-  `RUNTIME_OUTPUT_DIRECTORY_RELEASE`.
-
-  **5. Link an external library.**
-
-  Because this is a normal CMake target, external dependencies are added with the usual CMake commands.
-  For example, to link zlib from a package manager:
-
-// CMakeLists.txt
-```cmake
-find_package(ZLIB REQUIRED)
-target_link_libraries(my_library PRIVATE ZLIB::ZLIB)
-```
-
-  For libraries discovered through `find_package`, reference the imported target by
-  name. For raw library files, prefer an imported target or a `find_library` result
-  instead of a hard-coded path.
-
-  **6. Configure and build.**
+### 5. Configure and build
 
 ```bash
-# Configure the project.
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+# In-tree: configure the engine once, then build only your target.
+cmake --preset x64-clang-release
+cmake --build out/build/x64-clang-release-optimized --target MyGraphics
 
-# Build only the library target.
-cmake --build build --target my_library
-
-# Or build every target in the project.
+# Out-of-tree.
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSHARDSCRIPT_ROOT=../ShardScript
 cmake --build build --parallel
 ```
 
-## Loading the library at runtime
+### 6. Load the library
 
-  The interpreter loads native libraries through the `-l` flag. Pass the full path to
-  the shared library you just built.
+The interpreter loads every shared library found in `<exe_dir>/system` (unless `--no-std`/`--exclude-std` is passed) plus every path given with `-l`/`--library`, all in one batch.
 
 ```bash
-# On Windows.
-shard app.shard -l build/bin/my_library.dll
+# In-tree: the library is already in <build>/bin next to shard, so pass its path (or move it into system/).
+shard app.shard -l out/build/x64-clang-release-optimized/bin/MyGraphics.dll
 
-# On Linux.
-shard app.shard -l build/bin/libmy_library.so
-
-# On macOS.
-shard app.shard -l build/bin/libmy_library.dylib
+# Out-of-tree.
+shard app.shard -l build/libmy_graphics.so
 ```
 
-<Info>
-On Windows, make sure `ShardScript.dll` is either on your PATH or in the same
-  directory as the library and the interpreter, otherwise the OS loader will fail to resolve the dependency
-  before the interpreter starts.
-</Info>
-
-## Alternative: building inside ShardScript.Framework
-
-  If you prefer to keep your library in the ShardScript repository, the framework CMake file already
-  discovers `*.shard.cpp` files under
-  `ShardScript.Framework/system` and
-  `ShardScript.Framework/third_party` and builds each one as its own shared library:
-
-// ShardScript.Framework/CMakeLists.txt
-```cmake
-file(GLOB_RECURSE CPP_FILES CONFIGURE_DEPENDS
-    "system/*.shard.cpp"
-    "system/**/*.shard.cpp"
-    "third_party/**/*.shard.cpp"
-)
-
-foreach(CPP_FILE IN LISTS CPP_FILES)
-    get_filename_component(SHARD_TARGET_NAME "\${CPP_FILE}" NAME_WLE)
-    add_library("\${SHARD_TARGET_NAME}" SHARED "\${CPP_FILE}")
-    target_include_directories("\${SHARD_TARGET_NAME}" PRIVATE "\${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript/include")
-    target_link_libraries("\${SHARD_TARGET_NAME}" PRIVATE ShardScript)
-endforeach()
-```
-
-  System libraries are written to `bin/system/`; third-party libraries go to
-  `bin/third-party/`. This glob is a convenience for the framework itself, not a
-  requirement for native libraries in general.
+An explicit `-l` path that does not exist is a hard error and the interpreter exits before compiling. A file that is not a ShardScript library is a warning, and compilation continues without it.
 
 ## Verification
 
-  After building, confirm that the shared library exists in the expected output directory.
+Confirm the artifact exists in the expected directory.
 
 ```bash
-# On Windows.
-ls build/bin/my_library.dll
-
-# On Linux.
-ls build/bin/libmy_library.so
+ls out/build/x64-clang-release-optimized/bin/MyGraphics.dll
 ```
 
-  Run the ShardScript interpreter with the new library and invoke the registered method.
+Then exercise the registration end to end with a script that calls into the library.
 
-// app.shard
 ```csharp
+using graphics;
 using stdio;
-using math_ext;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    result: int = math_ext.Double(21);
-    println("result: " + result);
+    edge: Vector3 = new Vector3();
+    edge.x = 3.0;
+    edge.y = 4.0;
+
+    length: float = edge.length();
+
+    println(length);
 }
 ```
 
 ```bash
-shard app.shard -l build/bin/my_library.dll
+shard app.shard -l out/build/x64-clang-release-optimized/bin/MyGraphics.dll
 ```
+
+Expected output:
+
+```text
+5
+```
+
+If the namespace resolves but a member does not, the symbol was registered under a different name or in a different namespace — check the registration function rather than the CMake build. If the program fails to compile instead, the library never loaded: the compiler had no `graphics` namespace to resolve.
 
 ## Troubleshooting
 
-  - **The entry points are not exported.** On Windows, either set `WINDOWS_EXPORT_ALL_SYMBOLS ON` or mark the two functions with `__declspec(dllexport)`. The `SHARDLIB_*` macros do this automatically, so verify that the macro expansion is not disabled.
-  - **CMake cannot find ShardScript.** Check that  `SHARDSCRIPT_ROOT` points to the directory that contains both  `ShardScript/include` and the runtime library, and that the library file name matches the `NAMES` list in `find_library`.
-  - **External library link errors.** Ensure the  `find_package` or imported target is visible in the same directory scope as your target. Imported targets must be referenced by their CMake target name, not the raw library file path.
-  - **The library fails to load at runtime.** Confirm the shared library path passed to `-l` exists and that the runtime&apos;s own shared library is discoverable by the OS dynamic loader.
+- **`ShardScript.hpp` fails to compile with a missing `<string_intern.h>`.** Add `${SHARDSCRIPT_THIRD_PARTY}/string-intern/include` (out-of-tree) or `${CMAKE_SOURCE_DIR}/ShardScript/third-party/string-intern/include` (in-tree) to the target's include directories. The engine's own CMake does this for the same reason.
+- **`#error` about `Windows.h`.** Move `#include <Windows.h>` after `#include <ShardScript.hpp>`, or isolate the Windows-dependent code in one translation unit that does not include the umbrella header.
+- **Windows link errors on the runtime.** Set `IMPORTED_IMPLIB` as well as `IMPORTED_LOCATION` on the imported target, and make sure the `.lib` belongs to the same build configuration as the `.dll`.
+- **The library loads but no type is visible.** The entry point ran without registering anything: check that `SHARDLIB_ENTRYPOINT` calls your registration function and that the namespace the script imports with `using` is the one you passed to `SymbolBuilder`.
+- **A dependency is reported missing at load time.** Declare it in `SHARDLIB_GETMETADATA` and keep the version expression strict — three numeric components, no space after the operator (`1.0.0`, `^1.2.0`, `>=1.0.0 <2.0.0`). Build metadata and `||` are not supported.
+- **Duplicate or ambiguous symbols.** A symbol belongs to exactly one namespace. Do not register the same type in two namespaces so two `using` spellings work; pick one owning namespace.
+- **The interpreter cannot find the runtime library.** Put `ShardScript.dll` on `PATH` or next to the library and `shard.exe`, otherwise the OS loader fails before the interpreter starts.
+- **The DLL was built but never loads.** A file that is not a ShardScript library is only a warning, so a missing or misspelled export is easy to miss. Verify the two exported symbol names with a symbol dump, and confirm the output directory property actually placed the file in `<build>/bin`.
 
 ## See also
 
-  - `library-building/your-first-shard-cpp-library` — tutorial for a first native library.
-  - `library-building/shardlib-entrypoint` — entry point and metadata macros.
-  - `library-building/design-best-practices` — design guidelines.
-  - `library-building/troubleshooting` — common problems and solutions.
+- [Native library overview](/library-building/concepts/native-library-overview) — what the loader looks for.
+- [Design best practices](/library-building/concepts/design-best-practices) — layout, naming, and lifetime conventions.
+- [Your first ShardScript C++ library](/library-building/tutorials/your-first-shard-cpp-library) — the same build done end to end.
+- [`ShardLib_EntryPoint`](/library-building/reference/shardlib-entrypoint) — the entry point and metadata contract in full.
+- [Headers quick reference](/library-building/reference/headers-quick-reference) — which header provides which type.
+- [Accessibility and linking](/library-building/reference/accessibility-and-linking) — `ACS_*` and `LINK_*` in registration calls.
+- [Building from source](/getting-started/building-from-source) — producing the runtime and headers this guide links against.

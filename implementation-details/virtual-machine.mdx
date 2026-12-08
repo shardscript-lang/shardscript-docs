@@ -1,115 +1,413 @@
 ---
 title: Virtual Machine Internals
+description: The ShardScript bytecode interpreter — its dispatch loop, call frames, flat evaluation region, return-buffer placement, exception and defer unwinding, and how async frames suspend and resume.
 ---
 
 ## Summary
 
-  The ShardScript virtual machine is a custom stack-based interpreter that executes the bytecode produced by
-  the compiler. It manages evaluation stacks, local slots, call frames, exception handlers, deferred
-  expressions, and reference-counted object lifetimes.
+The `VirtualMachine` executes one `VirtualProgramImage`. It is a single-threaded, stack-based
+interpreter: opcodes consume operands from the current frame's evaluation stack and push results
+back, locals live in a separate slot-indexed region, and the machine — its frames, collector,
+primitive shapes and async runtime — lives in one process-owned object. The only place opcodes run is
+`process_code`, a `switch` over the `OpCode` enum.
 
-## What problem it solves
+## Syntax
 
-  A compiled language needs a compact, embeddable runtime. Rather than depending on a large external runtime
-  or JIT compiler, ShardScript ships a small stack VM that hosts can initialize, run, and tear down within
-  their own process.
+The host surface, as declared in `shard/runtime/VirtualMachine.hpp`:
 
-## How it works
+```cpp
+namespace shard
+{
+    class SHARD_API VirtualMachine
+    {
+    public:
+        VirtualMachine(VirtualProgramImage& program, SemanticModel& model, PragmaticModel& pragmatic);
+        ~VirtualMachine();
 
-  Execution is performed by the `VirtualMachine`, a classic stack machine: arithmetic
-  and calls consume their operands from the top of an evaluation stack and push their results back. Locals
-  live in a separate, slot-indexed area, not on the operand stack.
+        VirtualMachine(const VirtualMachine&) = delete;
+        VirtualMachine& operator=(const VirtualMachine&) = delete;
 
-  The dispatch loop lives in the VM&apos;s `ProcessCode` routine — one large
-  `switch` over the `OpCode` enum whose cases are the instruction
-  groups.
+        void run();
 
-// dispatch.txt
-```text
-while not end of bytecode stream:
-    opcode <- decode next opcode (and its operands)
-    switch (opcode) -> act on the current frame's eval stack
+        ObjectInstance invoke(MethodSymbol* method, std::span<const ObjectInstance> arguments,
+            std::byte* destination = nullptr, std::size_t destinationBytes = 0,
+            const FrameLayout* layout = nullptr, std::uint32_t interfaceSlot = DirectCallSlot);
+
+        ObjectInstance try_invoke(MethodSymbol* method, std::span<const ObjectInstance> arguments,
+            ObjectInstance& outException, std::byte* destination = nullptr, std::size_t destinationBytes = 0);
+
+        ObjectInstance run_interactive(MethodSymbol* method, std::size_t offset);
+        ObjectInstance invoke_native_handler(FuncHandler handler, std::span<const ObjectInstance> arguments);
+        void finalize_instance(ObjectInstance instance);
+
+        AsyncRuntime& get_async();
+        const AsyncRuntime& get_async() const;
+        GarbageCollector& get_collector();
+        CallStackFrame* get_current_frame();
+
+        ObjectInstance create_string(std::wstring_view value);
+        ObjectInstance build_runtime_exception(std::wstring_view message);
+        void raise_runtime_exception(std::wstring_view message);
+        void raise_exception(ObjectInstance exception);
+
+        bool get_has_unhandled_exception() const;
+        ObjectInstance get_unhandled_exception() const;
+        gmt::wstring get_unhandled_message() const;
+    };
+}
 ```
 
-  Every active method call gets a `CallStackFrame`. A frame holds:
+The frame type the runtime hands back:
 
-  - **Evaluation stack** — a stack of `ObjectInstance*` values that opcodes push and pop.
-  - **Locals** — a slot-indexed region using the offsets the emitter assigned.
-  - **Type arguments** — in force for generic methods.
-  - **Exception-handler stack** — recording protected (`try`) regions and their dispatch offsets.
-  - **Defer stack** — the deferred expressions registered in this scope.
-  - **Pending-task counter** — keeps the frame alive while async work it started is still outstanding.
+```cpp
+namespace shard
+{
+    enum class InterruptionReason
+    {
+        None,
+        ValueReturned,
+        ExceptionRaised,
+        Awaiting
+    };
 
-  Calls push a new frame and transfer arguments; `RETURN` pops it, leaving the return
-  value (if any) on the caller&apos;s evaluation stack.
+    class SHARD_API CallStackFrame
+    {
+    public:
+        static constexpr std::size_t EntryHeaderSize = OBJECT_HEADER_BYTES;
 
-  **Garbage collection.** Values are garbage-collected `ObjectInstance`
-  objects. The collector is reference-counting with object tracking: every value carries a reference count the
-  VM updates as it is stored in and removed from slots, fields, and stacks, and the instance is reclaimed when
-  the count reaches zero.
+        static CallStackFrame* create(MethodSymbol* method, const FrameLayout* layout,
+            SemanticModel& model, PragmaticModel& pragmatic, CallStackFrame* previous,
+            GarbageCollector* collector = nullptr, std::byte* externalReturnDestination = nullptr,
+            std::size_t externalReturnPayload = 0, FrameBlockPool* pool = nullptr);
+        static void destroy(CallStackFrame* frame, FrameBlockPool* pool = nullptr);
 
-## Key ideas
+        MethodSymbol* get_method() const;
+        std::size_t get_instruction_pointer() const;
+        void set_instruction_pointer(std::size_t offset);
+        InterruptionReason get_interruption() const;
+        void set_interruption(InterruptionReason reason);
 
-  - **Stack discipline.** Operand consumption and result pushing are strictly defined for every opcode.
-  - **Reference counting.** Most objects are reclaimed immediately when their last reference disappears.
-  - **Frame isolation.** Each call gets its own locals and evaluation stack, preventing cross-call corruption.
+        void push_entry(const TypeShape* shape, bool isReferenceStorage,
+            const void* payload, std::size_t payloadBytes);
+        ObjectInstance pop_entry();
+        ObjectInstance peek_entry() const;
+        std::size_t get_eval_depth() const;
+        void reset_eval_depth(std::size_t depth);
 
-## When to use / When not to use
+        ObjectInstance get_return_destination() const;
+    };
+}
+```
 
-| Use | Avoid |
-| --- | ---
-| Read this article when embedding the VM or debugging runtime behavior. | Do not implement performance-critical algorithms by hand-tuning bytecode; write native libraries instead. |
+## Parameters / Arguments
 
-## Undefined behaviour
+`VirtualMachine`'s constructor borrows the three compilation artifacts for the machine's lifetime —
+it owns none of them:
 
-  Undefined behaviour in ShardScript is any program action for which the language and virtual machine
-  make no guarantee. Code that triggers undefined behaviour may crash, produce incorrect results,
-  behave differently between runs, or appear to work until surrounding code changes.
+| Parameter | Type | Role |
+| --- | --- | --- |
+| `program` | `VirtualProgramImage&` | The text section, string literal table and entry point the machine executes. |
+| `model` | `SemanticModel&` | The symbol table used to resolve shapes, static storage and standard types. |
+| `pragmatic` | `PragmaticModel&` | The frame layouts, `TypeShape` cache and placement verdicts. |
 
-  Explicitly calling out undefined behaviour helps programmers distinguish between errors that are
-  guaranteed to throw a catchable exception and errors that the VM is allowed to handle arbitrarily.
-  It also documents the boundaries where the current implementation is incomplete or where native
-  interop hands responsibility back to the programmer.
+`invoke` is the single entry point for both the host and the call opcodes:
 
-  The ShardScript compiler and runtime validate many error conditions: type mismatches are caught at
-  compile time, array bounds and null dereferences are checked at runtime, and division by zero on
-  integers throws `DivideByZeroException`. Operations that fall outside the
-  validated set are undefined. The VM may still detect some of them, but programs must not rely on
-  any specific failure mode.
+| Parameter | Meaning |
+| --- | --- |
+| `method` | The `MethodSymbol` to run. Its calling convention selects managed, native-sync, native-async or virtual dispatch. |
+| `arguments` | Receiver first for instance methods, then the declared parameters in order. |
+| `destination` / `destinationBytes` | Caller-provided storage for a value return. Ignored when it is too small for the declared return shape. |
+| `layout` | The frame layout, when the caller already resolved it; looked up otherwise. |
+| `interfaceSlot` | `DirectCallSlot` (`0xFFFFFFFF`) for a static call; otherwise the vtable slot of the interface member. |
 
-| Category | Example | Why it is undefined |
-| --- | --- | ---
-| Incomplete features | Capturing a local variable in a lambda that escapes its scope | The compiler parses the capture but the VM does not lift locals to the heap. |
-| Incomplete features | Using compound assignment operators such as += | The parser accepts the syntax but the VM emits only a plain assignment. |
-| Switch expressions | A switch expression with no matching arm and no default | No handler is selected and no value is produced. |
-| Native interop | Reading past the end of a pinned native buffer | The VM cannot check bounds outside managed memory. |
-| Native interop | Passing a mismatched pointer width to a native call | The signature is trusted; incorrect sizes corrupt the call stack. |
-| Object lifetime | Returning a borrowed argument pointer after the call returns | The GC may move or collect the backing object. |
-| Reflection | Modifying internal VM state through undocumented APIs | Invariants assumed by the compiler and GC may be violated. |
+A `CallStackFrame` is laid out as one block with these regions:
 
-  **Undefined is not the same as unspecified.** Unspecified behaviour is guaranteed to
-  be safe but may vary between implementations. Undefined behaviour carries no guarantee at all.
+| Region | Members | Purpose |
+| --- | --- | --- |
+| Links | `m_method`, `m_previous`, `m_activePrevious` / `m_activeNext` | The call chain and the collector's list of active frames. |
+| Evaluation stack | `m_evalRegion`, `m_evalStride`, `m_evalCapacity`, `m_evalDepth` | A flat byte region of fixed-stride entries. |
+| Locals | `m_localSlots`, `m_variableSlots`, `m_localsRegion`, `m_localCount`, `m_argumentCount`, `m_variableCount` | One `LocalSlot` (shape, `dataAddress`, `isNullable`, `isOpen`) and one data pointer per slot, plus inline storage. |
+| Return | `m_returnShape`, `m_returnEntry`, `m_returnSlot` | The declared return shape, the destination storage, and the result handle. |
+| Code | `m_layout`, `m_blockBytes`, `m_instructionPointer`, `m_interruption` | The frame's layout, block size, resume offset and why it stopped. |
+| Unwinding | `m_currentException`, `m_deferStack`, `m_exceptionHandlers` | The in-flight exception, registered defers, and `ExceptionHandlerRecord` entries (`handlerOffset`, `deferStackBase`, `evalDepthBase`). |
+| Async | `m_pendingChildren`, `m_asyncState`, `m_awaitedState`, `m_suspendedAtReturn`, `m_runnable` | Child accounting and suspension state; see [Event Loop and Async Runtime](/implementation-details/event-loop). |
 
-  **Current implementation details can mask bugs.** A program with undefined behaviour
-  may run correctly today and fail after a compiler or runtime update.
+## Returns
 
-  **Native boundaries are the highest risk.** Once execution crosses into a native
-  library, the VM can no longer enforce memory safety or type safety. Native code must uphold the
-  contracts documented in the native-library guides.
+| Member | Returns |
+| --- | --- |
+| `run()` | `void`. It invokes `VirtualProgramImage::get_entry_point()` with no arguments; the entry point's `RETURN` settles its own children before it finishes. |
+| `invoke(...)` | The result as an `ObjectInstance` when the call settled. It is null for a `void` method and for a call that raised. A reference result is the object the callee built; a value result is copied into `destination` when the callee did not keep its own cell. |
+| `try_invoke(...)` | The same result, or null with the caught exception written to `outException` instead of unwinding the caller. |
+| `run_interactive(...)` | The value the line left on the evaluation stack, or null when it left none. |
+| `get_current_frame()` | The innermost active `CallStackFrame`. |
+| `get_has_unhandled_exception()` / `get_unhandled_exception()` / `get_unhandled_message()` | The exception that reached the top of the call stack, as a flag, an `ObjectInstance`, and its display text. |
 
-  **Defensive coding removes ambiguity.** Adding default arms to switch expressions,
-  checking pointers and lengths, and avoiding incomplete features keeps behaviour defined.
+## Exceptions / Errors
 
-  **When to accept undefined behaviour.** In rare performance-critical paths, a
-  programmer may intentionally rely on implementation-defined behaviour, but such code should be
-  isolated, documented, and covered by tests that run on the exact target runtime.
+Runtime faults are raised as a built-in `RuntimeException` whose `message` names the condition. The
+messages the VM itself raises are:
 
-  **When to avoid undefined behaviour.** Almost always. Production ShardScript code
-  should stay within the validated subset of the language. If a construct is marked as incomplete in
-  the documentation, use the recommended workaround until it is fully implemented.
+| Condition | Message |
+| --- | --- |
+| Null instance dereference or field write | `NullReferenceException` |
+| Integer divide or modulo by zero | `DivideByZeroException` |
+| Checked integer arithmetic overflow | `OverflowException` |
+| Array index out of range | `IndexOutOfRangeException` |
+| Failed cast | `InvalidCastException` |
+| `ASSERT_NONNULL` on a null value | `InvalidOperationException: nullable value is null` |
+| Calling a delegate whose target is not callable | `delegate target is not callable` |
+| `await` on something that is not a `Task` | `await target is not a Task` |
+| A sync frame waiting on a task that never settles | `deadlock: awaited task never completed` |
+| A sync frame waiting on children that never settle | `deadlock: async children never completed` |
+| Children abandoned while a frame unwinds | `async operation was abandoned` |
 
-## Related articles
+<Note>
+`DivideByZeroException`, `OverflowException` and the rest are **messages on a `RuntimeException`**,
+not distinct exception types. Catch them with `catch error: RuntimeException` and inspect
+`error.message`.
+</Note>
 
-  - `Compiler Pipeline` — how the VM&apos;s input is produced.
-  - `Bytecode and OpCodes` — the instruction set executed by the VM.
-  - `Event Loop and libuv` — how async work is scheduled around the VM.
+The host API also throws plain C++ exceptions for a broken program or a broken host call:
+
+| Condition | C++ exception |
+| --- | --- |
+| `run()` with no entry point | `std::runtime_error("program image has no entry point")` |
+| A method whose calling convention was never set | `std::runtime_error("Method calling convention was 'None': ...")` |
+| An opcode the dispatch loop does not handle | `std::runtime_error("unsupported opcode ...")` |
+| Evaluation stack overflow or underflow | `std::overflow_error("eval stack overflow")` / `std::underflow_error("eval stack underflow")` |
+
+## Remarks
+
+### The dispatch loop
+
+Execution has exactly one loop, in `execute_frame`. It binds a `ByteCodeDecoder` to the method's own
+text range — `method->get_function_pointer()` holds the entry offset, recorded by
+`ByteCodeEmitter::end_method` — seeks to `m_instructionPointer` when resuming, then repeats:
+
+1. Read `m_interruption`; act on it (`ExceptionRaised` runs the handler search, `ValueReturned` and
+   `Awaiting` return to the caller).
+2. Stop when the decoder reaches the end of the method range.
+3. Absorb the next opcode and call `process_code(frame, decoder, opcode)`.
+
+`process_code` is one `switch` over the `OpCode` enum. `HALT` sets `ValueReturned`. The only
+interruptions are `None`, `ValueReturned`, `ExceptionRaised` and `Awaiting`.
+
+### Frames come from a block pool
+
+`CallStackFrame::create` computes one block size — the frame object, the `LocalSlot` array, the data
+pointer array, the inline locals region, and `evalStride * evalCapacity` bytes of evaluation stack —
+and carves it from a `FrameBlockPool`, falling back to the system allocator only when no pool is
+given. The pool keeps 32 free lists indexed by size class: `class_of` puts anything up to 16 bytes in
+class 4 and otherwise uses `bit_width(bytes - 1)`. `acquire` pops from the class list or allocates
+`1 << class` bytes 64-byte aligned; `destroy` pushes the block back. A call therefore recycles
+storage instead of touching the heap, and `release_all` frees every class list when the machine dies.
+
+### The evaluation region is a flat byte layout
+
+The evaluation stack is not a container of pointers. It is a contiguous byte region with a fixed
+stride, `m_evalStride = EntryHeaderSize + align_up(max(evalSlotPayload, sizeof(void*)), sizeof(void*))`,
+where `EntryHeaderSize` is `OBJECT_HEADER_BYTES`, that is, 16. Capacity comes from the frame layout's
+maximum evaluation depth (at least 8, or 64 for a layout with no sealed plan).
+
+Every entry begins with an `ObjectHeader`, so **the entry header and the header of the value it holds
+are the same bytes**: a stored address identifies itself wherever it travels. `push_entry` stamps the
+header with `STACK_PINNED` and, when the payload holds a reference rather than the value itself, sets
+`ENTRY_TAG`; `pop_entry` and `peek_entry` return an `ObjectInstance` that wraps either
+`payloadAddress` (inline value) or the pointer it read from it (reference). Pushing past capacity
+throws, and popping an empty stack throws.
+
+### Locals, arguments and placement verdicts
+
+Each local or argument slot carries a `LocalSlot` with its resolved `TypeShape`, an optional inline
+`dataAddress`, and `isNullable` / `isOpen` flags. The placement verdict the pragmatic phase stamped
+into the `FrameLayout` decides how a variable is represented:
+
+| Verdict | Representation |
+| --- | --- |
+| `Stack` | The object is built in place in the frame's locals region, with its own header, so a reference to it stays valid while the frame lives. |
+| `ReturnSlot` | The object is built in the caller-provided return buffer, so the returned value is constructed where the caller reads it. |
+| `Heap` | The storage is a collector cell, allocated on demand through `allocate_local_cell`. |
+
+A reference argument keeps the address the caller passed. A value argument with no storage of its own
+stays in the caller's slot, and `set_argument` records the concrete shape of the value the caller
+actually passed, because the declared parameter type is only a static view.
+
+### Returning through a caller buffer
+
+A callee writes its result into the storage the caller handed down. `push_frame` and
+`CallStackFrame::create` take an `externalReturnDestination`, kept in `m_returnEntry`. When no
+destination is available — a `void` or zero-size return, or a `ReturnSlot` local with no buffer to
+borrow — the frame gives the value a collector cell instead, pinned while the frame initializes.
+`complete_return` copies a value payload into `m_returnEntry` when it is not already there, while a
+reference return simply keeps the object the body built — no copy moves it.
+
+At the call site, `CALLMETHODSYMBOL` resolves the destination from its return-slot operand:
+`frame->ensure_local_storage(returnSlot)`, pinned across the call. `ReturnSlotSentinel` (`0xFFFF`)
+is the "no separate destination" operand: it accompanies a call that produces no result, while
+`CALL_METHOD_INTO` uses it to name the frame's own return destination. `CALL_METHOD_INTO` writes into
+a named slot, or into that destination, and `RETURN_PLACED` then leaves the method without touching
+the evaluation stack. `RETURN` pops the result from the stack instead.
+
+<Info>
+`ReturnSlot` is why a function can return a freshly built struct without a copy: the returned object
+lives in the caller's slot from the moment its constructor runs, and the callee's frame is recycled
+afterwards. `tests/semantic/return_buffer_placement.shard` exercises the local, literal and
+branch paths.
+</Info>
+
+### Exceptions and defers unwind on the frame
+
+`THROW` pops an instance and marks the frame `ExceptionRaised`. The dispatch loop then calls
+`handle_exception_in_frame`, which searches `m_exceptionHandlers` for the innermost record that
+covers the throwing offset, restores `evalDepthBase` and `deferStackBase`, and enters the handler.
+Unwinding drains the frame's registered defers (`drain_defers` / `run_defer_body`) as scopes are left.
+An exception that reaches the frame with no handler propagates to the caller; one that reaches the
+top of the stack is stored in `m_hasUnhandledException` and `m_unhandledException` and reported by the
+host. Primitives thrown as values are boxed first, so an in-flight exception is always a heap object.
+
+### Suspension and resumption
+
+An `AWAIT` with a state that is still pending behaves differently in an async frame and a sync frame:
+
+- **Async frame.** The frame registers itself in `AsyncRuntime`'s task record for that state
+  (`record.waiters`), records `m_awaitedState`, saves `m_instructionPointer`, and sets
+  `m_interruption = Awaiting`. `execute_frame` returns and the spawning call returns its `Task`
+  wrapper. When the state settles, the VM resumes the frame through `resume_frame`, which delivers the
+  result or raises the stored exception and re-enters `execute_frame` at the saved offset.
+- **Sync frame.** `execute_await` calls `wait_for_task`, which pumps the async runtime on the calling
+  thread until the state settles. This is what makes `await` legal in ordinary functions, `Main`
+  included.
+
+`RETURN` in an async frame with outstanding children parks the frame: it sets `m_suspendedAtReturn`
+and interruption `Awaiting`, and the frame finishes later, when the last child settles. A sync frame
+instead calls `wait_for_children`. A completed child fault that nobody observed is rethrown by
+`take_unobserved_fault`, and `abandon_children` detaches and faults children when a frame unwinds.
+
+### Frames are roots for the collector
+
+`GarbageCollector` keeps the active frames in an intrusive list and scans each one for roots: every
+local's current value, every live evaluation entry (dereferencing an `ENTRY_TAG` entry), the return
+entry, the return slot, and the current exception. That is why frame storage is stamped
+`STACK_PINNED` and never reference-counted — the frame scan keeps those objects alive. Only a slot
+inside a heap-resident object takes a count, through the write barrier:
+`GarbageCollector::counts_field_references` returns false for pinned payloads, so the specialized
+`SET_FIELD_*` opcodes skip counting for frame-resident containers.
+
+Reclamation is deferred: `release` queues a payload in `m_zeroCountTable` and the settle happens in
+`reconcile()`, which marks roots, sweeps the zero-count and young tables, clears weak slots whose
+target is being reclaimed, and runs `drop` finalizers after the walk. The slab allocator is
+non-moving, so an object's address never changes while it lives.
+
+### Limits and invariants
+
+- One machine runs on one thread. There is no JIT, no bytecode rewriting and no background scheduler.
+- The machine owns its frames, its `GarbageCollector`, its `PrimitiveShapes` and its `AsyncRuntime`,
+  and non-copyable; a host that wants two programs creates two `ApplicationDomain` instances.
+- `run_interactive` is a second entry path for the REPL: it runs one line of a method on a frame laid
+  out for the method as it stands, carrying locals between lines through a snapshot rather than a
+  retained frame.
+
+## Examples
+
+Compile and run a program from C++, then surface an unhandled exception the way the interpreter does:
+
+```cpp
+#include <shard/ApplicationDomain.hpp>
+#include <shard/CompilationContext.hpp>
+
+#include <iostream>
+
+shard::CompilationContext context;
+context.parse_file("hello.shard");
+
+bool analyzed = context.analyze_tree();
+bool emitted = context.emit_program();
+
+shard::gmt::unique_ptr<shard::ApplicationDomain> domain = context.compile();
+shard::VirtualMachine& machine = domain->get_virtual_machine();
+
+machine.run();
+
+if (machine.get_has_unhandled_exception())
+{
+    std::wcerr << L"Unhandled exception: " << machine.get_unhandled_message() << std::endl;
+}
+```
+
+A program whose return-buffer placement is visible in its shape:
+
+```csharp
+using stdio;
+
+struct Point
+{
+    public x: int;
+    public y: int;
+
+    public new(x: int, y: int)
+    {
+        this.x = x;
+        this.y = y;
+    }
+
+    public sum -> int
+    {
+        get
+        {
+            return this.x + this.y;
+        }
+    }
+}
+
+func FromLocal(x: int) -> Point
+{
+    p: Point = new Point(x, x * 2);
+    return p;
+}
+
+func TwoValues(flag: bool) -> Point
+{
+    left: Point = new Point(1, 10);
+    right: Point = new Point(2, 20);
+
+    if flag
+    {
+        return left;
+    }
+
+    return right;
+}
+
+func Main() -> void
+{
+    local: Point = FromLocal(3);
+    chosen: Point = TwoValues(true);
+
+    println(local.sum);
+    println(chosen.sum);
+}
+```
+
+In `FromLocal`, `p` is a `ReturnSlot` local: the `Point` is constructed inside the slot `Main` uses
+for `local`, and the returned reference points at that same storage. In `TwoValues`, only one of
+`left` and `right` can own the return buffer; the other travels on its own. `Main`'s own `local` and
+`chosen` are `Stack` locals and live in `Main`'s frame region.
+
+## See also
+
+- [Bytecode and OpCodes](/implementation-details/bytecode) — the instruction set `process_code` executes.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline) — how the image, layouts and placement verdicts are produced.
+- [Event Loop and Async Runtime](/implementation-details/event-loop) — how suspended frames are resumed.
+- [Garbage Collection](/syntax/resource-management/garbage-collection) — the collector that owns heap storage and runs `drop`.
+- [Runtime Architecture](/getting-started/runtime-architecture) — how compiler, VM and event loop fit together.
+
+## Source
+
+- `ShardScript/include/shard/runtime/VirtualMachine.hpp` — the machine's public surface: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/runtime/VirtualMachine.hpp)
+- `ShardScript/src/runtime/VirtualMachine.cpp` — `run`, `execute_frame`, `process_code`, returns and exception unwinding: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)
+- `ShardScript/src/runtime/VirtualMachine_Async.cpp` — `pump_async_once`, `wait_for_task`, `wait_for_children`, `abandon_children`: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine_Async.cpp)
+- `ShardScript/include/shard/runtime/CallStackFrame.hpp` — the frame layout, eval region and return storage: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/runtime/CallStackFrame.hpp)
+- `ShardScript/src/runtime/CallStackFrame.cpp` — `FrameBlockPool` and `CallStackFrame::create`: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/CallStackFrame.cpp)
+- `ShardScript/include/shard/runtime/ObjectHeader.hpp` — the 16-byte object header and its flags: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/runtime/ObjectHeader.hpp)
+- `ShardScript/include/shard/runtime/GarbageCollector.hpp` — `SlabAllocator`, roots and `reconcile`: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/runtime/GarbageCollector.hpp)

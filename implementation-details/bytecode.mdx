@@ -1,168 +1,218 @@
 ---
 title: Bytecode and OpCodes
+description: The ShardScript instruction set, operand encodings, and VirtualProgramImage layout that the virtual machine executes.
 ---
 
 ## Summary
 
-  ShardScript compiles methods into a flat stream of 16-bit opcodes followed by inline operands. The
-  bytecode, together with type shapes and a string pool, forms the `ProgramVirtualImage`
-  that the virtual machine executes.
+ShardScript compiles each method into a flat stream of instructions. An instruction is a 16-bit
+`OpCode` value followed by zero or more inline operands. The bytecode text section, a string-literal
+data section, and an entry-point reference together form a `VirtualProgramImage`, which the
+`VirtualMachine` executes.
 
 ## Syntax
 
-  Each instruction is an `OpCode` value followed by zero or more operands:
+The instruction grammar is:
 
-| Operand kind | Description |
-| --- | ---
-| Immediate literal | An integer, double, or boolean encoded inline. |
-| Local slot index | The zero-based slot of a local variable in the current frame. |
-| Jump offset | A signed byte or instruction offset for branch instructions. |
-| String pool index | An index into the module-wide string pool. |
-| Symbol reference | A resolved TypeSymbol, MethodSymbol, FieldSymbol, or ConstructorSymbol. |
+```text
+instruction := opcode:uint16 operand*
+operand     := immediate | slot:uint16 | jump:size_t | symbol:size_t | fieldSlot:uint32
+```
+
+`OpCode` is `enum class OpCode : std::uint16_t`; the encoder appends the enum raw, so every
+instruction starts with a little-endian 2-byte opcode. Operands follow immediately, packed with no
+alignment padding.
 
 ## Parameters / Arguments
 
-  Operands are decoded by the VM&apos;s instruction decoder. The size and interpretation of operands are
-  fixed by the opcode definition. For example, `LOADCONST_INTEGER64` is followed by an
-  8-byte signed integer, while `JUMP` is followed by a 4-byte offset.
+Operands are decoded by `ByteCodeDecoder`, whose `absorb_*` methods fix each operand's width. On a
+64-bit target:
+
+| Operand | Width | Used by |
+| --- | --- | --- |
+| `std::uint8_t` / `bool` / `std::int8_t` | 1 byte | `LOADCONST_BOOLEAN`, `LOADCONST_INTEGER8` |
+| `wchar_t` | 2 bytes (Windows) or 4 bytes (Unix) | `LOADCONST_CHAR` |
+| `std::uint16_t` | 2 bytes | Local and argument slots, `CALLMETHODSYMBOL` return slot, `LOAD_TYPEARGUMENT` index |
+| `std::uint32_t` | 4 bytes | `LOADCONST_STRING` literal id, symbol field slot, interface vtable slot, `JUMP_TABLE` target count |
+| `std::int64_t` / `std::intptr_t` / `double` | 8 bytes | `LOADCONST_INTEGER64`, `LOADCONST_NATIVE_INTEGER`, `LOADCONST_RATIONAL64` |
+| `std::size_t` | 8 bytes | Jump targets, `ENTER_TRY` handler offset, `DEFER`/`DEFER_DRAIN` offsets, symbol pointers |
+
+Jump operands are **8-byte unsigned `std::size_t` absolute byte offsets into the text section**, not
+relative or 4-byte offsets. The encoder writes a placeholder, and the emitter back-patches the final
+text-section size into the operand once the target is emitted.
+
+Two sentinel constants appear as operands:
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `DirectCallSlot` | `0xFFFFFFFF` | Second operand of `CALLMETHODSYMBOL`: call the method statically instead of through a vtable slot. |
+| `ReturnSlotSentinel` | `0xFFFF` | Return-destination operand meaning "no return value" or "the frame's own return storage". |
 
 ## Returns
 
-  Most opcodes leave a value on the evaluation stack, store a value into a local or field, or alter control
-  flow. The `RETURN` opcode pops the current frame and leaves the return value on the
-  caller&apos;s evaluation stack.
+Most opcodes act on the current frame's evaluation stack, a flat byte region in which each entry
+reserves one 16-byte `ObjectHeader`. Returning opcodes differ:
+
+- `RETURN` destroys the current `CallStackFrame`. When the method is non-void, the value on top of the
+  evaluation stack is its result.
+- `RETURN_PLACED` returns from a method whose result was already written into the return entry by
+  `CALL_METHOD_INTO`. It also settles the frame's outstanding child tasks before signalling the return.
+- `CALL_METHOD_INTO` invokes a method and writes the result straight into a caller frame slot, pushing
+  nothing. It is used for tail calls and forwarded return storage.
+- `THROW` pops an exception instance and interrupts the current method's flow with it.
 
 ## Exceptions / Errors
 
-  - **Invalid opcode.** A corrupted or misaligned bytecode stream may produce an opcode the VM does not recognise.
-  - **Stack underflow.** An instruction that expects operands may fail if the evaluation stack does not contain enough values.
-  - **Type mismatch.** Although the compiler prevents this, a malformed image may pass the wrong type to a primitive operation.
+Opcodes that can raise at run time build a `RuntimeException` whose `message` names the fault. The
+messages the VM raises include:
+
+| Condition | Message on the raised `RuntimeException` |
+| --- | --- |
+| Dereferencing a null instance | `NullReferenceException` |
+| Integer division or modulo by zero | `DivideByZeroException` |
+| Checked integer arithmetic overflow | `OverflowException` |
+| Array index out of range | `IndexOutOfRangeException` |
+| Failed `CAST` | `InvalidCastException` |
+| `ASSERT_NONNULL` on a null value, including a flow-narrowed nullable read | `InvalidOperationException: nullable value is null` |
+
+A malformed or misaligned stream can also produce an `unknown` opcode, a decoder boundary error
+(`ByteCodeDecoder: Tried to read out of code boundaries`), or an evaluation-stack
+underflow/overflow.
 
 ## Remarks
 
-  The instruction set groups naturally into categories. The following list covers the major opcode families
-  emitted today.
+### VirtualProgramImage
 
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Constants & locals</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['LOADCONST_NULL', 'LOADCONST_INTEGER8', 'LOADCONST_INTEGER64', 'LOADCONST_NATIVE_INTEGER', 'LOADCONST_STRING', 'LOAD_LOCAL', 'LOAD_ARG', 'STORE_LOCAL', 'STORE_ARG'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Stack control</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['POP', 'DUP', 'NOP', 'HALT'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Arithmetic</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['MATH_ADDITION', 'MATH_SUBTRACT', 'MATH_MULTIPLY', 'MATH_MODULO', 'MATH_POWER', 'MATH_SHL', 'MATH_SHR'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Comparison & logic</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['COMPARE_EQUAL', 'COMPARE_NOTEQUAL', 'COMPARE_GREATER', 'COMPARE_GREATER_OR_EQUAL', 'COMPARE_LESS', 'COMPARE_LESS_OR_EQUAL', 'LOGICAL_AND', 'LOGICAL_NOT'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Control flow</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['JUMP', 'JUMP_TRUE', 'JUMP_FALSE', 'BR_NULL', 'JUMP_TABLE', 'RETURN', 'THROW'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Calls</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['CALLMETHODSYMBOL', 'CALLDELEGATE', 'CALLINTERFACE'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Objects & fields</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['NEWOBJECT', 'NEWDELEGATE', 'LOADFIELD', 'STOREFIELD', 'LOADSTATICFIELD', 'STORESTATICFIELD'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Arrays & ranges</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['NEWARRAY', 'NEWARRAY_DYNAMIC', 'LOADARRAYELEMENT', 'STOREARRAYELEMENT', 'ARRAYLENGTH', 'CREATERANGE'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Types</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['ISINSTANCE', 'CAST', 'CAST_AS', 'CASTPRIMITIVE'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Exceptions</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['ENTER_TRY', 'LEAVE_TRY', 'RETHROW', 'END_CATCH', 'LOAD_CURRENT_EXCEPTION', 'STORE_CURRENT_EXCEPTION'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">defer</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['DEFER', 'DEFER_BREAK', 'DEFER_DRAIN'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
+`VirtualProgramImage` is the emitted artifact. It holds:
+
+| Member | Type | Contents |
+| --- | --- | --- |
+| `m_textSection` | `BytecodeSection` (`gmt::vector<std::byte>`) | The concatenated per-method bytecode. |
+| `m_dataSection` | `DataSection` (`gmt::vector<std::byte>`) | String-literal storage and other raw data. |
+| `m_stringLiterals` | `gmt::vector<StringLiteral>` | A table of `{ offset, length }` entries into the data section. |
+| `m_entryPoint` | `MethodSymbol*` | The method the VM starts at. |
+
+`LOADCONST_STRING` operands are ids into the literal table, not offsets. The runtime interns each
+literal once and reuses the instance per id, so the decoder never scans the data section with
+`wcslen`.
+
+### Opcode families
+
+All 83 opcodes in `OperationCode.hpp`, grouped by role:
+
+| Family | Opcodes |
+| --- | --- |
+| Stack and control | `NOP`, `HALT`, `POP`, `DUP` |
+| Constants | `LOADCONST_NULL`, `LOADCONST_BOOLEAN`, `LOADCONST_INTEGER8`, `LOADCONST_INTEGER64`, `LOADCONST_NATIVE_INTEGER`, `LOADCONST_RATIONAL64`, `LOADCONST_CHAR`, `LOADCONST_STRING` |
+| Locals and arguments | `LOAD_LOCAL`, `STORE_LOCAL`, `LOAD_ARG`, `STORE_ARG`, `LOAD_SLOT_ADDR` |
+| Branches | `JUMP`, `JUMP_TRUE`, `JUMP_FALSE`, `JUMP_NULL`, `JUMP_TABLE` |
+| Returns and throw | `RETURN`, `RETURN_PLACED`, `THROW` |
+| Arithmetic and bitwise | `MATH_ADDITION`, `MATH_SUBTRACT`, `MATH_MULTIPLY`, `MATH_DIVISION`, `MATH_MODULO`, `MATH_POWER`, `MATH_NEGATIVE`, `MATH_SHL`, `MATH_SHR`, `MATH_OR`, `MATH_AND` |
+| Comparison and logic | `COMPARE_EQUAL`, `COMPARE_NOTEQUAL`, `COMPARE_GREATER`, `COMPARE_GREATER_OR_EQUAL`, `COMPARE_LESS`, `COMPARE_LESS_OR_EQUAL`, `LOGICAL_NOT`, `LOGICAL_AND`, `LOGICAL_OR` |
+| Objects and fields | `ALLOC_HEAP`, `NEWDELEGATE`, `LOADFIELD`, `STOREFIELD`, `SET_FIELD_SCALAR`, `INIT_FIELD_PTR`, `SET_FIELD_NULL`, `SET_FIELD_PTR`, `FINALIZE`, `LOADSTATICFIELD`, `STORESTATICFIELD`, `LOADENUMFIELD` |
+| Arrays and ranges | `NEWARRAY`, `NEWARRAY_DYNAMIC`, `LOADARRAYELEMENT`, `STOREARRAYELEMENT`, `ARRAYLENGTH`, `CREATERANGE` |
+| Calls, delegates, and async | `CALLMETHODSYMBOL`, `CALLDELEGATE`, `CALL_METHOD_INTO`, `LOAD_TYPEARGUMENT`, `AWAIT` |
+| Type tests and nullability | `ISINSTANCE`, `CAST_AS`, `CAST`, `CASTPRIMITIVE`, `IS_NOT_NULL`, `ASSERT_NONNULL` |
+| Exceptions | `ENTER_TRY`, `LEAVE_TRY`, `RETHROW`, `END_CATCH`, `LOAD_CURRENT_EXCEPTION`, `STORE_CURRENT_EXCEPTION` |
+| Deferred execution | `DEFER`, `DEFER_BREAK`, `DEFER_DRAIN` |
+
+<Note>
+There is no `NEWOBJECT`, no `CALLINTERFACE`, and no `BR_NULL`. Construction is `ALLOC_HEAP`, and it is
+emitted only when the placement verdict for a construction is `Heap`; a stack-placed or
+return-buffer-placed value is built directly into frame storage. Interface dispatch reuses
+`CALLMETHODSYMBOL`: when the interface-slot operand is not `DirectCallSlot`, the implementation is
+taken from the receiver's vtable at that slot. The null test is `JUMP_NULL`, which disassembles as
+`brnull`.
+</Note>
+
+<Note>
+Five enum entries are defined and disassembled but not emitted by the current emitter:
+`JUMP_TABLE`, `NEWDELEGATE`, `LOAD_TYPEARGUMENT`, `LOGICAL_AND`, and `LOGICAL_OR`. Generic methods are
+monomorphized into concrete bodies rather than passing type arguments at run time, `and` and `or`
+lower to conditional jumps instead of `LOGICAL_AND`/`LOGICAL_OR`, and lambdas build `CaptureBox`
+objects instead of `NEWDELEGATE`.
+</Note>
+
+### Operand semantics worth noting
+
+- `CALLMETHODSYMBOL` has three operands: the `MethodSymbol*`, a `std::uint32_t` interface slot (or
+  `DirectCallSlot`), and a `std::uint16_t` return slot. Its full encoding is 2 + 8 + 4 + 2 = 16 bytes.
+- `JUMP_TABLE` carries a `std::uint32_t` count followed by that many 8-byte targets. It exists for
+  dense dispatch tables; the language has no `switch` statement.
+- `SET_FIELD_SCALAR`, `INIT_FIELD_PTR`, `SET_FIELD_NULL`, and `SET_FIELD_PTR` are specialized write
+  barriers. `STOREFIELD` is the generic form that inspects the field kind at run time.
+- `LOAD_SLOT_ADDR` pushes the address of a frame slot instead of its value, which is how a
+  stack-placed `CaptureBox` or stack-placed struct is reached without copying it.
+- `IS_NOT_NULL` and `ASSERT_NONNULL` implement flow-sensitive null narrowing: the former tests a
+  pointer, the latter raises if it is null.
 
 ## Examples
 
-  Use the interpreter&apos;s `-d` flag to disassemble a compiled program:
+Compile a file and disassemble it with the interpreter's `-d` flag:
 
-// disassemble.sh
 ```bash
 shard -d hello.shard
 ```
 
-  A simple conditional produces bytecode similar to this:
+Given this program:
 
-// disassembly.txt
-```text
-; Offset    Opcode      Arguments
-SS_0000:   ldc.bool    false
-SS_0003:   jmpf        SS_003F
-SS_000D:   ldstr       pool[0]
-SS_0017:   call        stdio.println
-SS_0021:   jmp         SS_003F
-SS_002B:   ldstr       pool[10]
-SS_0035:   call        stdio.println
-SS_003F:   ldstr       pool[20]
-SS_0049:   call        stdio.println
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    value: int = 3;
+
+    if value > 0
+    {
+        println("positive");
+    }
+    else
+    {
+        println("non-positive");
+    }
+}
 ```
+
+The disassembler prints one block per method. Instruction offsets and jump operands are absolute
+text-section byte offsets:
+
+```text
+; ============================================================
+;  DISASSEMBLY: Main
+; ============================================================
+; Offset           Opcode Arguments
+; -------- -------------- -----------------------------------------
+SS_0002:           ldc.i8 3
+SS_000C:            stloc 0
+SS_0010:            ldloc 0
+SS_0014:           ldc.i8 0
+SS_001E:           cmp_gt
+SS_0020:             jmpf SS_0048
+SS_002A:            ldstr literal[0]
+SS_0030:             call println [ret 65535]
+SS_0040:              jmp SS_005E
+SS_004A:            ldstr literal[1]
+SS_0050:             call println [ret 65535]
+SS_0060:              ret
+; --- DISASSEMBLY END ---
+```
+
+In the listing, `ldc.i8` loads a 64-bit integer, `ldstr literal[N]` pushes interned string literal `N`,
+and `call println [ret 65535]` calls `println` with `ReturnSlotSentinel` because `println` returns
+`void`.
 
 ## See also
 
-  - [`Compiler Pipeline`](/implementation-details/compiler-pipeline) — how bytecode is produced.
-  - [`Virtual Machine Internals`](/implementation-details/virtual-machine) — how bytecode is executed.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline) — how the image is produced.
+- [Virtual Machine Internals](/implementation-details/virtual-machine) — how the bytecode is executed.
+- [Garbage Collection](/syntax/resource-management/garbage-collection) — the write-barrier opcodes and deferred reference counting.
+- [Operators](/syntax/fundamentals/operators) — the language operators the arithmetic and comparison opcodes implement.
 
 ## Source
 
-  The opcode enum and emission logic live in the ShardScript compiler and VM sources. See the ShardScript
-  repository for the authoritative opcode list.
+- `ShardScript/include/shard/compilation/OperationCode.hpp` — the full opcode enum: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
+- `ShardScript/include/shard/compilation/VirtualProgramImage.hpp` — the image layout: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/VirtualProgramImage.hpp)
+- `ShardScript/src/compilation/ByteCodeEncoder.cpp` — operand encoding: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEncoder.cpp)
+- `ShardScript/include/shard/compilation/ByteCodeDecoder.hpp` — operand decoding: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/ByteCodeDecoder.hpp)
+- `ShardScript/src/compilation/ProgramDisassembler.cpp` — the `-d` listing format: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ProgramDisassembler.cpp)

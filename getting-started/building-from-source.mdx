@@ -1,103 +1,179 @@
 ---
 title: Building from Source
+description: Configure and build the shard interpreter and the native framework libraries from the ShardScript repository with CMake presets, the shipped build scripts, or a manual CMake configure.
 ---
 
 ## Prerequisites
 
-  - A C++20 toolchain: MSVC on Windows or GCC/Clang on Linux.
-  - `CMake` 3.31.6 or later and a compatible generator such as Ninja or Make.
-  - Git, to clone the ShardScript repository and its third-party dependencies.
-  - Enough disk space for the compiler, VM, standard shards, and optional third-party shards.
+- **CMake 3.30 or newer.** The top-level `CMakeLists.txt` declares `cmake_minimum_required(VERSION 3.30)` and `CMakePresets.json` requires the same minimum.
+- **A C++20 compiler.** clang-cl or MSVC on Windows; GCC or Clang on Linux. The project sets `CMAKE_CXX_STANDARD 20` globally.
+- **Ninja.** Every shipped script and preset configures Ninja. The Windows batch scripts fall back to the default Visual Studio generator when Ninja is missing.
+- **Git**, to clone the repository.
+- **Visual Studio with the C++ workload** on Windows. The batch scripts locate it through `vswhere.exe` and load its `vcvarsall.bat x64` environment.
+- A few hundred megabytes of disk space for the object files and the linked shared libraries.
+
+<Info>
+No network access is needed after the clone. The third-party sources are vendored as plain directories, not submodules: `libuv`, `mimalloc`, and `string-intern` under `ShardScript/third-party`, and `cppdap` plus `nlohmann-json` under `ShardScript.Interpreter/third-party`. The CMake files list their sources directly, and the core library compiles them in.
+</Info>
 
 ## Goal
 
-  Build the `shard` interpreter and every standard shard from the ShardScript
-  repository source. After the build you will have a working interpreter executable and a
-  `system/` directory containing the standard shard DLLs.
+Produce a working `shard` interpreter together with the native framework libraries that the build enables, starting from a clean clone of `https://github.com/Rikitav/ShardScript`, and know exactly where each artifact lands.
 
 ## Step-by-Step Instructions
 
-  **1. Clone the repository.**
+### 1. Clone the repository
 
-// clone.sh
 ```bash
 git clone https://github.com/Rikitav/ShardScript.git
 cd ShardScript
 ```
 
-  **2. Configure the build.**
+### 2. Pick the build entry point
 
-  ShardScript is written in C++20 and built with CMake. The repository is set up for MSVC and Ninja on
-  Windows, and for GCC/Clang with Ninja or Unix Makefiles on Linux.
+Three configure paths are supported, and all of them end in the same layout. Choose the one that matches your platform and how much control you want.
 
-// configure.sh
+| Path | Platform | Command | Build directory |
+| --- | --- | --- | --- |
+| Optimized preset | Windows, clang-cl | `build_optimized.bat [x64-clang-release\|x64-clang-pgo]` | `out/build/x64-clang-release-optimized` or `out/build/x64-clang-pgo-optimized` |
+| Debug/Release script | Windows batch or Linux shell | `build_debug.bat`, `build_release.bat`, `build_debug.sh`, `build_release.sh` | `out/build/x64-debug`, `out/build/x64-release` |
+| Manual CMake | Any | `cmake -S . -B <dir> -G Ninja ...` | wherever you point `-B` |
+
+<Note>
+`build_optimized.bat` has no shell counterpart; on Linux use the debug/release scripts or a manual configure. `build_debug.bat` and `build_release.bat` print their progress in four stages and pause at the end, so a double-clicked window stays open.
+</Note>
+
+### 3. Build with the optimized preset
+
+The preset path selects clang-cl and turns on AVX2 code generation and ThinLTO for you. On Windows, from a developer command prompt or a normal terminal:
+
 ```bash
-# Windows (MSVC + Ninja, Release)
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-
-# Linux (Ninja, Release)
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-
-# Linux (Unix Makefiles, Release)
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+build_optimized.bat
 ```
 
-  **3. Build the interpreter and standard shards.**
+The script finds Visual Studio with `vswhere.exe`, loads the x64 developer environment, runs `cmake --preset x64-clang-release`, and then `cmake --build --preset x64-clang-release -j 8`. Pass `x64-clang-pgo` as the first argument to use the profile-guided preset instead.
 
-// build.sh
+The three configure presets, all declared in `CMakePresets.json`, are:
+
+| Preset | Build type | Notable cache entries |
+| --- | --- | --- |
+| `x64-clang-debug` | `Debug` | `SHARD_ENABLE_AVX2=ON`, `SHARD_ENABLE_LTO=ON` |
+| `x64-clang-release` | `Release` | `SHARD_ENABLE_AVX2=ON`, `SHARD_ENABLE_LTO=ON` |
+| `x64-clang-pgo` | `Release` | inherits `x64-clang-release`, adds `SHARD_PGO_PROFILE=<source>/out/perf/pgo.profdata` |
+
+<Warning>
+The PGO preset expects a merged LLVM profile at `out/perf/pgo.profdata`. That file is not part of a fresh checkout: configure fails with `SHARD_PGO_PROFILE does not exist: ...` unless you generate it or point the cache entry at your own `.profdata`. The instrumented-build and workload scripts referenced by the preset live under `out/perf/`.
+</Warning>
+
+### 4. Build with the debug or release script
+
+On Windows, `build_debug.bat` and `build_release.bat` load the Visual Studio environment, configure `out/build/x64-debug` or `out/build/x64-release` with Ninja, and build the matching configuration. If Ninja is not installed they pause and retry with the default generator.
+
+On Linux (or in a POSIX shell), the two shell scripts run the equivalent steps:
+
 ```bash
-cmake --build build --parallel
+./build_release.sh
 ```
 
-  **4. Verify the output layout.**
+which is:
 
-  After a successful build, the output directory contains the interpreter next to a
-  `system/` folder with the standard shard DLLs. This is exactly the layout the
-  interpreter expects at startup.
-
-// build-layout.txt
-```text
-build/
-|-- bin/
-|   |-- shard            (shard.exe on Windows)
-|   \-- system/
-|       |-- stdio.dll
-|       |-- collections.dll
-|       |-- math.dll
-|       \-- ...
-```
-
-  **5. Run a quick smoke test.**
-
-// smoke-test.sh
 ```bash
-# On Windows
-.\build\bin\shard --help
-
-# On Linux
-./build/bin/shard --help
+cmake -S . -B out/build/x64-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out/build/x64-release -j$(nproc)
 ```
+
+`build_debug.sh` is the same with `-DCMAKE_BUILD_TYPE=Debug` and `out/build/x64-debug`.
+
+### 5. Configure and build manually
+
+This produces a complete build. Use a single-configuration generator such as Ninja, so `CMAKE_BUILD_TYPE` decides the configuration:
+
+```bash
+cmake -S . -B out/build/local -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out/build/local --parallel
+```
+
+Add `-DENABLE_ASAN=ON` for a sanitizer build, or combine options freely:
+
+```bash
+cmake -S . -B out/build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON -DSHARD_ENABLE_LTO=OFF
+cmake --build out/build/asan --parallel
+```
+
+The available options are:
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `ENABLE_ASAN` | boolean | `OFF` | Instruments every target with AddressSanitizer. On MSVC-style toolchains the configure step derives the sanitizer runtime directory from the compiler, so this is meant for clang-cl. The core library also defines `MI_TRACK=ASAN` for mimalloc. |
+| `SHARD_ENABLE_AVX2` | boolean | `ON` | Adds `/arch:AVX2` to `Release` and `RelWithDebInfo` builds. MSVC and clang-cl only. |
+| `SHARD_ENABLE_LTO` | boolean | `ON` | ThinLTO through `lld` when the compiler is clang-cl; `/GL` plus `/LTCG` under plain MSVC. MSVC-style toolchains only. |
+| `SHARD_PGO_PROFILE` | file path | empty | Path to an LLVM `.profdata` used for `Release` builds with clang-cl. A relative path is resolved against the source directory, and configure fails if the file does not exist. |
+
+### 6. Find the artifacts
+
+The interpreter and the core runtime library are written to `bin/` inside the build directory.
+
+| Artifact | Location inside the build directory |
+| --- | --- |
+| Interpreter (`shard`, or `shard.exe` on Windows) | `bin/` |
+| Core runtime (`ShardScript.dll`, `libShardScript.so` on Linux) | `bin/` |
+| Framework libraries — `Collections`, `Linq`, `Streams`, and every other target enabled in `ShardScript.Framework/CMakeLists.txt` | `bin/` |
+| Core import library (`ShardScript.lib`, Windows) | `bin/` |
+
+On Windows the interpreter's own build rule copies the core runtime next to `shard.exe`, so `bin/` is directly runnable.
+
+<Note>
+The framework libraries are built by this project but are not documented on this site yet. To use one from a script, either pass its path with `-l` or place it where the interpreter scans for libraries; see **Verification** below.
+</Note>
 
 ## Verification
 
-  The build succeeded if:
+Run the freshly built interpreter with no arguments beyond the help flag:
 
-  - `build/bin/shard` (or `build/bin/shard.exe`) exists.
-  - `build/bin/system` contains the standard shard libraries.
-  - `shard --help` prints the command-line help.
+```bash
+./out/build/local/bin/shard --help
+```
+
+The banner reads `ShardScript interpreter v0.7.0`, followed by a usage line of the form `Usage: shard [OPTIONS] <files...> [--] [ARGS]` (the executable name is used verbatim, so Windows shows `shard.exe`) and the option list.
+
+Next, prove the compiler and the VM work end to end by running the program from the tutorial:
+
+```bash
+./out/build/local/bin/shard hello.shard
+```
+
+A build that prints `Hello, World!` is functional.
+
+Finally, prove the native library side is intact. The libraries export `ShardLib_GetMetadata` and `ShardLib_EntryPoint`, and the interpreter only auto-discovers libraries in a `system/` directory next to its executable. Because CMake writes them flat into `bin/`, load one explicitly to confirm it is registered:
+
+```bash
+# Windows
+out/build/local/bin/shard.exe -l out/build/local/bin/Collections.dll hello.shard
+
+# Linux
+out/build/local/bin/shard -l out/build/local/bin/libCollections.so hello.shard
+```
+
+The `-l`/`--library` flag can be repeated and accepts a path to a single shared library. Loading succeeds even if the script never touches the library; passing a file that is not a ShardScript library produces a warning instead of a hard failure.
 
 ## Troubleshooting
 
-  - **Cannot find C++20 compiler.** Make sure MSVC, GCC, or Clang is installed and visible on your PATH. On Windows, run from a "Developer Command Prompt" or use  `vcvarsall.bat`.
-  - **Ninja is not found.** Install Ninja, or configure with the default generator for your platform by omitting `-G Ninja`.
-  - **Missing third-party dependencies.** Some optional shards (for example, raylib or SQLite) download or expect prebuilt static libraries. On MinGW these are skipped automatically; on MSVC verify that any required prebuilt artifacts are present.
-  - **Runtime cannot find standard shards.** Run the interpreter from the `build/bin` directory, or ensure the working directory contains a  `system/` folder with the shard DLLs.
+- **CMake is too old.** The configure step stops because the project requires 3.30 or newer. Upgrade CMake; a compiler update will not help.
+- **`Error: vswhere.exe not found. Visual Studio might not be installed.`** The batch scripts resolve Visual Studio through `vswhere.exe` under `%ProgramFiles(x86)%\Microsoft Visual Studio\Installer`. Install the Visual Studio C++ workload, or configure manually with a toolchain that is already on `PATH`.
+- **`Error: Could not find any Visual Studio installations with C++ tools.`** Visual Studio is present but the C++ toolset is not. Add the "Desktop development with C++" workload.
+- **Ninja is missing.** The Windows batch scripts fall back to the default Visual Studio generator after a prompt. On Linux, install Ninja or drop `-G Ninja` and let CMake pick the default generator.
+- **`SHARD_PGO_PROFILE does not exist: ...`** The PGO preset points at `out/perf/pgo.profdata`. Generate the profile, or configure with `-DSHARD_PGO_PROFILE=` pointing at an existing file.
+- **`build_optimized.bat x64-clang-debug` fails at the build step.** `x64-clang-debug` is a configure preset only; `CMakePresets.json` defines build presets solely for `x64-clang-release` and `x64-clang-pgo`. For a debug clang-cl build, run `cmake --preset x64-clang-debug` and then `cmake --build out/build/x64-clang-debug-optimized --parallel`.
+- **AddressSanitizer fails to link on Windows.** `ENABLE_ASAN` resolves the sanitizer runtime through `${CMAKE_CXX_COMPILER} -print-resource-dir` and links `clang_rt.asan_*`, which is a clang-cl arrangement. Build with one of the `x64-clang-*` presets rather than plain MSVC.
+- **A script cannot resolve a framework namespace at run time.** The interpreter scans only `<executable dir>/system` for libraries, and the build writes them into `bin/` instead. Copy the shared libraries into `bin/system/`, or pass each one with `-l`.
+- **`Library not found: <path>`.** The path given to `-l` does not exist. Use an absolute path, or run the interpreter from the build directory and use a relative one.
+- **On Linux, `shard` cannot load `libShardScript.so`.** The runtime library sits next to the interpreter in `bin/`. If your loader does not pick it up from there, run the interpreter with `LD_LIBRARY_PATH` pointing at that directory.
 
 ## See also
 
-  - `Installation` — installing prebuilt ShardScript binaries.
-  - `Hello World` — writing and running your first ShardScript program.
-  - `Runtime Architecture` — how the interpreter, compiler, and VM fit together.
-  - `Compiler Pipeline` — the stages that turn source into bytecode.
-  - `Virtual Machine Internals` — how the compiled bytecode is executed.
-  - `Event Loop and libuv` — how the runtime schedules asynchronous work.
+- [Installation](/getting-started/installation) — installing prebuilt binaries instead of building them.
+- [Hello World](/getting-started/hello-world) — the shortest end-to-end program to run against a fresh build.
+- [Runtime Architecture](/getting-started/runtime-architecture) — how the interpreter, compiler, and virtual machine fit together.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline) — the stages that turn source into a `VirtualProgramImage`.
+- [Virtual Machine](/implementation-details/virtual-machine) — how the emitted bytecode is executed.
+- [Library Build Setup](/library-building/how-to/library-build-setup) — building a native ShardScript library of your own against these artifacts.

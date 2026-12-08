@@ -1,445 +1,419 @@
 ---
-title: 'Example: File/Stream I/O'
+title: "Example: Async I/O in a Native Library"
+description: Build a native ShardScript library that exposes asynchronous byte-stream reads, and learn the three ways a native async method can complete.
 ---
 
-## Summary
+In ShardScript v0.7 an `async func` is not compiled into a state machine. The virtual machine suspends and resumes a live call frame directly, and the runtime drives every suspension from one libuv event loop. A native library therefore does not create tasks out of thin air: it either finishes an operation immediately, or it parks the caller with an `AsyncToken` and completes that token later from the event loop.
 
-  The `shard.streams` and `shard.filesystem` native libraries,
-  implemented in `system/streams.shard.cpp` and
-  `system/filesystem.shard.cpp`, are the reference implementation for I/O APIs in
-  ShardScript. They demonstrate how to expose stream interfaces, implement `MemoryStream`
-  over a managed byte array, wrap a native `std::fstream*` handle in
-  `FileStream`, and integrate cancellation tokens with async operations. The
-  `streams.shard.cpp` library registers the `io` namespace with the
-  `IStream`, `IReadableStream`, and
-  `IWritableStream` interfaces, a concrete `MemoryStream` class, and
-  helper types such as `StreamReader`, `StreamWriter`,
-  `BinaryReader`, and `BinaryWriter`. The
-  `filesystem.shard.cpp` library registers the `filesystem` namespace
-  with file and directory APIs, plus a `FileStream` implementation that stores a native C++
-  stream pointer as `nint` and performs asynchronous reads and writes through the runtime
-  event loop.
+This tutorial walks through a small async byte-stream library. It introduces the two handler types, the completion paths, and the build rules that keep the library sharing the engine's own libuv and allocator rather than pulling in a second copy of either.
 
-## Syntax
+## Prerequisites
 
-  Every native library is a normal shared library that exports two C-linkage symbols. The
-  `SHARDLIB_GETMETADATA` and `SHARDLIB_ENTRYPOINT` macros produce
-  those exports and receive the runtime registration context. A library can consist of one source file or many,
-  can live inside `ShardScript.Framework` or in a separate project, and links against the
-  ShardScript runtime shared library using headers from `ShardScript/include`.
+- A working native library project. If you do not have one yet, follow [Your First ShardScript C++ Library](/library-building/tutorials/your-first-shard-cpp-library) and [Library Build Setup](/library-building/how-to/library-build-setup).
+- Familiarity with registering a type and its methods, covered in [Method Symbol Builder](/library-building/reference/method-symbol-builder).
+- Familiarity with ShardScript async from the consuming side: [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks).
 
-// mylibrary.shard.cpp
+## Scenario
+
+You want ShardScript code to read bytes from a source without blocking the interpreter:
+
+```csharp
+using stdio;
+using exampleio;
+
+namespace demo;
+
+public static func Main() -> void
+{
+    stream: AsyncStream = new AsyncStream("input.bin");
+
+    defer
+    {
+        stream.Close();
+    }
+
+    buffer: byte[] = new byte[256];
+    read: int = await stream.ReadAsync(buffer, 0, 256);
+
+    println("read " + read + " bytes");
+}
+```
+
+The call to `ReadAsync` must hand control back to the caller while the native read is in flight, and must resume the caller with the byte count once the read finishes. The rest of this page builds the library that makes that work.
+
+<Info>
+The reference implementations of this shape ship in `ShardScript.Framework/Streams` (namespace `streams`, library `shard.streams`) and `ShardScript.Framework/FileSystem` (namespace `filesystem`, library `shard.filesystem`). Neither framework library is documented yet; this tutorial uses its own `exampleio` library so the mechanics stand on their own.
+</Info>
+
+## Step-by-Step Instructions
+
+### 1. Create the library project
+
+A native library is an ordinary shared library that exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be one source file or many. This example keeps the registration and the callbacks in a single file:
+
+```text
+exampleio/
+  CMakeLists.txt
+  include/exampleio/ExampleIoLib.hpp
+  src/ExampleIoLib.cpp
+```
+
+Include the umbrella header `<ShardScript.hpp>` first. It refuses to compile if `<Windows.h>` was included before it, which is the most common way to break the Windows build.
+
+### 2. Declare the metadata and the entry point
+
+`SHARDLIB_GETMETADATA` fills in the identity that the loader prints and matches dependencies against. `SHARDLIB_ENTRYPOINT` runs once per compilation with the registration context.
+
 ```cpp
 #include <ShardScript.hpp>
 
+#include <shard/LibraryMetadata.hpp>
+#include <shard/semantic/SymbolBuilder.hpp>
+#include <shard/libframework/AsyncFuncCallState.hpp>
+#include <shard/libframework/FuncCallState.hpp>
+
+#include <uv.h>
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <string_view>
+#include <vector>
+
 using namespace shard;
+
+namespace
+{
+    // Field slots are zero-based and match the order the fields are added below.
+    enum StreamSlot : std::uint32_t
+    {
+        StreamSlot_Handle = 0,
+        StreamSlot_Position = 1,
+        StreamSlot_IsClosed = 2,
+    };
+
+    StructSymbol* s_streamType = nullptr;
+}
 
 SHARDLIB_GETMETADATA
 {
-    lib.Name = L"shard.mylibrary";
-    lib.Description = L"Description of the library";
+    lib.Name = L"shard.exampleio";
+    lib.Description = L"Asynchronous byte streams for ShardScript";
     lib.Version = L"1.0.0";
-
-    static const shard::ShardLibDependencyInfo deps[] =
-    {
-        { L"shard.streams", L"0.1.0" }
-    };
-
-    lib.Dependencies = deps;
-    lib.DependenciesLength = sizeof(deps) / sizeof(deps[0]);
 }
 
 SHARDLIB_ENTRYPOINT
 {
-    SymbolBuilder<NamespaceSymbol> ns(context, L"mynamespace");
-
-    SymbolBuilder<InterfaceSymbol> iface = ns.AddInterface(L"IMyStream");
-    iface.Implements(TRAIT_DISPOSABLE);
-
-    SymbolBuilder<MethodSymbol> readMethod = iface.AddMethod(L"Read", TYPE_INT, LINK_INSTANCE);
-    readMethod.Get()->IsAbstract = true;
-    readMethod
-        .AddParameter(L"buffer", TYPE_BYTE.Array())
-        .AddParameter(L"offset", TYPE_INT)
-        .AddParameter(L"count", TYPE_INT);
+    register_example_io(context);
 }
 ```
 
-## Parameters / Arguments
+### 3. Register the type and its fields
 
-  The stream and file APIs accept the same categories of arguments across both libraries.
+Create the namespace, resolve the primitive and array types from the semantic table, and declare the struct. Every field gets a slot in registration order; the callbacks read and write fields by that slot.
 
-| Parameter | Type | Description |
-| --- | --- | ---
-| `buffer` | `byte[]` | Destination or source array for raw byte data. |
-| `offset` | `int` | Zero-based index into `buffer` where the operation starts. |
-| `count` | `int` | Number of bytes to read or write. |
-| `origin` | `io.SeekOrigin` | Origin for a seek operation: Begin, Current, or End. |
-| `cancellationToken` | `async.CancellationToken` | Optional token that can mark the operation as canceled. |
-| `path` | `string` | File or directory path passed to filesystem APIs. |
-| `mode` | `filesystem.FileMode` | File creation and open behavior. |
-| `access` | `filesystem.FileAccess` | Read, write, or read-write access. |
-
-## Returns
-
-  Return values follow the .NET-style stream contract so ShardScript code can consume them predictably.
-
-| Member / Call | Return type | Description |
-| --- | --- | ---
-| `Stream.Read` | `int` | Number of bytes copied into `buffer`. Zero means end of stream. |
-| `Stream.ReadAsync` | `async.ValueTask<int>` | Asynchronous version of `Read`. |
-| `Stream.Write` | `void` | Writes bytes and advances the position. |
-| `Stream.WriteAsync` | `async.Task` | Asynchronous version of `Write`. |
-| `Stream.FlushAsync` | `async.Task` | Asynchronous flush. |
-| `Stream.Seek` | `int` | New position after seeking. |
-| `File.ReadAllText` | `string` | Full contents of a text file. |
-| `File.ReadAllTextAsync` | `async.ValueTask<string>` | Asynchronous text-file read. |
-
-## Exceptions / Errors
-
-  - **Closed stream access** — methods throw  `std::runtime_error` when the underlying stream is closed or disposed.
-  - **Invalid native handle** — operations on a `FileStream`  with a null or freed `std::fstream*` handle raise a runtime error.
-  - **Negative offsets or counts** — argument validation rejects negative values for `offset`, `count`, `capacity`, or  `length`.
-  - **Cancellation** — when a cancellation token is already flagged before the operation starts, the returned task is faulted with an `Operation canceled` exception.
-  - **File-system failures** — missing files, permission errors, and copy/move failures are surfaced as runtime errors.
-
-## Remarks
-
-<Info title="Native library shape">
-A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see `native-library-overview.mdx`.
-</Info>
-
-  **Interface-based design.** The stream library defines capability through interfaces rather than a
-  single base class. `IStream` extends `IDisposable` and declares
-  `Dispose()`. `IReadableStream` adds `Read` and
-  `ReadAsync`. `IWritableStream` adds `Write`,
-  `WriteAsync`, `Flush`, and `FlushAsync`. Both
-  overloads of each async method are registered: one without a cancellation token and one with a token. Concrete types
-  such as `MemoryStream` and `FileStream` implement the interfaces they
-  support.
-
-  **MemoryStream buffer layout.** `MemoryStream` stores its data in a private
-  `byte[]` field and tracks `_position`, `_length`,
-  and `_capacity` as separate integer fields. The implementation mirrors a typical managed
-  stream: reads are bounded by length, writes grow the buffer when capacity is exceeded, and a buffer created from an
-  external array is marked non-writable.
-
-  **Native handles.** `FileStream` keeps a `std::fstream*`
-  in a private `nint` field. The pointer is allocated with `new` when the
-  file opens and deleted when the stream is closed or disposed. Because the GC does not manage the C++ object, the
-  handle is stored with `Collector.FromNint(file, false)` so the runtime knows the library owns
-  the lifetime.
-
-  **Async helpers.** The stream library uses `shard::DoAsync` and
-  `shard::DoValueTask<T>` to produce `async.Task` and
-  `async.ValueTask<T>` instances. `MemoryStream` operations are
-  synchronous in nature, so its async callbacks perform the work immediately and return a completed value task. The
-  filesystem library moves blocking file work to the thread pool with `RunOnThreadPool` and
-  completes the task back on the event-loop thread.
-
-  **Cancellation token inspection.** Cancellation is cooperative. Before starting work, callbacks inspect
-  the token by reading `_source._canceled` from the `CancellationToken`
-  instance. If cancellation is requested, the callback returns a faulted task rather than beginning the operation. For
-  operations that run on the thread pool, cancellation is checked both before dispatch and again on the event-loop
-  callback before completion.
-
-  **Cross-library symbol lookups.** `filesystem.shard.cpp` depends on types defined
-  in `streams.shard.cpp` such as `io.IReadableStream`. It looks up those
-  symbols lazily inside an `EnsureStreamSymbols` helper instead of caching pointers during static
-  initialization, because load order between libraries is not guaranteed.
-
-## Examples
-
-  The following snippets are adapted from the framework sources. They show the registration patterns and callback
-  implementation details that bring the stream and file APIs together.
-
-  **Declare a dependency.** `filesystem.shard.cpp` declares
-  `shard.streams` so the loader guarantees it is available before the entry point runs.
-
-// filesystem.shard.cpp
 ```cpp
-SHARDLIB_GETMETADATA
+void register_example_io(CompilationContext& context)
 {
-    lib.Name = L"shard.io";
-    lib.Description = L"Native implementation of filesystem methods";
-    lib.Version = L"0.2.0";
+    SymbolTable& table = context.get_semantic_model().get_table();
+    NamespaceSymbol* exampleio = table.get_root_namespace()->lookup_or_create(L"exampleio", table);
 
-    static const shard::ShardLibDependencyInfo deps[] =
+    StructSymbol* intType = table.get_integer_primitive();
+    StructSymbol* boolType = table.get_boolean_primitive();
+    StructSymbol* nintType = table.get_nint_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
+    StructSymbol* voidType = table.get_void_primitive();
+    ArrayTypeSymbol* byteArrayType = table.find_or_create_array_type(table.get_byte_primitive());
+
+    SymbolBuilder<StructSymbol> stream(table, L"AsyncStream", exampleio);
+    stream.declare_global();
+    s_streamType = stream.get();
+
+    stream.add_field(L"_handle", nintType, LINK_INSTANCE, ACS_PRIVATE);
+    stream.add_field(L"_position", intType, LINK_INSTANCE, ACS_PRIVATE);
+    stream.add_field(L"_isClosed", boolType, LINK_INSTANCE, ACS_PRIVATE);
+
+    stream.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"path", stringType, ESC_GLOBAL)
+        .set_callback(&async_stream_ctor);
+
+    stream.add_method(L"ReadAsync", intType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"buffer", byteArrayType, ESC_GLOBAL)
+        .add_parameter(L"offset", intType, ESC_GLOBAL)
+        .add_parameter(L"count", intType, ESC_GLOBAL)
+        .set_async_handler(&async_stream_read_async);
+
+    stream.add_method(L"Close", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_callback(&async_stream_close);
+}
+```
+
+<Note>
+An `async func` declared with a non-`void` return type is seen by callers as `Task<T>`, so `ReadAsync` above is `Task<int>` from ShardScript. There is no `ValueTask<T>` in v0.7, and no cancellation-token parameter to register.
+</Note>
+
+### 4. Write a synchronous handler
+
+A `FuncHandler` has the signature `void(*)(FuncCallState&)`. It never returns a value: it writes results through the call state. Read arguments with the typed getters, and store an argument that must outlive the call with `store_field`.
+
+```cpp
+void async_stream_ctor(FuncCallState& state)
+{
+    ObjectInstance self = state.get_argument(0);
+    const std::wstring_view path = state.get_string_argument(1);
+
+    FILE* file = nullptr;
+#if defined(_WIN32)
+    _wfopen_s(&file, std::wstring(path).c_str(), L"rb");
+#else
+    file = std::fopen(std::string(path.begin(), path.end()).c_str(), "rb");
+#endif
+
+    if (file == nullptr)
     {
-        { L"shard.streams", L"0.1.0" }
-    };
-
-    lib.Dependencies = deps;
-    lib.DependenciesLength = sizeof(deps) / sizeof(deps[0]);
-}
-```
-
-  **Register stream interfaces.** Interfaces are declared abstract, marked as implementing
-  `IDisposable`, and exposed globally so other libraries can implement them.
-
-// streams.shard.cpp
-```cpp
-SymbolFactory factory(context.GetSemanticModel().Table.get());
-TypeSymbol* byteArrayType = factory.Array(TYPE_BYTE);
-
-GenericTypeSymbol* valueTaskOfInt = factory.GenericType(
-    CLASS_VALUETASK,
-    { { L"T", TYPE_INT } });
-
-SymbolBuilder<NamespaceSymbol> ioNamespace(context, L"io");
-
-SymbolBuilder<InterfaceSymbol> streamInterface = ioNamespace.AddInterface(L"IStream");
-streamInterface.Implements(TRAIT_DISPOSABLE);
-
-SymbolBuilder<MethodSymbol> disposeMethod = streamInterface.AddMethod(L"Dispose", TYPE_VOID, LINK_INSTANCE);
-disposeMethod.Get()->IsAbstract = true;
-streamInterface.DeclareGlobal();
-
-SymbolBuilder<InterfaceSymbol> readableInterface = ioNamespace.AddInterface(L"IReadableStream");
-readableInterface.Implements(g_IStream);
-
-SymbolBuilder<MethodSymbol> readMethod = readableInterface.AddMethod(L"Read", TYPE_INT, LINK_INSTANCE);
-readMethod.Get()->IsAbstract = true;
-readMethod
-    .AddParameter(L"buffer", byteArrayType)
-    .AddParameter(L"offset", TYPE_INT)
-    .AddParameter(L"count", TYPE_INT);
-
-SymbolBuilder<MethodSymbol> readAsyncMethod = readableInterface.AddMethod(L"ReadAsync", valueTaskOfInt, LINK_INSTANCE);
-readAsyncMethod.Get()->IsAbstract = true;
-readAsyncMethod
-    .AddParameter(L"buffer", byteArrayType)
-    .AddParameter(L"offset", TYPE_INT)
-    .AddParameter(L"count", TYPE_INT);
-
-readableInterface.DeclareGlobal();
-```
-
-  **Register MemoryStream.** The class implements both readable and writable interfaces, exposes multiple
-  constructors, and registers both cancellation-aware and cancellation-free async overloads.
-
-// streams.shard.cpp
-```cpp
-SymbolBuilder<ClassSymbol> memoryStreamClass = ioNamespace.AddClass(L"MemoryStream");
-g_MemoryStream = memoryStreamClass;
-memoryStreamClass.Implements(g_IReadableStream);
-memoryStreamClass.Implements(g_IWritableStream);
-memoryStreamClass.Implements(TRAIT_DISPOSABLE);
-
-g_MemoryStream_Buffer = memoryStreamClass
-    .AddField(L"_buffer", byteArrayType, LINK_INSTANCE, ACS_PRIVATE);
-
-g_MemoryStream_Position = memoryStreamClass
-    .AddField(L"_position", TYPE_INT, LINK_INSTANCE, ACS_PRIVATE);
-
-g_MemoryStream_Length = memoryStreamClass
-    .AddField(L"_length", TYPE_INT, LINK_INSTANCE, ACS_PRIVATE);
-
-g_MemoryStream_Capacity = memoryStreamClass
-    .AddField(L"_capacity", TYPE_INT, LINK_INSTANCE, ACS_PRIVATE);
-
-g_MemoryStream_Writable = memoryStreamClass
-    .AddField(L"_writable", TYPE_BOOL, LINK_INSTANCE, ACS_PRIVATE);
-
-g_MemoryStream_IsOpen = memoryStreamClass
-    .AddField(L"_isOpen", TYPE_BOOL, LINK_INSTANCE, ACS_PRIVATE);
-
-memoryStreamClass.AddInit()
-    .SetCallback(&shard_memoryStream_InitDefault);
-
-memoryStreamClass.AddInit()
-    .AddParameter(L"buffer", byteArrayType)
-    .SetCallback(&shard_memoryStream_InitWithBuffer);
-
-memoryStreamClass.AddMethod(L"Read", TYPE_INT, LINK_INSTANCE)
-    .AddParameter(L"buffer", byteArrayType)
-    .AddParameter(L"offset", TYPE_INT)
-    .AddParameter(L"count", TYPE_INT)
-    .SetCallback(&shard_memoryStream_Read);
-
-memoryStreamClass.AddMethod(L"ReadAsync", valueTaskOfInt, LINK_INSTANCE)
-    .AddParameter(L"buffer", byteArrayType)
-    .AddParameter(L"offset", TYPE_INT)
-    .AddParameter(L"count", TYPE_INT)
-    .AddParameter(L"cancellationToken", g_CancellationToken)
-    .SetCallback(&shard_memoryStream_ReadAsync_Cancel);
-
-memoryStreamClass.AddMethod(L"WriteAsync", CLASS_TASK, LINK_INSTANCE)
-    .AddParameter(L"buffer", byteArrayType)
-    .AddParameter(L"offset", TYPE_INT)
-    .AddParameter(L"count", TYPE_INT)
-    .AddParameter(L"cancellationToken", g_CancellationToken)
-    .SetCallback(&shard_memoryStream_WriteAsync_Cancel);
-
-memoryStreamClass.DeclareGlobal();
-```
-
-  **Wrap and release a native handle.** A `FileStream` opens a
-  `std::fstream`, stores the pointer in a managed `nint` field, and
-  deletes it on close.
-
-// filesystem.shard.cpp
-```cpp
-static std::fstream* GetFileHandle(ObjectInstance* instance)
-{
-    ObjectInstance* handle = instance->GetField(g_FileStream_Handle->SlotIndex);
-    if (handle == nullptr || handle == GarbageCollector::NullInstance)
-        return nullptr;
-
-    return static_cast<std::fstream*>(handle->AsNint());
-}
-
-static void CloseFileHandle(ObjectInstance* instance, GarbageCollector& gc)
-{
-    ObjectInstance* handle = instance->GetField(g_FileStream_Handle->SlotIndex);
-    if (handle != nullptr && handle != GarbageCollector::NullInstance)
-    {
-        void* ptr = handle->AsNint();
-        if (ptr != nullptr)
-            delete static_cast<std::fstream*>(ptr);
+        state.throw_runtime(L"IOException: cannot open the requested file");
+        return;
     }
 
-    instance->SetField(g_FileStream_Handle->SlotIndex, gc.FromNint(nullptr, false));
-    instance->SetField(g_FileStream_IsOpen->SlotIndex, gc.FromValue(false));
-    instance->SetField(g_FileStream_CanRead->SlotIndex, gc.FromValue(false));
-    instance->SetField(g_FileStream_CanWrite->SlotIndex, gc.FromValue(false));
+    state.field(StreamSlot_Handle).write_pointer(reinterpret_cast<std::byte*>(file));
+    state.field(StreamSlot_Position).write_integer(0);
+    state.field(StreamSlot_IsClosed).write_boolean(false);
 }
 ```
 
-  **Implement an async read with cancellation.** The callback pins the instance and buffer with
-  `ObjectRef`, performs blocking work on the thread pool, then completes or faults the value
-  task on the event-loop thread.
+### 5. Complete immediately with `complete_sync`
 
-// filesystem.shard.cpp
+The cheapest async method is one whose work is already done by a synchronous handler. `AsyncFuncCallState::complete_sync` runs that handler and completes the task with whatever it stored as its return value. This is the pattern the framework's memory-backed streams use.
+
 ```cpp
-static ObjectInstance* shard_fileStream_ReadAsync_Impl(const CallState& context, ObjectInstance* token)
+void async_stream_read_sync(FuncCallState& state)
 {
-    if (IsStreamCancellationRequested(token))
-    {
-        ObjectInstance* task = context.Collector.AllocateGeneric(
-            CLASS_VALUETASK,
-            std::vector<TypeSymbol*>{ TYPE_INT });
+    ObjectInstance self = state.get_argument(0);
+    ObjectInstance buffer = state.get_argument(1);
+    const std::int64_t offset = state.get_integer_argument(2);
+    const std::int64_t count = state.get_integer_argument(3);
 
-        task->IsTaskLike = true;
-        SetTaskState(task, CLASS_VALUETASK_StateField, AsyncState::FAULTED, context.Collector);
-        task->SetField(
-            CLASS_VALUETASK_ExceptionField->SlotIndex,
-            shard::CreateRuntimeException(context.Collector, L"Operation canceled."));
-        return task;
+    if (state.field(StreamSlot_IsClosed).as_boolean())
+    {
+        state.throw_runtime(L"ObjectDisposedException: the stream is closed");
+        return;
     }
 
-    ObjectInstance* instance = context.Args[0];
-    ObjectInstance* buffer = context.Args[1];
-    std::int64_t offset = context.Args[2]->AsInteger();
-    std::int64_t count = context.Args[3]->AsInteger();
+    FILE* file = reinterpret_cast<FILE*>(self.get_field(StreamSlot_Handle).as_nint());
+    ArrayView target(buffer);
 
-    struct State
+    std::vector<std::uint8_t> scratch(static_cast<std::size_t>(count));
+    const std::size_t read = std::fread(scratch.data(), 1, scratch.size(), file);
+
+    std::memcpy(target.bytes() + offset, scratch.data(), read);
+    self.get_field(StreamSlot_Position).write_integer(
+        self.get_field(StreamSlot_Position).as_integer() + static_cast<std::int64_t>(read));
+
+    state.set_return_integer(static_cast<std::int64_t>(read));
+}
+
+void async_stream_read_async(AsyncFuncCallState& state)
+{
+    if (state.get_nint_argument(0) == 0)
     {
-        ObjectRef InstanceRef;
-        ObjectRef BufferRef;
-        ObjectInstance* Token = nullptr;
-        std::int64_t Offset = 0;
-        std::int64_t Count = 0;
-        std::int64_t Result = 0;
-        bool Canceled = false;
-    };
+        state.fail(L"ObjectDisposedException: the stream is closed");
+        return;
+    }
 
-    std::shared_ptr<State> state = std::make_shared<State>();
-    state->InstanceRef = ObjectRef(instance);
-    state->BufferRef = ObjectRef(buffer);
-    state->Token = token;
-    state->Offset = offset;
-    state->Count = count;
-
-    return shard::DoValueTask<std::int64_t>(context, [state](shard::AsyncValueScope<std::int64_t> async)
-    {
-        shard::GarbageCollector* collector = &async.Collector();
-
-        async.RunOnThreadPool(
-            [state, collector]()
-            {
-                if (IsStreamCancellationRequested(state->Token))
-                {
-                    state->Canceled = true;
-                    return;
-                }
-
-                std::fstream* file = GetFileHandle(state->InstanceRef.Instance);
-                if (file == nullptr)
-                {
-                    state->Canceled = true;
-                    return;
-                }
-
-                std::vector<char> temp(static_cast<std::size_t>(state->Count));
-                file->read(temp.data(), static_cast<std::streamsize>(state->Count));
-                state->Result = static_cast<std::int64_t>(file->gcount());
-
-                for (std::int64_t i = 0; i < state->Result; ++i)
-                {
-                    state->BufferRef.Instance->SetElement(
-                        static_cast<std::size_t>(state->Offset + i),
-                        collector->FromValue(static_cast<std::uint8_t>(temp[static_cast<std::size_t>(i)])));
-                }
-            },
-            [stateScope = async.ShareState(), state]() mutable
-            {
-                shard::AsyncValueScope<std::int64_t> async(stateScope);
-
-                if (state->Canceled || IsStreamCancellationRequested(state->Token))
-                {
-                    async.Fail(L"Operation canceled.");
-                    return;
-                }
-
-                async.Complete(state->Result);
-            });
-    });
+    state.complete_sync(&async_stream_read_sync);
 }
 ```
 
-  **Consume the APIs from ShardScript.** The same stream abstractions work whether the backing store is
-  memory or a file on disk.
+### 6. Park the caller with `defer()`
 
-// app.shard
+When the work really is asynchronous, call `state.defer()`. It returns an `AsyncToken` and leaves the caller suspended on the pending task. Nothing resumes until the token is completed or faulted.
+
+Do the native I/O through the loop the runtime already runs. `VirtualMachine::get_async().get_event_loop().get_native_loop()` returns the engine's `uv_loop_t*`, which is the same loop that drives every suspension in the program.
+
+```cpp
+struct ReadOperation
+{
+    AsyncToken Token;
+    ObjectInstance Stream;
+    ObjectInstance Buffer;
+    GarbageCollector* Collector = nullptr;
+    std::int64_t Offset = 0;
+    std::int64_t Count = 0;
+    std::vector<std::uint8_t> Scratch;
+    uv_fs_t Request{};
+};
+
+void stream_read_completed(uv_fs_t* request)
+{
+    ReadOperation* operation = static_cast<ReadOperation*>(request->data);
+    const std::int64_t read = static_cast<std::int64_t>(request->result);
+    uv_fs_req_cleanup(request);
+
+    if (read < 0)
+    {
+        operation->Token.fail(L"IOException: the read failed");
+        operation->Collector->remove_root(operation->Buffer);
+        delete operation;
+        return;
+    }
+
+    ArrayView target(operation->Buffer);
+    std::memcpy(target.bytes() + operation->Offset, operation->Scratch.data(), static_cast<std::size_t>(read));
+
+    operation->Token.complete(read);
+    operation->Collector->remove_root(operation->Buffer);
+    delete operation;
+}
+
+void async_stream_read_deferred(AsyncFuncCallState& state)
+{
+    ObjectInstance self = state.get_argument(0);
+    ObjectInstance buffer = state.get_argument(1);
+    const std::int64_t offset = state.get_integer_argument(2);
+    const std::int64_t count = state.get_integer_argument(3);
+
+    if (self.get_field(StreamSlot_IsClosed).as_boolean())
+    {
+        state.fail(L"ObjectDisposedException: the stream is closed");
+        return;
+    }
+
+    VirtualMachine& vm = state.get_vm();
+    uv_loop_t* loop = static_cast<uv_loop_t*>(vm.get_async().get_event_loop().get_native_loop());
+
+    auto* operation = new ReadOperation();
+    operation->Token = state.defer();
+    operation->Stream = self;
+    operation->Buffer = buffer;
+    operation->Collector = &vm.get_collector();
+    operation->Offset = offset;
+    operation->Count = count;
+    operation->Scratch.resize(static_cast<std::size_t>(count));
+    operation->Request.data = operation;
+
+    // The completion may allocate, so the buffer must stay reachable across it.
+    operation->Collector->add_root(buffer);
+
+    FILE* file = reinterpret_cast<FILE*>(self.get_field(StreamSlot_Handle).as_nint());
+    uv_buf_t uvBuffer = uv_buf_init(
+        reinterpret_cast<char*>(operation->Scratch.data()),
+        static_cast<unsigned int>(operation->Scratch.size()));
+
+    const int result = uv_fs_read(
+        loop,
+        &operation->Request,
+        fileno(file),
+        &uvBuffer,
+        1,
+        self.get_field(StreamSlot_Position).as_integer(),
+        &stream_read_completed);
+
+    if (result < 0)
+    {
+        operation->Token.fail(L"IOException: the read could not be scheduled");
+        operation->Collector->remove_root(buffer);
+        delete operation;
+    }
+}
+```
+
+The callback runs on the loop thread, which is the only thread that may touch managed objects. That is why the completion copies into the managed buffer and completes the token there, instead of doing it from a worker thread.
+
+<Warning>
+The runtime has no thread-pool helper for native libraries. Do not complete an `AsyncToken` from a thread you created: the virtual machine and the collector are single-threaded, and a cross-thread completion corrupts both. Route asynchronous work through libuv handles on the engine loop, or through `AsyncToken` fields you complete from a loop callback.
+</Warning>
+
+### 7. Root and pin managed values correctly
+
+Two rules cover almost every native async hazard:
+
+1. **A value read from a call state is valid only for the call.** If you hold an `ObjectInstance` after your handler returns — for example inside a `ReadOperation` that outlives the frame — root it with `GarbageCollector::add_root` and release it with `remove_root`.
+2. **A pinned local must not outlive its scope.** `ScopedPin` and `PinBatch` keep a value alive across allocations inside one handler and release it in their destructor. They are scope-bound by design and must not be stored in a longer-lived object.
+
+Roots and pins are summarized in [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules) and [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime).
+
+### 8. Build without a second libuv or allocator
+
+The engine compiles libuv and mimalloc into its own shared library. A native library that uses the loop must consume those, not link its own copies. Include the engine's libuv headers and, on Windows, define `USING_UV_SHARED` so the uv symbols are imported from the engine instead of statically recompiled.
+
+```cmake
+cmake_minimum_required(VERSION 3.30)
+project(exampleio CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(SHARDSCRIPT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
+    CACHE PATH "Root of the ShardScript checkout")
+
+add_library(shard.exampleio SHARED
+    src/ExampleIoLib.cpp
+)
+
+target_include_directories(shard.exampleio PRIVATE
+    "${SHARDSCRIPT_ROOT}/ShardScript/include"
+    "${SHARDSCRIPT_ROOT}/ShardScript/third-party/string-intern/include"
+    "${SHARDSCRIPT_ROOT}/ShardScript/third-party/libuv/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
+if(WIN32)
+    # consume the libuv exported by the engine; never link a separate libuv
+    target_compile_definitions(shard.exampleio PRIVATE USING_UV_SHARED)
+endif()
+```
+
+Build and load it the way any other library is built and loaded:
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+
+shard app.shard -l build/libshard.exampleio.so
+```
+
+### 9. Exercise it from ShardScript
+
+`await` is valid inside a synchronous function, including `Main`. There is no `using async;` — `Task` and `Task<T>` live in the root namespace and need no import.
+
 ```csharp
 using stdio;
-using io;
-using filesystem;
+using exampleio;
 
 namespace demo;
 
-public static async func Main() -> void
+public static func Main() -> void
 {
-    // Write and read back from memory.
-    using (stream: MemoryStream = new MemoryStream())
-    {
-        writer: StreamWriter = new StreamWriter(stream);
-        writer.WriteLine("hello");
-        writer.Flush();
+    stream: AsyncStream = new AsyncStream("input.bin");
 
-        stream.Position = 0;
-        reader: StreamReader = new StreamReader(stream);
-        text: string = reader.ReadToEnd();
-        println(text);
+    defer
+    {
+        stream.Close();
     }
 
-    // Copy a file asynchronously.
-    source: string = "input.txt";
-    dest: string = "output.txt";
-    await File.WriteAllTextAsync(source, "async content");
-    content: string = await File.ReadAllTextAsync(source);
-    println(content);
+    buffer: byte[] = new byte[256];
+    read: int = await stream.ReadAsync(buffer, 0, 256);
+    println("read " + read + " bytes");
+
+    copy: byte[] = new byte[256];
+    copied: int = await stream.ReadAsync(copy, 0, 256);
+    println("read another " + copied + " bytes");
 }
 ```
 
-## See also
+## Expected Output
 
-  - [`library-building/async-await-native`](/library-building/how-to/async-await-native) — async/await in native libraries.
-  - [`library-building/async-helpers-reference`](/library-building/reference/async-helpers-reference) — async helper reference.
-  - [`library-building/example-generic-collections`](/library-building/tutorials/example-generic-collections) — another framework library example.
+For an `input.bin` that holds a single line of text, the program prints a byte count and returns to the interpreter immediately after each `await`:
 
-## Source
+```text
+read 256 bytes
+read another 32 bytes
+```
 
-  - `ShardScript.Framework/system/streams.shard.cpp`: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript.Framework/system/streams.shard.cpp`
-  - `ShardScript.Framework/system/filesystem.shard.cpp`: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript.Framework/system/filesystem.shard.cpp`
+If the file cannot be opened, the constructor throws and the `IOException` message is reported by the unhandled-exception path. If a read fails after the caller has already suspended, the fault surfaces at the `await`.
+
+## What's next?
+
+- Read [Async and Await in Native Libraries](/library-building/how-to/async-await-native) for the full `AsyncFuncCallState` and `AsyncToken` surface.
+- Read [Async Func Call State](/library-building/reference/async-func-call-state) for every completion overload.
+- Continue with [Example: Native Handle Wrapper](/library-building/tutorials/example-native-handle-wrapper) to pair async methods with a `drop` finalizer and `EscapeContract`.

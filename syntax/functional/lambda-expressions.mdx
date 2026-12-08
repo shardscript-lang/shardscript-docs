@@ -1,368 +1,263 @@
 ---
 title: Lambda Expressions
+description: Reference for ShardScript pipe lambdas — syntax, parameter-type inference, return-type inference, capture behavior, and current restrictions.
 ---
 
 ## Summary
 
-  A `lambda` expression creates an anonymous function value
-  that can be stored in a variable, passed as an argument, or returned from another
-  function. The resulting value is a `delegate` whose parameter
-  and return types are either declared explicitly or inferred from the lambda body.
+A lambda expression creates an anonymous function value. It is written with pipe-delimited parameters followed by either an expression (`=>`) or a block, and it is always bound to a delegate type. ShardScript infers both the parameter types (from the target delegate) and the return type (from the body), so a lambda never declares a return type of its own.
 
 ## Syntax
 
-  Every lambda starts with the `lambda` keyword, followed by a
-  parenthesized parameter list and an arrow that chooses how the return type is determined.
-  The body is always a braced statement block.
+```csharp
+|parameter_list| => expression
+
+|parameter_list| { statements }
+
+| | => expression
+```
 
 | Form | Meaning |
-| --- | ---
-| `lambda` `(params)` `->` `ReturnType` `{` body `}` | Explicit return type. |
-| `lambda` `(params)` `=>` `{` body `}` | Inferred return type from the body\'s return statements. |
-| `async` `lambda` `(params)` `->` `Task` `{` body `}` | Asynchronous closure; explicit return type is required. |
+| --- | --- |
+| `\|params\| => expr` | Expression body; the expression is the lambda's result. |
+| `\|params\| { ... }` | Block body; the result comes from `return` statements, or is `void` when there are none. |
+| `\| \|` | Empty parameter list, written as two pipe characters with nothing between them. |
+| `\|name: Type\|` | A parameter with an explicit type. |
+| `\|name\|` | A parameter whose type is taken from the target delegate type. |
 
-  A parameter list is a comma-separated sequence of typed parameters in the same form
-  used by named methods. A lambda that takes no arguments uses empty parentheses.
+A lambda has no `-> ReturnType` form, and there is no `lambda` keyword. Both `=>` and `{ }` bodies are complete lambdas; the parser accepts one or the other and reports `Expected '=>' or '{' after lambda parameters` when neither follows the parameter list.
 
-// lambda_signature.shard
-```csharp
-// One parameter with an explicit return type.
-lambda (n: int) -> bool
-{
-    return n > 0;
-}
-
-// Two parameters.
-lambda (a: int, b: int) -> int
-{
-    return a + b;
-}
-
-// No parameters.
-lambda () -> string
-{
-    return "hello";
-}
-```
+The parameters of a lambda are separated by commas, and the list is closed by another pipe character: `|left: int, right: int|`. The return type is never written on the lambda; it is always inferred, then used as the return type of the delegate the lambda is bound to.
 
 ## Parameters / Arguments
 
-  - **Parameter list** — Parenthesized and comma-separated. Every parameter must be written as `name: Type`.
-  - **No parameters** — Use empty parentheses `()`.
-  - **Return type** — With `-> Type`  the delegate uses that type. With `=>` the compiler infers the return type from the first reachable `return` statement.
-  - **Body** — Always a braced statement block. Use `return` to produce a value; a void delegate may omit it.
+| Element | Required | Description |
+| --- | --- | --- |
+| Parameter names | Yes, when there are parameters | Each parameter is a name, optionally followed by `: Type`. |
+| Parameter types | No | Omitted types are inferred from the target delegate type. If any parameter omits its type, the compiler takes the whole parameter list from that target delegate. |
+| Parameter list delimiters | Yes | The list sits between `\|` characters, even when empty. |
+| Body | Yes | Either `=> expression` or `{ statements }`. |
+
+An untyped parameter needs a target delegate type. The compiler binds the lambda signature from the denotation channel — a variable, field, or assignment the lambda initializes directly — or from overload resolution when the lambda is an argument to a call. When neither supplies the types, the compiler reports `Cannot infer lambda parameter types: specify parameter types explicitly or provide a target delegate type`.
+
+Typed parameters work everywhere a delegate type is expected, because the lambda's own parameter types are enough to bind its body. Prefer explicit parameter types; they keep the lambda readable and make its signature independent of the target.
 
 ## Returns
 
-  A lambda expression evaluates to a `delegate` value. Its type is
-  determined by context:
+A lambda expression evaluates to a delegate value whose target is the lambda body. The return type of the delegate is inferred as follows:
 
-  - **Named delegate** — when assigned to a user-declared delegate such as `IntFunc`.
-  - **Fabricated delegate** — when assigned to an inline signature such as `delegate int(int)`.
-  - **Anonymous delegate** — when no target type is available, the compiler constructs a delegate from the lambda's parameter and return types.
+| Body form | Inferred return type |
+| --- | --- |
+| `\|params\| => expr` | The type of `expr`. |
+| `\|params\| { ... }` with `return expr;` | The type of the returned expression. |
+| `\|params\| { ... }` with no `return` | `void`. |
+
+Because the return type is inferred from the body, a lambda can be bound to any delegate whose parameter list matches, and the delegate's return type is then set from the inference. A lambda that both takes untyped parameters and is used without a target delegate type is a compile error, so its return type can never be inferred out of context.
 
 ## Exceptions / Errors
 
-  - **Missing lambda keyword** — A bare  `(x) => ...` expression does not parse. The word  `lambda` is required.
-  - **Missing parameter type** — Lambda parameters must be explicitly typed with `name: Type`.
-  - **Missing arrow or body** — The parser expects either `-> Type` or `=>`, followed by a braced body.
-  - **Async lambda without explicit return type**  — `async lambda` must declare `Task` or  `ValueTask<T>`; the `=>` form is not allowed.
-  - **Return type mismatch** — The type returned by a `return` statement must match the explicit or inferred delegate return type.
-  - **Delegate signature mismatch** — A lambda assigned to a delegate must have the same parameter count, parameter types, and return type.
-  - **Null delegate invocation** — Calling a delegate variable that holds `null` throws at runtime.
-  - **Captured locals are read-only** — Referencing a local variable from an enclosing scope creates a closure. Captured values are copied into the closure object at the point the lambda is created, and they cannot be reassigned inside the lambda body.
+| Condition | Result |
+| --- | --- |
+| Neither `=>` nor `{` follows the parameter list | Parse error: `Expected '=>' or '{' after lambda parameters`. |
+| Parameter types are omitted and no target delegate type is available | Compile error: `Cannot infer lambda parameter types: specify parameter types explicitly or provide a target delegate type`. |
+| The lambda captures `this` or an instance member of an enclosing object | Code generation error: capturing instance members is not yet supported by the code generator. Capture a local value instead. |
+| The lambda is written in generic code whose signature or captures involve a type parameter | Code generation error: lambdas using type-parameter typed signatures or captures are not yet supported by the code generator. |
+| The lambda is invoked without `try` and without an enclosing `try` / `catch` | Compile error. A delegate invocation is an unknown call site for the effect checker and needs the `try` prefix operator. |
+| A lambda value held in a nullable delegate is invoked while `nil` | Runtime `NullReferenceException`. |
+| `async` is written before a lambda | Parse error. Lambdas cannot be asynchronous; there is no async lambda form and no `ValueTask<T>`. |
 
 ## Remarks
 
-  **Single-expression versus block bodies.** ShardScript lambdas currently
-  require a braced statement block. There is no shorthand such as
-  `lambda (x: int) -> int x + 1`; even a one-line body must be
-  wrapped in `{` `}`.
+**No `lambda` keyword, no inline delegate type.** The syntactic form is the pipe-delimited parameter list followed by `=>` or `{ }`. There is no `lambda (x: int) -> int { ... }` form, and a lambda cannot be given an inline delegate type such as `delegate int(int)`. A lambda is always bound to a named delegate type, declared with `delegate`; see [Functions and Delegates](/syntax/functional/functions-and-delegates).
 
-  **Return-type inference.** When `=>` is used, the
-  compiler inspects the body's `return` statements to determine the
-  delegate return type. If the body has no return statement, the return type is
-  `void`. All return statements in the same lambda must agree on type.
+**Every lambda becomes a capture box.** The compiler generates a private `CaptureBox` struct for the lambda. The struct holds the captured values as fields and carries the lambda body as its single method. The delegate value is an instance of that struct, and invoking it runs `CALLDELEGATE`, which calls the struct's method with the box as the receiver. A box that never escapes its frame is placed on the stack and addressed with `LOAD_SLOT_ADDR`; an escaping box is heap-allocated.
 
-  **Conversion to delegate types.** A lambda is compatible with any delegate
-  whose signature matches exactly. This works for named delegates declared with
-  `public delegate`, fabricated inline types such as
-  `delegate int(int)`, and constructed generic delegates such as
-  `Transform<int, int>`. A named method with a matching signature
-  can also be assigned directly to a delegate variable without wrapping it in a lambda.
+**Capture is shallow and by value, taken when the lambda is created.** Captured primitives are copied into the box inline, and composites are captured by reference, so the box shares the captured object. Because the copy happens at creation, assigning to the enclosing local afterwards does not change what the lambda sees. Writing to a captured local inside the lambda body writes the box field rather than the enclosing local, so the enclosing variable keeps its value and the box retains the new value for later invocations. See [Closures](/syntax/functional/closures) for the full capture rules.
 
-  **Capture rules and closures.** The compiler resolves identifiers in the
-  lambda body against the enclosing scope chain. When the lambda references an outer local
-  variable, parameter, or `this`, the compiler generates a closure class, copies
-  the captured values into it, and rewrites the lambda body to read from the closure object.
-  Captured values are copied at the point the lambda is created, so later changes to the outer
-  variable do not affect the closure, and the closure cannot reassign the captured variable.
+**Capture is restricted.** `this` and instance members of the enclosing object cannot be captured. Copy the value into a local first:
 
-<Info title="Captures are read-only and by value">
-Captured locals are copied into the closure object when the lambda is created. The lambda can
-  read them, but it cannot assign to them. If you need mutable shared state, store the value in
-  a heap-allocated object and capture the reference.
-</Info>
+```csharp
+saved: int = this.Factor;
+scaled: IntFunc = |value: int| => value * saved;
+```
 
-  **Asynchronous lambdas.** Prefix the lambda with `async`
-  to use `await` inside the body. The return type must be declared
-  explicitly as `Task` or `ValueTask<T>`.
-  Async lambdas are lowered into the same state-machine machinery as async named methods.
+Type parameters cannot appear in a lambda's signature or capture set, so lambdas inside generic functions are limited to concrete types.
 
-  **VM representation.** A lambda compiles to a static anonymous method whose
-  handle type is `Lambda`. At the call site the emitter produces a
-  `NEWDELEGATE` instruction that creates a delegate instance pointing
-  to that method. Invoking the delegate emits `CALLDELEGATE`, which
-  dispatches to the stored target method.
+**Invocation.** Invoke a lambda by invoking the delegate that holds it, with the ordinary call syntax `holder(args)`. Wrap the call in the `try` prefix operator, because the effect checker cannot determine the callee of a delegate invocation and must assume it may throw. The enclosing function then becomes a potentially throwing function, so its callers also need `try` or a `catch`.
 
 ## Examples
 
-  **Named and fabricated delegate types.**
+### Expression body and block body
 
-// lambda_delegate_types.shard
 ```csharp
 using stdio;
 
-namespace demo;
+public delegate IntFunc(value: int) -> int;
 
-// A reusable named delegate type.
-public delegate IntFunc(a: int) -> int;
-
-public static func Main() -> void
+func Main() -> void
 {
-    // Bound to a named delegate.
-    fromNamed: IntFunc = lambda (a: int) -> int
+    doubler: IntFunc = |value: int| => value * 2;
+    println(try doubler(21));
+
+    clamped: IntFunc = |value: int|
     {
-        return a + 10;
-    };
-
-    // Bound to a fabricated inline delegate type.
-    fromInline: delegate int(int) = lambda (a: int) -> int
-    {
-        return a + 10;
-    };
-
-    println(fromNamed(1));   // 11
-    println(fromInline(2));  // 12
-}
-```
-
-  **Inferred return type with the =&gt; arrow.**
-
-// lambda_inferred.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public delegate IntFunc(a: int) -> int;
-
-public static func Main() -> void
-{
-    // The compiler infers 'int' from the return statement.
-    adder: IntFunc = lambda (a: int) =>
-    {
-        return a + 100;
-    };
-
-    println(adder(5));   // 105
-}
-```
-
-  **Parameterless lambda.**
-
-// lambda_parameterless.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    answer: delegate int() = lambda () -> int
-    {
-        return 42;
-    };
-
-    println(answer());   // 42
-}
-```
-
-  **Passing and returning lambdas.**
-
-// lambda_higher_order.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public delegate IntFunc(a: int) -> int;
-
-static func Apply(f: IntFunc, x: int) -> int
-{
-    return f(x);
-}
-
-static func Choose(op: int) -> IntFunc
-{
-    if (op == 0)
-    {
-        return lambda (a: int) -> int
+        if value < 0
         {
-            return a + 1;
-        };
-    }
+            return 0;
+        }
 
-    return lambda (a: int) -> int
-    {
-        return a - 1;
+        return value;
     };
-}
 
-public static func Main() -> void
-{
-    // Pass a lambda directly as an argument.
-    square: IntFunc = lambda (a: int) -> int
-    {
-        return a * a;
-    };
-    println(Apply(square, 5));   // 25
-
-    // Receive a function and call it.
-    step: IntFunc = Choose(0);
-    println(step(10));           // 11
+    println(try clamped(-5));
 }
 ```
 
-  **Method-to-delegate conversion.**
+### Parameter types inferred from the target delegate
 
-// lambda_method_group.shard
 ```csharp
 using stdio;
 
-namespace demo;
+public delegate IntFunc(value: int) -> int;
 
-public delegate IntFunc(a: int) -> int;
-
-static func Triple(x: int) -> int
+func Main() -> void
 {
-    return x * 3;
-}
+    explicitTypes: IntFunc = |value: int| => value + 1;
+    inferredTypes: IntFunc = |value| => value + 2;
 
-public static func Main() -> void
-{
-    // A named method with a matching signature converts directly.
-    f: IntFunc = Triple;
-
-    println(f(7));   // 21
+    println(try explicitTypes(1));
+    println(try inferredTypes(1));
 }
 ```
 
-  **Lambda as a callback.**
+Both lambdas are bound to `IntFunc`, so the second one takes `int` for `value` from the delegate's declared parameter. Binding the same lambda with `:=` and no target type is a compile error.
 
-// lambda_callback.shard
+### Zero-parameter and void-returning lambdas
+
 ```csharp
 using stdio;
 
-namespace demo;
+public delegate Notify() -> void;
 
-public delegate Predicate(x: int) -> bool;
+public delegate Answer() -> int;
 
-static func CountWhere(items: int[], matches: Predicate) -> int
+func Main() -> void
 {
-    count: int = 0;
-    for (i: int = 0; i < items.Length; i = i + 1)
+    message: string = "ready";
+
+    announce: Notify = | |
     {
-        if (matches(items[i]))
+        println(message);
+    };
+
+    answer: Answer = | | => 42;
+
+    try announce();
+    println(try answer());
+}
+```
+
+Both `| |` lambdas have no parameters. `announce` has no `return`, so its body infers `void`, which matches `Notify`; `answer` infers `int` from the expression body.
+
+### Passing lambdas to functions with delegate parameters
+
+```csharp
+using stdio;
+
+public delegate Predicate(value: int) -> bool;
+
+public delegate IntFunc(value: int) -> int;
+
+func CountWhere(items: int[], matches: Predicate) -> int
+{
+    matchesCount: int = 0;
+
+    for item in items
+    {
+        if try matches(item)
         {
-            count = count + 1;
+            matchesCount = matchesCount + 1;
         }
     }
-    return count;
+
+    return matchesCount;
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    nums: int[] = [1, 6, 3, 9, 4];
+    numbers: int[] = [1, 6, 3, 9, 4];
 
-    // The predicate is supplied inline; no capture is required here.
-    big: int = CountWhere(nums, lambda (n: int) -> bool
-    {
-        return n > 5;
-    });
-
-    println(big);   // 2
+    big: int = CountWhere(numbers, |value: int| => value > 5);
+    println(big);
 }
 ```
 
-  **Async lambda.**
+Iteration uses the `for item in items` form; see [Loops](/syntax/control-flow/loops).
 
-// lambda_async.shard
-```csharp
-using stdio;
-using async;
+### Capture by value
 
-namespace demo;
-
-public static func Main() -> void
-{
-    // Async lambdas must declare an explicit Task/ValueTask<T> return type.
-    work: delegate Task() = async lambda () -> Task
-    {
-        println("before");
-        await Task.Delay(100);
-        println("after");
-    };
-
-    Task.Wait(work());
-    println("done");
-}
-```
-
-  **Capturing a local variable.**
-
-// lambda_capture.shard
 ```csharp
 using stdio;
 
-namespace demo;
+public delegate IntFunc(value: int) -> int;
 
-public delegate IntFunc(a: int) -> int;
-
-public static func Main() -> void
+func Main() -> void
 {
     factor: int = 10;
+    scale: IntFunc = |value: int| => value * factor;
 
-    // The lambda captures 'factor' by value when it is created.
-    scale: IntFunc = lambda (a: int) -> int
-    {
-        return a * factor;
-    };
+    println(try scale(5));
 
-    println(scale(5));   // 50
-
-    // Changing the outer local does not affect the closure.
     factor = 20;
-    println(scale(5));   // still 50
+    println(try scale(5));
 }
 ```
 
-<Warning>
-Captured locals are read-only inside the lambda. Reassigning a captured local produces a
-  compile-time error.
+Both calls print `50`. The value of `factor` was copied into the capture box when the lambda was created, so the later assignment to `factor` does not affect the lambda. Arrays and structures captured by such a lambda are shared by reference, so mutations to the captured object are visible on both sides.
+
+### A lambda writing to a captured local
+
+```csharp
+using stdio;
+
+public delegate IntFunc(value: int) -> int;
+
+func Main() -> void
+{
+    hits: int = 0;
+
+    count: IntFunc = |value: int|
+    {
+        hits = hits + 1;
+        return value + hits;
+    };
+
+    println(try count(0));
+    println(try count(0));
+    println(hits);
+}
+```
+
+The two assignments inside the lambda write the capture box field, not the enclosing `hits`, so the last line prints `0` while the box keeps the incremented value between the two invocations.
+
+<Warning title="An untyped lambda needs a target type">
+Parameter types come from the delegate the lambda is bound to. Declaring the delegate variable explicitly gives the compiler that target:
+
+```csharp
+doubler: IntFunc = |value| => value * 2;
+```
+
+Omitting the target type as well, as in `holder := |value| => value * 2;`, fails with `Cannot infer lambda parameter types`.
 </Warning>
 
 ## See also
 
-  - [`Delegates`](/syntax/functional/functions-and-delegates) — named and inline callable value types.
-  - [`Closures`](/syntax/functional/closures) — lambdas that capture variables from their enclosing scope.
-  - [`Functions`](/syntax/functional/functions-and-delegates) — core function declaration and call syntax.
+- [Functions and Delegates](/syntax/functional/functions-and-delegates) — `func` declarations, delegate declarations, and delegate invocation.
+- [Closures](/syntax/functional/closures) — capture boxes, capture rules, and placement.
+- [Exceptions](/syntax/control-flow/exceptions) — the `try` prefix operator and the effect rules behind it.
+- [Arrays](/syntax/fundamentals/arrays) and [Loops](/syntax/control-flow/loops) — the containers and iteration form used in the examples.
+- [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks) — asynchronous work, which is expressed with `async func`, never with a lambda.
 
 ## Source
 
-  Lambda expressions are parsed into `LambdaExpressionSyntax` nodes in
-  `ShardScript/src/parsing/SourceParser.cpp`. Capture analysis, closure-class generation,
-  and body lowering happen in `ShardScript/src/semantic/ExpressionBinder.cpp`. Closure
-  allocation and delegate creation are emitted in
-  `ShardScript/src/compilation/AbstractEmiter.cpp`, and instance-bound delegate invocation
-  is handled in `ShardScript/src/runtime/VirtualMachine.cpp`.
+Lambda expressions are parsed by `SourceParser::read_lambda_expression` and `SourceParser::read_lambda_parameters` in `ShardScript/src/parsing/SourceParser.cpp`. Parameter inference, return-type inference, and the pending-lambda resolution used by overloads live in `ShardScript/src/semantic/ExpressionBinder_Lambdas.cpp` (see `try_bind_pending_lambda` and `bind_lambda_body`). Capture boxes are discovered in `PlacementAnalyzer::record_captures` (`ShardScript/src/pragmatic/PlacementAnalyzer.cpp`) and filled and invoked in `ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`, with `OpCode::CALLDELEGATE` dispatched in `ShardScript/src/runtime/VirtualMachine.cpp`.

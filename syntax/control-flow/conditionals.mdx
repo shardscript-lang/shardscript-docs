@@ -1,141 +1,138 @@
 ---
 title: Conditionals
+description: if, unless, else-if chains, and if expressions in ShardScript — parentheses optional, braces mandatory, no ternary operator.
 ---
+
+ShardScript branches on a `bool` with `if` and `unless`. Parentheses around the condition are optional; braces around every body are mandatory. The same `if` keyword also forms an expression that selects one of two values, while the C-style ternary operator `? :` does not exist.
 
 ## Summary
 
-  ShardScript conditional statements branch execution based on a boolean condition.
-  The language provides `if`, `else if`,
-  `else`, and `unless` statement forms,
-  plus an expression-oriented `if` form for value selection.
+A conditional statement evaluates a boolean condition and runs exactly one braced block: `if` runs when the condition is `true`, `unless` runs when it is `false`. Chains are written with `else if` and `else unless`, and close with an optional `else`. A conditional expression — `if condition thenValue else elseValue` — evaluates to the selected arm's value and can appear anywhere an expression is allowed.
+
+There is no truthiness conversion, no ternary operator, and no `switch` statement or expression. A statement condition must be `bool`; the compiler rejects any other type.
 
 ## Syntax
 
-Statement form — condition must be parenthesized:
+The statement grammar is:
 
-// conditionals_syntax.shard
-```csharp
-if (condition)
-    statement;
-
-if (condition)
-{
-    statement;
-    statement;
-}
-
-if (condition)
-    statement;
-else if (condition)
-    statement;
-else
-    statement;
-
-unless (condition)
-    statement;
-
-unless (condition)
-    statement;
-else
-    statement;
+```text
+conditional    := ('if' | 'unless') expression block ('else' continuation)?
+continuation   := conditional | block
+block          := '{' statement* '}'
 ```
 
-Expression form — parentheses around the condition are optional:
+The expression form uses the same `if` keyword but selects values instead of running blocks:
 
-// if_expression_syntax.shard
+```text
+if-expression := 'if' expression expression 'else' expression
+```
+
+A minimal conditional statement:
+
 ```csharp
-value := if (condition) thenExpression else elseExpression;
-value := if condition thenExpression else elseExpression;
+if count > 0
+{
+    println("positive");
+}
+else if count < 0
+{
+    println("negative");
+}
+else
+{
+    println("zero");
+}
+```
+
+The `unless` form inverts the test. Its `else` branch runs when the condition is `true`:
+
+```csharp
+unless ready
+{
+    println("still loading");
+}
+else
+{
+    println("ready");
+}
+```
+
+The expression form produces a value:
+
+```csharp
+label: string = if (score >= 60) "pass" else "fail";
 ```
 
 ## Parameters / Arguments
 
 | Element | Required | Type | Description |
-| --- | --- | --- | ---
-| `condition` | yes | bool | The boolean expression that selects which branch runs. |
-| `statement` | yes (per branch) | statement or block | The body executed when the clause matches. |
-| `thenExpression` | yes (expression form) | expression | Value produced when the condition is true. |
-| `elseExpression` | yes (expression form) | expression | Value produced when the condition is false. |
+| --- | --- | --- | --- |
+| `condition` | yes (statement) | `bool` | Selects which branch runs. No other type is accepted. |
+| `block` | yes (statement) | braced statement list | The body of the clause. The braces are part of the grammar. |
+| `continuation` | no | another conditional or a block | The `else` arm: `else if`, `else unless`, or a final `else`. |
+| `thenValue` | yes (expression) | any type | The value produced when the condition is `true`. |
+| `elseValue` | yes (expression) | same type as `thenValue` | The value produced when the condition is `false`. |
 
-  **Clause behavior:**
-
-  - `if` runs its body when the condition evaluates to `true`.
-  - `unless` runs its body when the condition evaluates to `false`.
-  - `else if` and `else unless` are evaluated in order only when every preceding clause failed to match.
-  - A trailing `else` runs only when no previous clause matched.
+Both statement forms accept an optional parenthesised condition. `if (count > 0)` and `if count > 0` parse identically, because the parentheses are an ordinary grouping expression rather than part of the statement grammar.
 
 ## Returns
 
-| Form | Returns |
-| --- | ---
-| Statement form | Nothing. Control flow continues after the conditional. |
-| Expression form | The value of the selected branch expression. Both branches must produce compatible types. |
+| Form | Result |
+| --- | --- |
+| `if` statement | No value. Execution continues after the chain once one block runs, or immediately if none does and there is no `else`. |
+| `unless` statement | No value, with the branch chosen by the inverted condition. |
+| `if` expression | The value of the selected arm. Write both arms in the same type; a pair of unrelated types is a compile error. |
+
+The result type is the type the two arms share. When neither arm's type is assignable to the other, the compiler reports `Type mismatch in conditional expression: 'A' and 'B'`. Keep both arms in the same type rather than relying on a conversion between them.
 
 ## Exceptions / Errors
 
-  - **Non-boolean condition** — The condition of  `if` and `unless` must be `bool`. Passing an `int`, `string`, or other type fails semantic analysis with a type-mismatch error.
-  - **Missing parentheses (statement form)** — Writing  `if true` instead of `if (true)` in a statement produces a parser error; the statement form requires parentheses.
-  - **Empty body** — A bare semicolon after the condition (`if (true);`) is rejected. Use an empty block ` `  if a no-op branch is intentional.
-  - **Dangling else** — Each `else`  binds to the nearest preceding `if` or `unless` in the same block. Use explicit braces to override the default binding.
-  - **Type mismatch (expression form)** — The then and else branches of an `if` expression must yield the same type.
+- **Non-boolean condition** — an `if` statement reports `If condition must be boolean, got 'T'`; an `unless` statement reports `Unless condition must be boolean, got 'T'`. Integers, strings, and references do not coerce to `bool`.
+- **Missing braces** — every clause body must start with `{`. Writing `if cond println("x");` reports `Expected '{'`. A bare semicolon (`if cond;`) is rejected for the same reason.
+- **Mismatched expression arms** — when neither arm is assignable to the other, the compiler reports `Type mismatch in conditional expression: 'A' and 'B'`.
+- **Ternary syntax** — `condition ? thenValue : elseValue` does not parse. The `?` token only introduces a nullable type, as in `count: int?`. Use the `if` expression form instead.
+- **`switch`** — `switch` is a reserved keyword, but neither a `switch` statement nor a `switch` expression is parsed. Use an `if`/`else if` chain or an `if` expression.
 
 ## Remarks
 
-  **Statement bodies.** A conditional clause accepts either a single statement or a
-  braced block. ShardScript does not require braces for a single statement, but braces are mandatory
-  for more than one statement. The documentation style used in this project recommends explicit
-  braces in all production code for clarity and to reduce dangling-else mistakes.
+**Braces are grammar, not style.** The parser calls the statement-block reader immediately after the condition. A single statement without braces, such as `if ready return;`, fails at parse time. This applies equally to `if`, `unless`, `else if`, and `else unless`.
 
-  **Unless semantics.** `unless (condition)` is equivalent to
-  `if (!condition)`. The keyword form reads naturally for guard clauses and
-  early-exit checks. An `else` after `unless` runs when
-  the condition is `true`.
+**Parentheses are optional.** After `if` or `unless` the parser reads a full expression, so any expression works without parentheses: comparisons, `and`/`or` chains, calls, and `??`. Parentheses are still useful when the expression is long or when you want the reader to see its extent.
 
-  **Chaining clauses.** After `else` the parser accepts another
-  `if`, another `unless`, or a final block. This allows
-  mixed chains such as `if ... else unless ... else`.
+**No truthiness.** There is no implicit conversion from `int`, `string`, nullable values, or any reference to `bool`. A condition is exactly an expression whose type is `bool`. This is why `if count` fails where `if count > 0` succeeds.
 
-  **Boolean-only conditions.** There is no truthy/falsy coercion. Numeric zero, empty
-  strings, and `null` references do *not* act as false. The condition
-  must be an expression that the compiler resolves to `bool`.
+**No dangling-else ambiguity.** Because every body is a block, `else` always attaches to the clause whose block just closed. The classic dangling-else question does not arise, and braces never change which `if` an `else` belongs to.
 
-  **VM lowering.** A statement conditional compiles to a `jmpf`
-  (jump-if-false) for `if` or `jmpt` (jump-if-true) for
-  `unless`, followed by unconditional `jmp` instructions
-  that skip the remaining clauses once a branch is taken. The condition value is popped from the
-  evaluation stack before the branch body executes.
+**Else-if and else-unless chains.** After `else` the parser accepts another `if`, another `unless`, or a block. A chain can therefore mix the two keywords, and the final `else` is optional. Each clause is tested only when every previous clause fell through.
 
-<Warning title="Expression form status">
-The parser and semantic binder recognize `if` as an expression, but the
-  synchronous bytecode emitter does not yet implement it. Until that work is complete, use the
-  ternary conditional operator (`condition ? thenValue : elseValue`) for
-  value selection in synchronous code, or fall back to an `if` statement with
-  a pre-declared variable.
-</Warning>
+**Nullable flow narrowing.** The nullable analyzer narrows a `T?` value inside the branches of a condition (and the inverted branches of `unless`). For `value == null` the true branch treats `value` as definitely null and the false branch as non-null; `value != null` swaps that. The analyzer also follows `!`, `and`, and `or`, so `if value != null and Positive(value)` narrows `value` for both the second operand and the body. Narrowing survives an early `return`, which is why a guard clause makes later reads legal.
+
+**Statement lowering.** A chain compiles to one test per clause: `JUMP_FALSE` for `if`, `JUMP_TRUE` for `unless`. The condition value is popped from the evaluation stack. When the test fails, the jump skips that clause's block and lands on the next clause; when the block runs, an unconditional `JUMP` at its end skips the rest of the chain.
+
+**Expression lowering.** The condition is evaluated and consumed by `JUMP_FALSE`; the then arm is emitted, then an unconditional `JUMP` skips the else arm; the else arm is emitted at the patch target. Both arms leave exactly one value on the evaluation stack.
+
+**Expression arms are ordinary expressions.** Because the arms are parsed as expressions, they can contain calls, nested `if` expressions, and `??`. They cannot contain statements or blocks.
 
 ## Examples
 
-  **Basic if/else if/else chain.**
+### An if / else-if / else chain
 
-// grade_conditionals.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
     score: int = 85;
 
-    if (score >= 90)
+    if score >= 90
     {
         println("A");
     }
-    else if (score >= 80)
+    else if score >= 80
     {
         println("B");
     }
-    else if (score >= 70)
+    else if score >= 70
     {
         println("C");
     }
@@ -146,19 +143,16 @@ public static func Main() -> void
 }
 ```
 
-  **unless for inverted logic.**
+### unless for inverted logic
 
-// unless_inverted.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
     ready: bool = false;
 
-    unless (ready)
+    unless ready
     {
         println("still loading");
     }
@@ -169,117 +163,71 @@ public static func Main() -> void
 }
 ```
 
-  **Single-statement bodies.**
+### Null narrowing across a guard clause
 
-// single_statement.shard
 ```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
+func Increment(value: int?) -> int
 {
-    value: int = 7;
-
-    if (value > 0)
-        println("positive");
-    else if (value < 0)
-        println("negative");
-    else
-        println("zero");
-}
-```
-
-  **Boolean-only condition enforcement.**
-
-// boolean_condition.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    count: int = 5;
-
-    // Correct: the comparison produces bool.
-    if (count > 0)
+    if value == null
     {
-        println("has items");
+        return 0;
     }
 
-    // Incorrect and will not compile:
-    // if (count) { println("has items"); }
-    // Error: condition must be boolean, got 'int'
+    result: int = value;
+    return result + 1;
 }
 ```
 
-  **Value selection with the ternary operator.**
+After the guard returns, the analyzer knows `value` is not null, so assigning it to a non-nullable `int` is legal. The same narrowing works without an early return by testing inside a branch:
 
-// ternary_value_selection.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+func Describe(value: int?) -> void
 {
-    value: int = -4;
-
-    // Ternary ? : is fully emitted and works today.
-    sign: int = value >= 0 ? 1 : -1;
-    label: string = value > 10 ? "big" : "small";
-
-    println(sign);    // -1
-    println(label);   // small
-}
-```
-
-  **Equivalent logic without the expression form.**
-
-// statement_equivalent.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    value: int = 7;
-    sign: int = 0;
-
-    // Use a statement and a pre-declared variable when the expression
-    // form is unavailable or when both branches are too large for a
-    // single expression.
-    if (value >= 0)
+    if value != null
     {
-        sign = 1;
+        println(value);
     }
     else
     {
-        sign = -1;
+        println("missing");
     }
-
-    println(sign);    // 1
 }
 ```
 
-  **Nested conditionals and explicit braces.**
+### Selecting a value with if
 
-// nested_conditionals.shard
 ```csharp
 using stdio;
 
-namespace demo;
+func Main() -> void
+{
+    score: int = 72;
 
-public static func Main() -> void
+    label: string = if (score >= 60) "pass" else "fail";
+    weight: float = if (score >= 90) 1.0 else 0.5;
+
+    println(label);
+    println(weight);
+}
+```
+
+`weight` shows the same rule with a numeric type: both arms are `float` literals, so the expression has type `float`.
+
+### Nested conditionals
+
+```csharp
+using stdio;
+
+func Main() -> void
 {
     a: bool = true;
     b: bool = false;
 
-    if (a)
+    if a
     {
-        if (b)
+        if b
         {
             println("a and b");
         }
@@ -295,30 +243,18 @@ public static func Main() -> void
 }
 ```
 
-  **Mixed else-if / else-unless chain.**
+## See also
 
-// mixed_chain.shard
-```csharp
-using stdio;
+- [Nullability](/syntax/fundamentals/nullability) — `T?`, `nil`, `??`, and the narrowing rules used by `if`/`unless`.
+- [Operators](/syntax/fundamentals/operators) — comparisons plus the short-circuiting `and` and `or` used in conditions.
+- [Loops](/syntax/control-flow/loops) — `while` and `until`, which follow the same optional-parentheses and mandatory-braces rules.
+- [Variables and Types](/syntax/fundamentals/variables-and-types) — declarations and the type system conditions must conform to.
 
-namespace demo;
+## Source
 
-public static func Main() -> void
-{
-    mode: string = "silent";
-    enabled: bool = true;
-
-    if (mode == "verbose")
-    {
-        println("full output");
-    }
-    else unless (enabled)
-    {
-        println("disabled");
-    }
-    else
-    {
-        println("normal");
-    }
-}
-```
+- `ShardScript/src/parsing/SourceParser.cpp` — `read_conditional_clause` and `read_if_expression`: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
+- `ShardScript/src/semantic/ExpressionBinder.cpp` — boolean condition checks and the expression arm types: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder.cpp)
+- `ShardScript/src/semantic/NullableFlowAnalyzer.cpp` — flow-sensitive null narrowing in conditional branches: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/NullableFlowAnalyzer.cpp)
+- `ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp` — `emit_conditional_chain` for `if` and `unless`: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp)
+- `ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp` — `visit_if_expression`: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp)
+- `ShardScript/tests/semantic/nullable_flow.shard` — null narrowing through `if` conditions: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/nullable_flow.shard)

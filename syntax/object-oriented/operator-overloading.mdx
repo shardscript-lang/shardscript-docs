@@ -1,358 +1,342 @@
 ---
 title: Operator Overloading
+description: Redefine the behavior of built-in operators for a struct by declaring operator members with fixed parameter counts and public static linking.
 ---
 
 ## Summary
 
-  ShardScript lets a class or struct redefine the behavior of built-in operators by declaring
-  `operator` members. Overloaded operators are resolved at compile time using
-  the static types of their operands, and they follow the same visibility and linking rules as
-  methods.
+A `struct` can redefine the behavior of a built-in operator by declaring an `operator` member. Overloads are selected at compile time from the static types of their operands and follow the same visibility and linking rules as other members.
 
 ## Syntax
 
-  An operator member is declared inside a class or struct with the
-  `operator` keyword, an operator token, a parameter list, an arrow return
-  type, and a body:
+An operator overload is a member of a `struct`, written with the `operator` keyword, an overloadable operator token, a parameter list, an arrow return type, and a body:
 
-// operator_overload_syntax.shard
 ```csharp
-public class Vector2
+public struct Vector2
 {
-    public x: int;
-    public y: int;
+    public X: int;
+    public Y: int;
 
-    public init(x: int, y: int)
+    public new(x: int, y: int)
     {
-        this.x = x;
-        this.y = y;
+        this.X = x;
+        this.Y = y;
     }
 
-    public static operator +(a: Vector2, b: Vector2) -> Vector2
+    public static operator +(left: Vector2, right: Vector2) -> Vector2
     {
-        return new Vector2(a.x + b.x, a.y + b.y);
+        return new Vector2(left.X + right.X, left.Y + right.Y);
     }
 }
 ```
 
-| Operator category | Declaration form | Parameter count |
-| --- | --- | ---
-| Binary arithmetic and bitwise | `public static operator `*op*`(left: T, right: U) -> R` | 2 |
-| Unary | `public static operator `*op*`(operand: T) -> R` | 1 |
-| Comparison | `public static operator `*op*`(left: T, right: U) -> bool` | 2 |
-| Conversion | `public static operator as(source: T) -> U` | 1 |
-| Access (delimiter) | `public operator .(name: string) -> R` | 1 |
+The declaration forms are:
 
-  **Overloadable operators.** The compiler accepts the following operator tokens in an
-  operator declaration:
+| Category | Form | Parameters |
+| --- | --- | --- |
+| Binary | `public static operator <token>(left: T, right: U) -> R` | exactly 2 |
+| Unary | `public static operator <token>(operand: T) -> R` | exactly 1 |
+| Conversion | `public static operator as(value: T) -> U` | exactly 1 |
+| Access | `public operator .(member: string) -> R` | exactly 1, `string` |
 
-| Category | Operators |
-| --- | ---
-| Arithmetic | +, -, *, /, %, ^ |
-| Compound assignment | +=, -=, *=, /=, %=, ^= |
-| Bitwise / shift | \|, &, \|=, &=, &gt;&gt;, &lt;&lt; |
-| Comparison | ==, !=, &gt;, &gt;=, &lt;, &lt;= |
-| Unary | ++, --, ! |
-| Conversion | as |
-| Access | . |
+**Overloadable tokens.** The compiler accepts these tokens after `operator`:
+
+- **Arithmetic:** `+`, `-`, `*`, `/`, `%`, `^`
+- **Comparison:** `==`, `!=`, `>`, `>=`, `<`, `<=`
+- **Compound assignment:** `+=`, `-=`, `*=`, `/=`, `%=`, `^=`
+- **Logical, bitwise, and shift:** `and`, `or`, `|`, `&`, `>>`, `<<`
+- **Unary:** `-`, `+`, `!`
+- **Conversion:** `as`
+- **Access:** `.`
+
+<Info>
+`and` and `or` are overloadable keywords; `&&` and `||` are not lexed at all. The single-character `|` and `&` operators are overloadable, but they are not short-circuiting and do not apply to `bool` operands. `|=` and `&=` are not overloadable, `=` is plain assignment, and `++`/`--` always resolve to the built-in increment and decrement, never to an operator method.
+</Info>
 
 ## Parameters / Arguments
 
-| Parameter | Type | Description |
-| --- | --- | ---
-| *left* / *operand* / *source* | Any declared type | The first operand. For binary operators this is the left-hand side. For conversion operators it is the value being converted. |
-| *right* | Any declared type | The right-hand side of a binary operator. |
-| *name* (access operator) | string | The identifier that appears after the dot in a member-access expression. |
+| Parameter | Description |
+| --- | --- |
+| *left* / *operand* / *value* | The first operand. For binary operators it is the left-hand side; for unary and `as` it is the only operand. |
+| *right* | The right-hand side of a binary operator. |
+| *member* (access operator) | The member name that appears after the dot, passed as a `string`. |
+
+Parameter types are matched against the operand types by exact type equality, so an overload must declare the operand's type precisely. When the operator is declared on a generic `struct`, the receiver's type arguments are substituted into the parameter types before the comparison.
 
 ## Returns
 
-| Operator | Return type convention | Description |
-| --- | --- | ---
-| Arithmetic / bitwise | User-defined | Typically the same type as the operands, but any type is allowed. |
-| Unary | User-defined | The result of applying the operator to the single operand. |
-| Comparison | bool | Comparison operators conventionally return bool, matching built-in comparisons. |
-| as | The target type | Returns a value of the type named in the cast expression. |
-| . | User-defined | The value produced by the access expression. |
+| Operator | Typical return type | Notes |
+| --- | --- | --- |
+| Arithmetic, comparison, bitwise, unary | Any resolved type | Comparison operators conventionally return `bool`, but the compiler uses whatever type the overload declares. |
+| Compound assignment | Any resolved type | Each compound-assignment token is a separate overload resolved independently of its non-assigning counterpart. |
+| `as` | The target type of the cast | The overload's return type is the type the cast expression produces. |
+| `.` | Any non-`void` type | The `void` return type is rejected. |
 
 ## Exceptions / Errors
 
-  - **Must be declared inside a type** — Operator overloads can only appear as members of a class or struct. Namespace-level operator declarations are not allowed.
-  - **Must be public** — The compiler reports an error if an operator overload is not declared `public`.
-  - **Most operators must be static** — Arithmetic, bitwise, comparison, unary, and conversion operators must use `static`. The access operator `.` is the only operator that may be an instance member.
-  - **Cannot overload operators in static types** — A static class or struct cannot declare operator overloads, except for the access operator.
-  - **Wrong parameter count** — Binary operators require exactly two parameters; unary operators and `as` require exactly one. The access operator requires exactly one `string` parameter.
-  - **Must have a body** — Abstract or extern operator overloads are not supported.
-  - **Non-overloadable token** — Using a token that is not in the overloadable set, such as `operator =` or  `operator &&`, fails during parsing.
+- **Not public** — `Operator overloads must be declared public`.
+- **Wrong linking** — `Operator overloads must be declared static`, reported for any token other than `.`.
+- **Outside a type** — `Operators cannot be declared outside of Structures`.
+- **Inside an interface** — `Operators cannot be declared inside an interface`.
+- **In a static type** — `Cannot declare an operator overload in a static Type`, reported for any token other than `.`.
+- **No body** — `Operator overload should have a Body`; an operator declaration ending in `;` without a body is rejected.
+- **Generic operator** — `Operators cannot declare generic type parameters`.
+- **Unknown token** — `Expected overloadable operator token`.
+- **Unresolvable operand** — `Operator '<token>' is not defined for type '<type>'`, reported when no overload matches and no built-in applies.
+- **Access operator shape** — `Access operator ('.') must take exactly one parameter`, `Access operator ('.') cannot return 'void'`, `Type can only declare one access operator ('.') overload`, and `Type declaring access operator ('.') cannot have public fields`.
+- **Conversion operator shape** — `Conversion operator 'as' must be static` and `Conversion operator 'as' must take exactly one parameter`.
+- **Ambiguous cast** — `Ambiguous cast from '<source>' to '<target>'. Multiple user-defined 'operator as' conversions are available`.
 
 ## Remarks
 
-  **Resolution rules.** Operator overloads are selected using the compile-time types of
-  the operands. The compiler looks for an overload on the left-hand type whose parameter list matches
-  the operand types. If no match is found, it reports a semantic error rather than falling back to a
-  built-in operator.
+**Resolution order.** When an operator is applied to non-primitive operands, the binder first searches the left operand's type for a matching `operator` overload, then the right operand's type. For primitive operands the built-in operators are tried first, so a user overload on a primitive type is not consulted. If nothing matches, analysis reports that the operator is not defined for the type rather than silently falling back.
 
-  **Static vs instance.** All overloadable operators except `.`
-  are static. This matches the design of most binary operators in ShardScript: the operands are passed
-  explicitly, and there is no implicit receiver. The access operator is instance because it is invoked
-  on a receiver expression such as `obj.field`.
+**Static, except the access operator.** Binary, comparison, compound-assignment, unary, and conversion operators are static: both operands are explicit and there is no implicit receiver. The access operator `.` may be declared static or as an instance member; when it is an instance member the receiver is passed implicitly.
 
-  **Compound assignment.** Overloading `+=` does not automatically
-  provide `+`, and vice versa. Each compound-assignment operator is a separate
-  overload that is resolved independently.
+**Logical operators.** `and` and `or` short-circuit and require `bool` operands only for the built-in form. On a non-primitive type an overloaded `operator and` / `operator or` is resolved like any other binary operator and behaves as an ordinary method call.
 
-  **Conversion operator.** `operator as` lets a type participate in
-  cast expressions. The return type of the operator is the type the compiler will treat the expression
-  as. Both narrowing and widening conversions can be expressed, but the operator is responsible for
-  producing a valid value of the target type.
+**Conversion operators are bidirectional.** For a cast `value as T`, the binder looks for an `as` operator declared on the source type and on the target type, and uses whichever matches. Declared in source, an `as` operator takes exactly one parameter — the value being converted — and declares the target type as its return type; native libraries may also register a parameterless `as` operator on the target type. If both the source and the target type provide a conversion, the cast is reported as ambiguous. Nullable re-tagging, reference casts, and numeric conversions are handled separately, so an `as` overload is only needed for genuinely user-defined conversions.
 
-  **Access operator.** `operator .` intercepts member access where
-  the member name is not a real declared field, property, or method. The identifier is passed as a
-  string, allowing dynamic dispatch based on the name. A type that declares this operator cannot also
-  declare public fields.
+**The access operator intercepts missing members.** `.` is consulted only when the receiver type declares no field, property, or method with the requested name; existing members always win. The member identifier is passed to the operator as a `string`, which enables name-based dynamic access. Because the operator stands in for the type's member set, a type that declares `.` may not declare public fields, and its own members may not invoke its own access operator.
 
-<Info>
-Keep overloaded operators intuitive. Overloading `+` to mean something other
-  than addition-like combination, or overloading comparison operators inconsistently, makes code harder
-  to reason about.
-</Info>
+**Indexers are not operators.** The `[ ]` access form is not part of the overloadable token set. It is provided by indexer members such as `Name[index: int] -> T { get; set; }`, which the binder resolves through a separate indexer lookup. See [Fields and Properties](/syntax/object-oriented/fields-and-properties).
 
-<Warning title="No short-circuiting logical operators">
-The logical operators `&&` and `||` are not
-  overloadable. The overloadable `&` and `|` are
-  bitwise/combined operators and do not short-circuit.
-</Warning>
+**`nil` and lifted operators.** For nullable operands, lifted built-in operators and nullable comparison rules are applied before user overloads; an overload whose parameter types are non-nullable is only selected for non-null operands.
 
 ## Examples
 
-  **Binary arithmetic overload.**
+**Binary arithmetic.**
 
-// operator_arithmetic.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Vector2
+struct Vector2
 {
-    public x: int;
-    public y: int;
+    public X: int;
+    public Y: int;
 
-    public init(x: int, y: int)
+    public new(x: int, y: int)
     {
-        this.x = x;
-        this.y = y;
+        this.X = x;
+        this.Y = y;
     }
 
-    public static operator +(a: Vector2, b: Vector2) -> Vector2
+    public static operator +(left: Vector2, right: Vector2) -> Vector2
     {
-        return new Vector2(a.x + b.x, a.y + b.y);
+        return new Vector2(left.X + right.X, left.Y + right.Y);
     }
 
-    public static operator -(a: Vector2, b: Vector2) -> Vector2
+    public static operator -(left: Vector2, right: Vector2) -> Vector2
     {
-        return new Vector2(a.x - b.x, a.y - b.y);
+        return new Vector2(left.X - right.X, left.Y - right.Y);
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    v1: Vector2 = new Vector2(1, 2);
-    v2: Vector2 = new Vector2(3, 4);
+    first: Vector2 = new Vector2(1, 2);
+    second: Vector2 = new Vector2(3, 4);
 
-    sum: Vector2 = v1 + v2;
-    println(sum.x);   // 4
-    println(sum.y);   // 6
+    sum: Vector2 = first + second;
+    difference: Vector2 = second - first;
+
+    println(sum.X);
+    println(sum.Y);
+    println(difference.X);
+    println(difference.Y);
 }
 ```
 
-  **Comparison overload.**
+**Comparison.**
 
-// operator_comparison.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Box
+struct Box
 {
-    public value: int;
+    public Value: int;
 
-    public init(value: int)
+    public new(value: int)
     {
-        this.value = value;
+        this.Value = value;
     }
 
-    public static operator ==(a: Box, b: Box) -> bool
+    public static operator ==(left: Box, right: Box) -> bool
     {
-        return a.value == b.value;
+        return left.Value == right.Value;
     }
 
-    public static operator !=(a: Box, b: Box) -> bool
+    public static operator !=(left: Box, right: Box) -> bool
     {
-        return a.value != b.value;
+        return left.Value != right.Value;
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    a: Box = new Box(5);
-    b: Box = new Box(5);
+    first: Box = new Box(5);
+    second: Box = new Box(5);
 
-    if (a == b)
+    if (first == second)
     {
         println("equal");
     }
 }
 ```
 
-  **Unary overload.**
+**Unary.**
 
-// operator_unary.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Vector2
+struct Vector2
 {
-    public x: int;
-    public y: int;
+    public X: int;
+    public Y: int;
 
-    public init(x: int, y: int)
+    public new(x: int, y: int)
     {
-        this.x = x;
-        this.y = y;
+        this.X = x;
+        this.Y = y;
     }
 
-    public static operator !(v: Vector2) -> bool
+    public static operator !(value: Vector2) -> bool
     {
-        return v.x == 0 && v.y == 0;
+        return value.X == 0 and value.Y == 0;
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
     zero: Vector2 = new Vector2(0, 0);
-    nonZero: Vector2 = new Vector2(1, 0);
+    other: Vector2 = new Vector2(1, 0);
 
     if (!zero)
     {
         println("zero vector");
     }
 
-    if (!nonZero)
+    if (!other)
     {
-        println("this will not print");
+        println("this does not print");
     }
 }
 ```
 
-  **Conversion with `as`.**
+**Conversion with `as`.**
 
-// operator_as.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Widget
+struct Widget
 {
-    public name: string;
+    public Name: string;
 
-    public init(name: string)
+    public new(name: string)
     {
-        this.name = name;
+        this.Name = name;
     }
 }
 
-public class Box
+struct Label
 {
-    public label: string;
+    public Text: string;
 
-    public init(label: string)
+    public new(text: string)
     {
-        this.label = label;
+        this.Text = text;
     }
 
-    public static operator as(w: Widget) -> Box
+    public static operator as(widget: Widget) -> Label
     {
-        return new Box(w.name);
+        return new Label(widget.Name);
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    w: Widget = new Widget("main-widget");
-    b: Box = w as Box;
+    widget: Widget = new Widget("main-widget");
+    label: Label = widget as Label;
 
-    println(b.label);   // main-widget
+    println(label.Text);
 }
 ```
 
-  **Access operator for dynamic members.**
+**Access operator.** The struct has no public fields, so member lookups that miss fall through to `.`:
 
-// operator_access.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Dynamic
+struct Record
 {
-    public value: int;
+    private Source: string;
 
-    public init(value: int)
+    public new(source: string)
     {
-        this.value = value;
+        this.Source = source;
     }
 
-    public operator .(name: string) -> string
+    public operator .(member: string) -> string
     {
-        return name + ":" + this.value;
+        return this.Source + "." + member;
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    d: Dynamic = new Dynamic(42);
-    println(d.foo);   // foo:42
-    println(d.bar);   // bar:42
+    record: Record = new Record("user");
+
+    println(record.name);
+    println(record.email);
 }
 ```
 
-  **Common mistake: omitting `static` on a binary operator.**
+**Indexer.** An indexer is a member, not an operator overload, but it is the way to make `record[index]` work:
 
-// operator_static.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Box
+struct Counter
 {
-    public value: int;
+    private Total: int;
 
-    public init(value: int)
+    public Item[index: int] -> int
     {
-        this.value = value;
-    }
-
-    // WRONG: binary operators must be static.
-    // public operator +(a: Box, b: Box) -> Box { ... }
-
-    // CORRECT:
-    public static operator +(a: Box, b: Box) -> Box
-    {
-        return new Box(a.value + b.value);
+        get { return this.Total + index; }
+        set { this.Total = value - index; }
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    a: Box = new Box(1);
-    b: Box = new Box(2);
-    c: Box = a + b;
+    counter: Counter = new Counter();
 
-    println(c.value);   // 3
+    println(counter[1]);
+
+    counter[3] = 10;
+    println(counter[3]);
 }
 ```
+
+<Warning title="Compound assignment is independent">
+Declaring `operator +` does not provide `operator +=`, and the reverse is also true. Each compound-assignment token is a distinct overload, so a type that supports both must declare both.
+</Warning>
+
+## See also
+
+- [Methods](/syntax/object-oriented/methods) — declaration, visibility, and linking of members.
+- [Structs](/syntax/object-oriented/structs) — the only type that can declare operator overloads.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — properties and indexers, including the `Name[...] -> T` form.
+- [Extension Methods](/syntax/object-oriented/extension-methods) — the other compile-time sugar over static functions.
+- [Operators](/syntax/fundamentals/operators) — the built-in behavior of every operator token.
+- [Generics](/syntax/object-oriented/generics) — declaring overloads on generic structs.
+
+## Source
+
+- Overloadable token set: [`ShardScript/src/lexical/SyntaxFacts.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/lexical/SyntaxFacts.cpp)
+- Operator declaration parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
+- Declaration rules, access-operator restrictions: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
+- Binary and unary overload resolution: [`ShardScript/src/semantic/ExpressionBinder_Binary.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Binary.cpp)
+- Conversion-operator search and cast binding: [`ShardScript/src/semantic/ExpressionBinder_Types.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Types.cpp)
+- Access-operator and indexer lookup: [`ShardScript/src/semantic/ExpressionBinder_MemberAccess.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_MemberAccess.cpp)
+- Operator call emission: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp)

@@ -1,0 +1,213 @@
+---
+title: The shard CLI and Interactive Console
+description: Run, lint, and decompile ShardScript programs from the command line, control which native libraries load, inspect collector counters, and evaluate code line by line in the interactive console.
+---
+
+## Prerequisites
+
+- ShardScript 0.7.0 on your `PATH`, so that `shard --help` prints `ShardScript interpreter v0.7.0`. If your install prints a different version, reinstall from the 0.7.0 archive first.
+- A `.shard` source file to run. [Hello World](/getting-started/hello-world) builds one.
+- For `--library`, the absolute or relative path of a native library that already exists on disk.
+
+## Goal
+
+This guide covers the whole `shard` command line: running one or more source files, checking them without running them, printing the bytecode the compiler emitted, controlling which native libraries are loaded, reading collector counters, and using the interactive console that the same binary starts with `-i` or `-r`.
+
+## Step-by-Step Instructions
+
+**1. Read the options the binary was built with.**
+
+```bash
+shard --help
+```
+
+The help screen is generated from the flags registered in `ShardScript.Interpreter`, so it is the authoritative list for the binary you have:
+
+```text
+ShardScript interpreter v0.7.0
+
+Usage: shard.exe [OPTIONS] <files...> [--] [ARGS]
+
+OPTIONS:
+    -h, --help
+        Show this help screen
+    -d, --decompiled
+        Instead of running program, print its bytecode
+    --stats
+        Print memory subsystem counters after the program finishes
+    --gc-stress
+        Reconcile before every allocation, to expose a native that holds a fresh object across an allocating call
+    -i, --interactive
+        Start the interactive console
+    -r, --repl
+        Start the interactive console
+    --lint
+        Check source files for errors without running them
+    --no-std
+        Prevent loading standard libraries from the system directory
+    --exclude-std
+        Prevent loading standard libraries from the system directory
+    -l, --library <str> ... -l, --library <str> ...
+        Load a native ShardScript library (can be repeated)
+```
+
+The usage line shows the executable name, so it reads `shard` on Linux and `shard.exe` on Windows.
+
+**2. Run a program from a file.**
+
+```bash
+shard hello.shard
+```
+
+Positional arguments are glob patterns that the interpreter expands itself, so `shard "src/*.shard"` works even where the shell does not expand globs. Every matched file is parsed into the same program image, which is how a multi-file program is compiled: `shard main.shard helpers.shard`.
+
+Options must come before the file names. Parsing stops at the first argument that does not start with `-`, and everything from there on is treated as source files — so `shard hello.shard --lint` tries to open a file called `--lint`.
+
+Anything after `--` is a script argument:
+
+```bash
+shard hello.shard -- --count=3
+```
+
+Script arguments are parsed but not delivered to the program yet; the run prints `warning: script arguments are not supported yet and will be ignored` and continues.
+
+If an argument matches no file, the run stops before compiling with `Error: Source file not found '<argument>'.` and exit code `1`.
+
+**3. Check files without running them.**
+
+```bash
+shard --lint hello.shard
+```
+
+`--lint` stops after semantic analysis. The files are parsed, bound, and checked; diagnostics are printed; then the process exits without generating bytecode and without calling `Main`. A file with errors prints `error: ...` diagnostics and exits `1`; a clean file exits `0`, printing only warnings if it produced any.
+
+Because analysis is the last phase that runs, a lint-clean file can still fail in code generation. Treat `--lint` as a fast check of names, types, and control flow, not as proof that the program will run.
+
+**4. Print the emitted bytecode instead of running it.**
+
+```bash
+shard --decompiled hello.shard
+```
+
+`-d` compiles the program exactly as a normal run would, then writes a disassembly block for `Main` and for the other function declarations to standard output:
+
+```text
+; ============================================================
+;  DISASSEMBLY: Main
+; ============================================================
+; Offset           Opcode Arguments
+; -------- -------------- -----------------------------------------
+SS_0002:            ldstr literal[0]
+SS_0008:             call println [ret 65535]
+SS_0018:              ret
+; --- DISASSEMBLY END ---
+```
+
+Each line starts with `SS_` and the hexadecimal offset of the instruction, then the opcode mnemonic, then its operands. String constants appear as `literal[n]`; a call records the callee, an interface slot when the call is virtual, and the return slot. Offsets are byte offsets into the text section, which is why they are not consecutive. The program does not run, so its output never appears.
+
+**5. Control which native libraries load.**
+
+By default the interpreter adds every `.dll` (Windows) or `.so` (Linux) file that sits directly inside a `system` folder next to the executable, then adds each path given with `--library`:
+
+```bash
+shard --library ./system/Collections.dll --library ./system/Linq.dll hello.shard
+```
+
+`-l` is the short form and may be repeated. A path that does not exist aborts the run with `Library not found: <path>` and exit code `1`.
+
+`--no-std` and `--exclude-std` are two names for the same switch: they skip the `system` scan entirely, leaving only what `--library` names. Combine them when a script must be limited to an explicit set of libraries:
+
+```bash
+shard --no-std -l ./system/Collections.dll hello.shard
+```
+
+The `stdio` namespace is registered by the interpreter itself rather than loaded from disk, so `print`, `println`, `parse_int`, and `sum` remain available even under `--no-std`.
+
+**6. Read the collector counters.**
+
+`--stats` writes memory-subsystem counters to standard error once the program finishes:
+
+```text
+[stats] allocations=<n> allocated_bytes=<n> collections=<n> instances=<n> mapped_bytes=<n>
+[stats] after collect instances=<n> collections=<n>
+```
+
+The first line is the running total for the whole execution: allocations performed, bytes requested, reconciliations performed, live instances, and bytes mapped for the slab allocator. The interpreter then forces one full collection and prints the second line, so a difference between the two `instances` values is what a reconcile reclaims after the program has returned.
+
+`--gc-stress` reconciles before every allocation. It exists to expose native code that keeps a raw reference across a call that allocates: such a library faults deterministically under stress instead of intermittently in production. Use it while debugging a native library, not for normal runs.
+
+**7. Start the interactive console.**
+
+```bash
+shard --interactive
+```
+
+`-i` and `-r`/`--repl` set the same switch, so either spelling starts the same console. It compiles one program image up front and then evaluates input against it:
+
+```text
+ShardScript Interactive Console v0.7.0
+Type 'exit' or 'quit' to exit
+>>> using stdio;
+>>> 1 + 2
+3
+>>> func Double(value: int) -> int {
+...     return value * 2;
+... }
+>>> println(Double(21));
+42
+>>> exit
+```
+
+The primary prompt is `>>> ` and the continuation prompt is `... `, which appears while the current input is syntactically unfinished. Locals declared on one line are still alive on the next, so the console works as a scratch program rather than a set of unrelated snippets.
+
+The console accepts four kinds of input:
+
+- `using` directives, which stay in effect for later lines.
+- Declarations: methods, and `struct`, `interface`, `enum`, and `delegate` types. Any other member is rejected with `error: Only methods and type declarations are supported in interactive mode`. A method written without a modifier becomes static, because the prompt has no instance to call through.
+- Statements, which end with `;` or start with a statement keyword.
+- Bare expressions, which get a terminator added for you; the resulting value is printed when there is one.
+
+`exit` or `quit` leaves, as does closing standard input. Source files passed along with `-i` are ignored, after a `warning: source files are ignored in interactive mode`.
+
+**8. Combine the switches.**
+
+`--no-std` and `--library` decide which libraries are available in both modes, and `--gc-stress` applies in both. `--lint`, `--decompiled`, and `--stats` belong to the file path only: the console does not stop after analysis, does not print bytecode, and does not print counters.
+
+## Verification
+
+- `shard --help` prints `ShardScript interpreter v0.7.0` and the option list from step 1.
+- `shard hello.shard` runs the program and prints its output.
+- `shard --lint hello.shard` prints nothing and exits `0`; run it on a file with a type error and it prints `error: ...` and exits `1`.
+- `shard --decompiled hello.shard` prints a `DISASSEMBLY: Main` block instead of the program's output.
+- `shard -r` prints the console banner from step 7 and answers `1 + 2` with `3`.
+
+The exit codes are worth memorizing, because a run that produced output can still have failed:
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The program finished, or the requested tool (`--help`, `--lint`, `--decompiled`) completed without errors |
+| `1` | A command-line error, a source file or library that could not be found, a compile error, or an exception that escaped the entry point |
+| `3` | The interpreter itself failed, reported as `critical error: ...` |
+
+## Troubleshooting
+
+- **`Nothing to do. Run with --help to see usage.`** No file was passed and the console was not requested. Exit code is `0`; pass a file or add `-i`.
+- **`ERROR: -<name>: unknown flag`** The option does not exist in this binary, usually because the interpreter is older than 0.7.0. Compare against the list printed by `--help` rather than against another version's documentation.
+- **`Error: Source file not found '<argument>'.`** The glob matched nothing. Quote the pattern so the interpreter expands it, and check it against the directory you invoked `shard` from.
+- **`Library not found: <path>`** A `--library` path does not exist. Note that only `--library` paths are validated this way; the `system` folder is optional and its absence is not an error.
+- **`Error: Source file not found '--lint'.`** An option was written after the file name, so it was read as a source file. Move every option in front of the file names: `shard --lint hello.shard`.
+- **A namespace or type is unknown even though the library file is next to `shard`.** Only the `system` subfolder is scanned. Move the file into `system`, or name it with `--library`.
+- **`warning: script arguments are not supported yet and will be ignored`** Everything after `--` is parsed as a script argument but not passed to the program. The run continues and the program sees no arguments.
+- **`error: ...` inside the console.** The line failed to compile. The console rolls the line back — no declaration, local, or using directive from it survives — and keeps going.
+- **A declaration typed across lines is rejected.** The console decides whether to keep reading by counting unbalanced braces, parentheses, and brackets, so a `func` line that does not open a brace is parsed on its own and has no body to parse. Put the opening brace on the declaration's first line, as in step 7.
+- **`### Runtime error: ...` or `### Unhandled exception: ...` from the console.** The line compiled but faulted while running. The console reports it, discards the line's value, and returns to the prompt; the console process stays alive.
+
+## See also
+
+- [Installation](/getting-started/installation) — placing the interpreter and its libraries.
+- [Hello World](/getting-started/hello-world) — the program used throughout this guide.
+- [Building from Source](/getting-started/building-from-source) — where `build/bin` and its libraries come from.
+- [Bytecode](/implementation-details/bytecode) — the instruction set behind the `--decompiled` output.
+- [Virtual Machine](/implementation-details/virtual-machine) — how frames execute, suspend, and resume.
+- [Garbage Collection](/syntax/resource-management/garbage-collection) — what the `--stats` counters measure.
+- [Troubleshooting Native Libraries](/library-building/how-to/troubleshooting) — where `--gc-stress` earns its keep.

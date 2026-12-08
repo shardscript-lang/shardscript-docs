@@ -1,383 +1,259 @@
 ---
 title: Design Best Practices
+description: Conventions for structuring, registering, and implementing a C++ ShardScript native library that stays predictable for callers and safe against the garbage collector.
 ---
-
-Writing a ShardScript native library is more than exporting two C-linkage symbols. The runtime expects a
-  coherent API surface, predictable lifetime behavior, and clean interaction with the garbage collector and
-  async scheduler. The practices here help you produce libraries that behave like built-in framework shards,
-  compose correctly with other shards, and remain maintainable as the number of native types grows.
 
 ## Summary
 
-  A well-designed native library exposes one logical API surface per shared library, follows existing
-  framework naming conventions, uses the registration helpers correctly, and respects the runtime&apos;s
-  memory and threading model. This article explains how to structure a library, avoid common lifetime
-  mistakes, register symbols cleanly, produce async primitives, and declare dependencies so the loader can
-  enforce load order.
+A native library should look like it was written by the same people who wrote the engine. That means one type or operator per translation unit, `snake_case` methods, `camelCase` fields and properties, `PascalCase` types, symbols cached during registration, failures reported through the call state, and resource release funnelled through a single idempotent callback. This page explains why each of those rules exists and what breaks when it is ignored.
 
 ## What problem it solves
 
-  Native libraries sit at the boundary between C++ and managed ShardScript code. Without a consistent design,
-  you can end up with:
+Registration code runs once, while the library is being loaded; callback code runs on every script call, on the VM thread, with a live frame and a live collector behind it. Mixing the two vocabularies is the source of most native-library bugs:
 
-  - **Scattered or duplicated APIs** — one physical file that registers several unrelated namespaces, or several build outputs that claim the same namespace.
-  - **Use-after-collect crashes** — an object is passed to a thread-pool callback and collected before the callback runs.
-  - **Leaked native handles** — a type wraps a file descriptor, socket, or OS handle but never releases it when the managed object disappears.
-  - **Fragile cross-library lookups** — static pointers are initialized before the dependency has registered its symbols, producing null pointers at runtime.
-  - **Inconsistent async behavior** — callbacks complete tasks on the wrong thread or re-implement state machines that the runtime already provides.
-
-  The guidelines below prevent these problems by matching the conventions already used in the framework
-  shards.
+- **Monolithic translation units.** One `.cpp` that registers ten unrelated types grows a shared slot table and a dispatch switch; changing one type silently changes the others, and merge conflicts land in the hottest file.
+- **Name lookups in callbacks.** Resolving a type or method by string inside a callback costs a search per call and turns a load-time mistake into a runtime one.
+- **Inconsistent naming.** A library whose methods are `PascalCase` while the rest of the engine is `snake_case` makes every call site look wrong, and fields with `m_`/`s_` prefixes collide with the conventions tooling assumes.
+- **C++ exceptions across the boundary.** A `std::runtime_error` escaping a handler unwinds through the VM's C++ frames and leaves the script without a catchable ShardScript exception.
+- **Unpinned objects across allocations.** A handler holds an `ObjectInstance`, allocates something else, and the first object is gone by the time the second allocation returns.
+- **Leaked OS handles.** A type wraps a file descriptor, socket, or native pointer and nothing ever releases it, because the release path was only wired to `Dispose`.
 
 ## How it works
 
-  A native library is any shared library (a `.dll` on Windows, a
-  `.so` on Linux, or a `.dylib` on macOS) that exports exactly
-  two C-linkage symbols: `ShardLib_GetMetadata` and
-  `ShardLib_EntryPoint`. The library can be built from one C++ source file or many,
-  and it can live inside `ShardScript.Framework` or in a completely separate project.
-  It links against the ShardScript runtime shared library and includes headers from
-  `ShardScript/include`.
+Two code halves with two vocabularies meet at one boundary:
 
-  Inside `SHARDLIB_ENTRYPOINT` you register namespaces, types, methods, properties,
-  and operators into the compiler&apos;s semantic model. The runtime then invokes your callbacks whenever
-  ShardScript code calls the registered members. Every design decision below is about keeping that contract
-  predictable.
+| | Registration — while libraries load | Callback — while the program runs |
+| --- | --- | --- |
+| Runs | once per compilation, when the library is loaded | on every call from script code |
+| Receives | `CompilationContext&` | `FuncCallState&` or `AsyncFuncCallState&` |
+| Works with | symbols (`StructSymbol`, `MethodSymbol`, `TypeParameterSymbol`) | boundary views and claims (`Borrowed`, `Bounded`, `Heaped`, `FieldView`, `ArrayView`, `ObjectInstance`) |
+| Lives in | `register_<type>(CompilationContext&, ...)` functions | `void fn(FuncCallState&)` free functions |
+
+Registration time means library load time, not C++ compile time: the compiler loads the shared library, reads its metadata, and calls the entry point to build symbols into the compilation's symbol table. The two halves share state only through symbol caches — file statics, slot enums, or a registry class. Everything a callback needs must be cached during registration.
+
+`ShardScript/include/shard/libframework/` exists to make the callback half safe. Prefer it over raw `shard/runtime/*` calls: the framework types carry ownership claims the compiler can check, so unpinned locals and uncounted stores are harder to write by accident.
 
 ## Key ideas
 
-## One logical library per shared library
+### One type or operator per translation unit
 
-  Keep one coherent API surface per shared-library output. In the framework this usually means one
-  `.shard.cpp` file per shared library, but the rule is broader: a single library
-  should own one namespace (or a small family of closely related namespaces) and one responsibility. Do not
-  register unrelated APIs in the same shared library, and do not split a single logical API across multiple
-  shared libraries unless the dependencies genuinely justify it.
+Split each type, each operator, and each family of related callbacks into its own `.cpp`. Group those files by role in subdirectories so the layout stays legible as the surface grows:
 
-// mynetworking.shard.cpp
+```text
+MyLib/
+  CMakeLists.txt
+  include/mylib/
+    MyLib.hpp          void register_mylib(CompilationContext&);
+    Vector3.hpp        StructSymbol* register_type(CompilationContext&, NamespaceSymbol*);
+  src/
+    MyLib.cpp          register_mylib + the SHARDLIB_* exports
+    math/
+      Vector3.cpp      slot enum + symbol cache + callbacks + registration
+      Vector2.cpp
+    containers/
+      RingBuffer.cpp
+```
+
+Inside one type's `.cpp`, keep three blocks in order: the local slot enum and symbol cache, the callbacks in an anonymous namespace, and the registration function. A registration function returns the `StructSymbol*` it built so dependent types can take it as a parameter, which keeps registration order explicit and removes global lookups. For a very large surface (dozens of types), replace scattered statics with a registry class that owns one member per cached symbol.
+
+### One owning namespace per symbol
+
+A symbol belongs to exactly one namespace. Do not copy a namespace's members into a second namespace to make two `using` spellings work: the symbol then appears twice in the module tree, resolution becomes ambiguous, and ownership checks break. Do not reach for `declare_global()` as a workaround — keep the symbol in its namespace and let scripts import it with `using <namespace>;`.
+
+### Naming
+
+| Category | Style | Examples |
+| --- | --- | --- |
+| Variables, fields, parameters, symbol caches | `camelCase` | `vector3Type`, `stepSize`, `linqNamespace` — no `g_`, `s_`, `m_`, or leading `_` |
+| Types, delegates, enums, enum constants | `PascalCase` | `Vector3`, `Pair`, `SeekOrigin`, `FirstSlot` — no `EnumName_` prefixes |
+| Functions, methods, native callbacks | `snake_case` | `register_type`, `vector3_normalize`, `pair_ctor` |
+
+Engine-fixed spellings override the table and must match verbatim: the script entry point `Main`, the finalizer `drop`, `StandardTypes` interface members (`GetEnumerator`, `MoveNext`, `Current`, `ToString`, `Dispose`, `GetHashCode`, `CompareTo`, `Count`, `message`, `stack_trace`), and the framework aliases whose historical spelling is part of the ABI (`SymbolAccesibility`, `ACS_PUBLIC`/`ACS_PRIVATE`, `LINK_INSTANCE`/`LINK_STATIC`).
+
 ```cpp
-#include <ShardScript.hpp>
-
-using namespace shard;
-
-SHARDLIB_GETMETADATA
+namespace
 {
-    lib.Name        = L"shard.mynetworking";
-    lib.Description = L"TCP and UDP networking primitives";
-    lib.Version     = L"0.1.0";
-}
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> net(context, L"net");
-
-    net.AddClass(L"Socket", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
+    enum Vector3Slot : std::uint32_t
     {
-        cls.AddMethod(L"Connect", TYPE_VOID, LINK_INSTANCE)
-            .AddParameter(L"host", TYPE_STRING)
-            .AddParameter(L"port", TYPE_INT)
-            .SetCallback(&Socket_Connect);
-    });
+        XSlot = 0,
+        YSlot = 1,
+        ZSlot = 2
+    };
+
+    StructSymbol* vector3Type = nullptr;
+
+    void vector3_normalize(FuncCallState& state)
+    {
+        FieldView xField = state.field(XSlot);
+        double x = xField.read_as<double>();
+        // ...
+    }
 }
 ```
 
-## Mirror .NET-style APIs
+### Resolve symbols at registration, cache the pointers
 
-  When you wrap OS services or design new system APIs, prefer names and shapes that match .NET class
-  libraries. This makes the framework feel consistent and lowers the learning curve for developers who know
-  other managed environments.
+Cross-library symbols are resolved once, inside the registration function, and stored in a cache. Do not resolve by name in a callback, and do not defer resolution into a lazy `EnsureSymbols` helper called on first use — by then the compilation is already underway, the failure arrives as a runtime error instead of a diagnostic, and every callback pays for a check that belongs at load time.
 
-  - Use namespaces such as `net`, `io`,  `process`, `text`, and `collections`.
-  - Name stream types `FileStream`, `MemoryStream`,  `StreamReader`, and `StreamWriter`.
-  - Use `Dispose()` for deterministic cleanup and implement  `IDisposable`.
-  - Prefer asynchronous methods that return `async.Task` or  `async.ValueTask<T>` with an `Async` suffix.
-
-<Info>
-Consistency matters more than literal .NET compatibility. Choose names that fit the existing framework
-  shards so that code written against one library transfers naturally to the next.
-</Info>
-
-## Implement IDisposable for native handles
-
-  Any type that owns an unmanaged handle, pointer, file descriptor, or other external resource should
-  implement `IDisposable`. Call `.Implements(TRAIT_DISPOSABLE)`
-  on the class and provide a `Dispose` method that releases the native resource. Also
-  store the handle in a private `nint` field so the GC does not try to interpret it as
-  a managed reference.
-
-// streams.shard.cpp
 ```cpp
-#include <ShardScript.hpp>
-
-using namespace shard;
-
-static FieldSymbol* FileStream_handleField = nullptr;
-
-static ObjectInstance* FileStream_Dispose(const CallState& context)
+namespace shard::mygraphics
 {
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* handleObj = self->GetField(FileStream_handleField->SlotIndex);
-
-    if (handleObj != nullptr && handleObj != GarbageCollector::NullInstance)
+    // spriteType and the callbacks live in the anonymous namespace at the top of this file.
+    StructSymbol* SpriteType::register_type(CompilationContext& context, NamespaceSymbol* graphicsNamespace)
     {
-        void* handle = handleObj->AsNint();
+        SymbolTable& table = context.get_semantic_model().get_table();
 
-        if (handle != nullptr)
-        {
-            // Release the OS handle and clear the slot so Dispose is idempotent.
-            CloseNativeHandle(handle);
-            self->SetField(FileStream_handleField->SlotIndex, GarbageCollector::NullInstance);
-        }
+        // Resolved once, at load time; a missing dependency produces a registration diagnostic.
+        StructSymbol* textureType = context.get_semantic_model().find_type_by_name(L"graphics.Texture");
+        StructSymbol* voidType = table.get_void_primitive();
+
+        SymbolBuilder<StructSymbol> builder(table, L"Sprite", graphicsNamespace);
+        spriteType = builder.get();
+
+        builder.add_method(L"bind_texture", voidType, LINK_INSTANCE, ACS_PUBLIC)
+            .add_parameter(L"texture", textureType, ESC_BORROW)
+            .set_mutates_instance(true)
+            .set_callback(&sprite_bind_texture);
+
+        return builder.get();
+    }
+}
+```
+
+When the caller and the callee are both C++ built with the same toolchain, a shared POD symbol block is the cheapest option: the owning library fills one instance at registration, and dependents read it directly in hot callbacks.
+
+### Report expected failures through the call state
+
+Never throw a C++ exception from a handler. The call state carries the fault path: `state.throw_runtime(message)` builds a `RuntimeException`, roots it before allocating the message string, and hands it to the same unwinding path the VM uses for script exceptions. The standard argument faults are spelled the way the framework's libraries report them, with the exception type name as the message prefix.
+
+```cpp
+void sprite_set_opacity(FuncCallState& state)
+{
+    double opacity = state.get_float_argument(1);
+
+    if (opacity < 0.0 || opacity > 1.0)
+    {
+        state.throw_argument_out_of_range(L"Sprite.set_opacity: opacity");
+
+        return;
     }
 
-    return nullptr;
-}
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> io(context, L"io");
-
-    io.AddClass(L"FileStream", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
-    {
-        FileStream_handleField = cls.AddField(L"_handle", TYPE_NINT, LINK_INSTANCE, ACS_PRIVATE);
-
-        cls.Implements(TRAIT_DISPOSABLE);
-
-        cls.AddMethod(L"Dispose", TYPE_VOID, LINK_INSTANCE)
-            .SetCallback(&FileStream_Dispose);
-    });
+    FieldView opacityField = state.field(OpacitySlot);
+    opacityField.write_as<double>(opacity);
 }
 ```
 
-## Use ObjectRef to pin objects across async boundaries
+A handler that has thrown must `return;` immediately — the fault is raised on the callback's frame and unwinding continues once the native returns. Use `state.throw_argument_null(...)` for a null argument, `state.throw_argument_out_of_range(...)` for a value outside its domain, and `state.propagate(exception)` when re-raising a custom `IThrowable` struct instance you built yourself.
 
-  When an `ObjectInstance*` escapes the synchronous callback boundary, for example into
-  a thread-pool worker or a libuv handle, the garbage collector may collect it before the async work finishes.
-  Use `ObjectRef` to keep the object alive. The reference is released when the
-  `ObjectRef` goes out of scope or is assigned a new value.
+### Pin anything that must survive another allocation
 
-// socket.shard.cpp
+The collector is a non-moving, deferred reference-counting collector, so ordinary object references stay valid while they are reachable. The gap is the boundary itself: an `ObjectInstance` held in a local C++ variable is not a root. If a handler allocates again while still holding an object — growing a backing array, building a result graph, letting the runtime allocate an exception message — pin it with `ScopedPin` (one object, released at scope exit) or `PinBatch` (many objects accumulated across a loop that allocates, released together).
+
 ```cpp
-#include <ShardScript.hpp>
-#include <shard/runtime/NativeAsync.hpp>
-
-using namespace shard;
-
-static ObjectInstance* Socket_ReadAsync(const CallState& context) noexcept
+void list_ensure_capacity(FuncCallState& state, std::int64_t needed)
 {
-    ObjectInstance* socket = context.Args[0];
+    ArrayView items = state.field(ItemsSlot).elements();
 
-    return shard::DoValueTask<std::int64_t>(context, [socket](shard::AsyncValueScope<std::int64_t> async)
-    {
-        ObjectRef pinnedSocket(socket);
-
-        async.RunOnThreadPool([async, pinnedSocket]() mutable
-        {
-            ObjectInstance* self = pinnedSocket.Get();
-
-            if (self == nullptr || self == GarbageCollector::NullInstance)
-            {
-                async.Complete(0);
-                return;
-            }
-
-            // Read from the native socket while the managed object stays pinned.
-            std::int64_t bytesRead = ReadFromNativeSocket(self);
-            async.Complete(bytesRead);
-        });
-    });
-}
-```
-
-<Warning>
-Do not store a raw `ObjectInstance*` in a lambda or native handle and use it later
-  without an `ObjectRef`. The object may have been moved or collected.
-</Warning>
-
-## Avoid global constructors that touch ShardScript symbols
-
-  All symbol registration must happen inside `SHARDLIB_ENTRYPOINT`. Do not rely on
-  global C++ constructors to register types, cache symbol pointers, or initialize field layouts. Load order
-  between libraries is not guaranteed, and global constructors run before the runtime is ready to accept
-  registrations.
-
-// mylib.shard.cpp
-```cpp
-#include <ShardScript.hpp>
-
-using namespace shard;
-
-// Safe: these are plain pointers initialized to null and assigned inside the entry point.
-static FieldSymbol* g_bufferField = nullptr;
-static TypeSymbol*  g_otherType   = nullptr;
-
-static void EnsureOtherType(SymbolTable* table)
-{
-    if (g_otherType != nullptr)
+    if (items.length() >= needed)
     {
         return;
     }
 
-    g_otherType = SemanticModel::FindTypeByName(table, L"othernamespace.OtherType");
-}
+    ObjectInstance grown = state.allocate_array(items.raw().get_shape()->get_element_shape()->get_base_type(), needed * 2);
+    ScopedPin pinned(state.get_vm().get_collector(), grown);
 
-SHARDLIB_ENTRYPOINT
-{
-    SymbolFactory factory(context.GetSemanticModel().Table.get());
-    SymbolBuilder<NamespaceSymbol> myLib(context, L"mylib");
+    ArrayView destination = state.array(grown);
+    std::int64_t index = 0;
 
-    myLib.AddClass(L"Buffer", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
+    for (ObjectInstance existing : ArrayAdapter(items.raw()))
     {
-        ArrayTypeSymbol* byteArray = factory.Array(TYPE_BYTE);
-        g_bufferField = cls.AddField(L"_data", byteArray, LINK_INSTANCE, ACS_PRIVATE);
-    });
+        destination.set_at(index, existing);
+        index = index + 1;
+    }
+
+    state.store_field(ItemsSlot, grown);
 }
 ```
 
-## Use SymbolFactory for arrays and generics
+Declare how far each parameter's reference may travel with an escape contract on `add_parameter`. `ESC_BORROW` means the callback only reads the reference and never stores it past the call, `ESC_BOUNDED` means it may store the reference in an instance bounded by the argument, and `ESC_GLOBAL` (the default) means it may be stored anywhere, which forces the caller to keep the argument alive for the process lifetime. Choosing the narrowest honest contract is what lets the placement analyzer stack-place instances instead of heap-allocating them.
 
-  Do not construct array or generic type symbols manually. Use `SymbolFactory` so the
-  semantic model receives correctly linked type arguments. This is especially important when registering
-  generic classes or fields whose type involves a type parameter.
+### Free native resources through one idempotent callback
 
-// collections.shard.cpp
+A type that owns an OS handle should expose `close`, `Dispose` (implementing `IDisposable`), and the engine-discovered `drop` finalizer, all with `ESC_BORROW` and all pointing at the same idempotent function. `drop` runs during `reconcile()` for unreferenced instances, so it is the only path that fires when script code forgets to dispose.
+
 ```cpp
-#include <ShardScript.hpp>
-#include <shard/semantic/SymbolFactory.hpp>
-
-using namespace shard;
-
-SHARDLIB_ENTRYPOINT
+namespace
 {
-    SymbolFactory factory(context.GetSemanticModel().Table.get());
-
-    SymbolBuilder<NamespaceSymbol> collections(context, L"collections");
-
-    collections.AddClass(L"List", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
+    enum HandleSlot : std::uint32_t
     {
-        TypeParameterSymbol* T = cls.AddTypeParameter(L"T").Get();
+        PtrSlot = 0
+    };
 
-        // Use the factory to build the array-of-T field type.
-        ArrayTypeSymbol* arrayOfT = factory.Array(T);
-        cls.AddField(L"_items", arrayOfT, LINK_INSTANCE, ACS_PRIVATE);
+    void handle_close(FuncCallState& state)
+    {
+        FieldView ptrField = state.field(PtrSlot);
+        auto* native = reinterpret_cast<MyNativeHandle*>(ptrField.read_as<std::uintptr_t>());
 
-        cls.AddMethod(L"Add", TYPE_VOID, LINK_INSTANCE)
-            .AddParameter(L"value", T)
-            .SetCallback(&List_Add);
-    });
+        if (native == nullptr)
+        {
+            return;
+        }
+
+        ptrField.write_as<std::uintptr_t>(0);
+        destroy_native_handle(native);
+    }
 }
 ```
 
-## Prefer DoAsync and DoValueTask
+### Keep async work on the engine's event loop
 
-  Use `shard::DoAsync` and `shard::DoValueTask<T>` instead
-  of manually allocating task objects and manipulating libuv handles. The helpers ensure the task is created
-  on the correct event-loop thread, transition states safely, and marshal continuations properly.
+Native async callbacks receive `AsyncFuncCallState&`. Call `state.defer()` to obtain an `AsyncToken`, hand that token to whatever completes the operation, and finish with `token.complete(...)`, `token.fail(...)`, or `state.complete_sync(...)` for the already-finished case. Schedule timers and I/O on the VM's libuv loop (`get_async().get_event_loop()`) and, when you wrap a long-lived native resource, derive from `NativeAsyncResource` so pending tokens are failed on shutdown. Never spin up a private loop or a thread that pumps one: the engine exports its own libuv (define `USING_UV_SHARED` on Windows), and a second copy will not share handles with the runtime.
 
-// sensors.shard.cpp
-```cpp
-#include <ShardScript.hpp>
-#include <shard/runtime/NativeAsync.hpp>
+### Declare dependencies in metadata, and avoid conditional surfaces
 
-using namespace shard;
+A library that uses another library's symbols declares that dependency in `SHARDLIB_GETMETADATA` with a semantic-version expression. The loader topologically sorts the batch, so a dependency's registration always runs before its dependents'. Version expressions require three numeric components and no space after the operator: `1.0.0`, `^1.2.0`, `>=1.0.0 <2.0.0`, `~1.2.3`.
 
-static ObjectInstance* DelayMilliseconds(const CallState& context) noexcept
-{
-    std::int64_t milliseconds = context.Args[0]->AsInteger();
-
-    return shard::DoAsync(context, [milliseconds](shard::AsyncScope async)
-    {
-        async.Delay(static_cast<std::uint32_t>(milliseconds), [async]() mutable
-        {
-            async.Complete();
-        });
-    });
-}
-
-static ObjectInstance* ReadTemperatureAsync(const CallState& context) noexcept
-{
-    return shard::DoValueTask<double>(context, [](shard::AsyncValueScope<double> async)
-    {
-        async.RunOnThreadPool([async]() mutable
-        {
-            // Simulate a sensor read on a worker thread.
-            double temperature = ReadSensor();
-            async.Complete(temperature);
-        });
-    });
-}
-```
-
-<Info>
-Fall back to manual task allocation only when you need features the helpers do not provide, such as custom
-  cancellation-token integration or explicit control over continuation scheduling.
-</Info>
-
-## Document dependencies in metadata
-
-  If your library uses symbols from another shard, declare the dependency in
-  `SHARDLIB_GETMETADATA`. The runtime loader uses this list to enforce load order and
-  to fail early with a clear message when a required shard is missing.
-
-## Avoid conditional symbol registration
-
-  It is technically possible to register namespaces, classes, methods, or other members only when a
-  runtime condition is met — for example, when another library is present, a file exists, or an
-  environment variable is set. The registration APIs do not prevent this, and there are legitimate
-  edge cases where it can be useful. However, it is strongly recommended to avoid conditional
-  registration in production libraries. A symbol surface that changes based on external state creates
-  uncertainty for callers, makes static analysis and tooling unreliable, and leaves gaps in any
-  documentation or IDE support generated from the library. Prefer a stable, always-registered API and
-  expose runtime availability through explicit properties or factory methods that callers can check
-  from ShardScript code.
-
-// filesystem.shard.cpp
 ```cpp
 SHARDLIB_GETMETADATA
 {
-    lib.Name        = L"shard.filesystem";
-    lib.Description = L"File and directory APIs";
-    lib.Version     = L"0.2.0";
+    lib.Name        = L"shard.mygraphics";
+    lib.Description = L"Sprite and texture binding";
+    lib.Version     = L"0.1.0";
 
-    static const shard::ShardLibDependencyInfo deps[] =
+    static const shard::ShardLibDependencyInfo dependencies[] =
     {
-        { L"shard.streams",   L"0.1.0" },
-        { L"shard.collections", L"^0.3.0" }
+        { L"shard.collections", L"1.0.0" }
     };
 
-    lib.Dependencies = deps;
-    lib.DependenciesLength = sizeof(deps) / sizeof(deps[0]);
+    lib.Dependencies       = dependencies;
+    lib.DependenciesLength = sizeof(dependencies) / sizeof(dependencies[0]);
 }
 ```
 
-  Even with declared dependencies, look up cross-library symbols lazily inside
-  `EnsureSymbols` helpers rather than caching pointers during static initialization.
-  Load order between dependencies is guaranteed, but individual symbols inside those libraries should still be
-  resolved on demand.
+Avoid registering members only when an external condition holds — another library being present, a file existing, an environment variable being set. The API is not blocked from doing it, but a symbol surface that changes with the environment makes tooling, diagnostics, and documentation unreliable. Register a stable surface and expose availability through an explicit property or factory method that script code can test.
 
-## Additional conventions
-
-  - **Expose constants as static properties** — use  `AddProperty` with a getter callback so values are read-only from ShardScript.
-  - **Throw std::runtime_error for expected failures** — the runtime converts thrown exceptions into ShardScript exceptions with the provided message.
-  - **Use explicit accessibility** — keep helper fields private and public only the types and members that callers need.
-  - **Match linking mode to call site** — register static members with `LINK_STATIC` and instance members with  `LINK_INSTANCE`.
+<Info>
+The framework libraries under `ShardScript.Framework/` (Collections, Mathlib, Linq, Streams, FileSystem) are useful as reference implementations, but their script-level APIs are not documented here yet. Treat them as source examples, not as a stable surface to build against.
+</Info>
 
 ## When to use
 
-  - You are writing a new framework shard or wrapping an external C/C++ library for ShardScript consumption.
-  - The library manages unmanaged resources, performs asynchronous I/O, or depends on symbols from other native libraries.
-  - You want the library to feel like a built-in part of the ShardScript standard library.
+- Writing a new in-tree framework library or an out-of-tree library that wraps a C/C++ dependency.
+- Adding a type, operator, or async operation to an existing native library.
+- Reviewing a native library before publishing it, especially one that manages handles, allocates during callbacks, or crosses into async.
 
 ## When not to use
 
-  - The code is pure ShardScript business logic. Keep it in ordinary  `.shard` source files so you retain debugging and hot-reload support.
-  - You only need to call a few raw C functions from a one-off shared library. Use  `interop.NativeLibrary` instead of authoring a full native library.
-  - You are tempted to register many unrelated namespaces in a single shared library. Split them into separate libraries with their own dependencies and metadata.
+- The code is ordinary ShardScript business logic. Write it in `.shard` files so debugging and iteration stay cheap.
+- You need a handful of raw C functions and nothing else. A thin C-ABI shim is smaller than a full library with a symbol surface.
+- Your library would register several unrelated namespaces in one shared object. Split it into separate libraries with their own metadata and dependencies.
 
 ## Related articles
 
-  - `library-building/native-library-overview` — what a native library is and how the runtime loads it.
-  - `library-building/library-build-setup` — CMake recipes for standalone native libraries.
-  - `common-language-features/defer-and-idisposable` — detailed patterns for disposable types.
-  - `syntax/async/04-task-and-valuetask` — how async primitives fit into ShardScript code.
-  - `stdlib/interop/native-interop` — loading arbitrary shared libraries from ShardScript without writing C++.
+- [Native library overview](/library-building/concepts/native-library-overview) — what a native library is and how the loader discovers it.
+- [Callback contract overview](/library-building/concepts/callback-contract-overview) — how `FuncCallState` and `AsyncFuncCallState` carry arguments, returns, and faults.
+- [Garbage collection rules](/library-building/concepts/garbage-collection-rules) — pinning, placement, and reference cycles.
+- [Native handles and object lifetime](/library-building/concepts/native-handles-and-object-lifetime) — `drop`, `weak`, and OS-resource ownership.
+- [Set up a library build](/library-building/how-to/library-build-setup) — the CMake recipes these conventions assume.
+- [Sink and escape contracts](/library-building/reference/sink-and-escape-contracts) — the exact values and their meanings.
+- [Interfaces](/syntax/object-oriented/interfaces) — the script-side view of `IDisposable`, `IPrintable`, and friends.

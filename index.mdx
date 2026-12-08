@@ -1,24 +1,39 @@
 ---
 title: "ShardScript"
-description: "Documentation for the ShardScript language, runtime, and native library SDK."
+description: "ShardScript is an embeddable, compiled, statically typed scripting language and virtual machine for C++ host applications."
 ---
 
-ShardScript is a custom embedded programming language and virtual machine designed for host applications that need a safe, sandboxed scripting layer with C-style syntax and modern conveniences such as generics, async/await, and native interop.
+ShardScript is an embeddable, compiled scripting language and virtual machine for C++ hosts that need a safe, sandboxed scripting layer. It owns its whole toolchain — lexer, parser, semantic analysis, a pragmatic placement phase, bytecode emitter, and a single-threaded virtual machine — and exposes a C++ API for registering native libraries, plus a generated flat C ABI for libraries that prefer a plain C surface.
 
-Use the guides below to install the toolchain, learn the language, explore the standard library, and build native `.shard.cpp` libraries that extend the VM.
+## Language at a glance
+
+- **Explicit static typing.** The compiler knows the type of every value. Parameters, fields, properties, and return types are always written out; a local can infer its type from its initializer with `name := value`, and that type never changes afterwards. Floating point is named `float`.
+- **One user-defined type: `struct`.** The parser recognizes `struct`, `interface`, `enum`, and `delegate` declarations. There is no `class` and no struct inheritance; a struct has reference semantics and can only implement interfaces.
+- **Constructors and members.** Constructors are declared with `new(...)`, properties and indexers use `->` (`Name -> Type { get; set; }`), and members can be expression-bodied with `=>`.
+- **Non-nullable by default.** `T?`, `nil`, `??`, lifted operators, nullable casts, `default`/`default(T)`, and flow-sensitive null narrowing keep nullability honest without annotation noise.
+- **Generics, interfaces, and constraints.** `interface`, `where`-constrained generic parameters, operator overloading, extension methods, and self-typed members give libraries a typed surface.
+- **Pipe lambdas and delegates.** Lambdas are written `|params| => expr` or `|params| { body }`; capturing `this` or generic type parameters is rejected, and captures are copied into a `CaptureBox`.
+- **Checked exception effects.** Unhandled throwing calls are compile errors, so failure paths are explicit: propagate with the `try <expr>` prefix, and catch with the parentheseless forms `catch ex: T`, `catch T`, or `catch`.
+- **Cooperative async.** An `async func` declares its plain result type, while callers receive a `Task<T>` (or a `Task` when it is declared `-> void`). `await` works inside ordinary functions including `Main`, and unawaited child tasks are awaited when their spawning frame returns. There are no compiler state machines; the virtual machine suspends live frames.
+- **Deterministic cleanup next to a small collector.** `drop` finalizers, `weak` fields, and `defer` blocks sit alongside deferred reference counting with a non-moving slab allocator. Strong reference cycles are not collected — a `weak` field is how a cycle is broken.
+- **Native libraries as shared libraries.** A native library is any DLL, SO, or dylib exporting `ShardLib_GetMetadata` and `ShardLib_EntryPoint`; it registers symbols through the C++ `SymbolBuilder` API and can optionally be driven through the generated flat C ABI (`ShardScriptLibrary.h` / `ShardScriptExtern.h`).
+
+<Note>
+  The bundled framework libraries are not documented yet. The pages below cover the language, the compiler and runtime internals, and native library authoring, but not `List<T>`, `linq`, `streams`, `filesystem`, `math`, or the other framework libraries.
+</Note>
 
 <CardGroup cols={2}>
   <Card title="Getting Started" icon="rocket" href="/getting-started/installation">
-    Install ShardScript, write a Hello World program, and learn how the runtime is organized.
+    Install the interpreter, run your first program, and try the interactive console.
   </Card>
   <Card title="Language Syntax" icon="code" href="/syntax/fundamentals/variables-and-types">
-    Variables, types, control flow, classes, generics, lambdas, async, and memory model.
-  </Card>
-  <Card title="Standard Library" icon="book-open" href="/stdlib/constream/console-io">
-    Console I/O, math, collections, streams, filesystem, JSON, HTTP, sockets, and more.
+    Types, control flow, structs and interfaces, generics, lambdas, async, and the memory model.
   </Card>
   <Card title="Library Building" icon="puzzle-piece" href="/library-building/concepts/native-library-overview">
-    Build native libraries, register symbols, and bridge C++ code into ShardScript.
+    Build native C++ libraries, register symbols, and bridge C++ code into ShardScript.
+  </Card>
+  <Card title="Implementation Details" icon="microchip" href="/implementation-details/compiler-pipeline">
+    How source becomes bytecode, and how the virtual machine and event loop execute it.
   </Card>
 </CardGroup>
 

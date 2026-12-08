@@ -1,248 +1,224 @@
 ---
 title: Closures
+description: How a ShardScript lambda keeps the outer values it uses, what a CaptureBox copies, and which captures the compiler rejects.
 ---
 
-A **closure** is a lambda expression together with the variables it references from its enclosing scope. ShardScript lowers capturing lambdas into compiler-generated closure classes on the GC heap, so the lambda can safely use its captured state after the surrounding function returns.
+## Summary
 
-## Introduction
+A **closure** is a [pipe lambda](/syntax/functional/lambda-expressions) together with the outer values it uses. ShardScript lowers a lambda into a compiler-generated, private `CaptureBox` struct: the captured values become fields of that box, the lambda body becomes the box's `Invoke` method, and capture itself is a **shallow by-value copy** made when the lambda expression is evaluated.
 
-  In ShardScript, functions are values. A `lambda` creates an anonymous function that can be stored in a variable, passed to another function, or returned from a method. When that lambda reads or writes a variable declared outside its own body, the combination of the lambda and the variables it uses is called a closure.
+## What problem it solves
 
-  Closures let a small piece of code carry its own environment. A filter predicate can capture a threshold value, a factory function can capture configuration, and a callback can capture the state it needs to react to an event. Because captured locals are promoted to a heap-allocated closure object, the delegate can outlive the stack frame that created it.
+A delegate is a value, so it can outlive the call that created it. Without closures, a lambda that needs a threshold, a factor, or a buffer would have to receive those values as parameters on every call. Closures let the lambda carry its own small environment:
 
-## What it is
+- A predicate keeps the threshold it compares against.
+- A factory returns a function preconfigured with the arguments of the factory call.
+- A callback keeps the state it must update when the host raises an event.
 
-  A closure has two parts:
+The copy is shallow and by value, which keeps the model predictable: the closure never observes a later write to an outer local, and the outer local never observes a write the closure makes.
 
-  - **The function body** — the code inside the `lambda` expression.
-  - **The captured environment** — the set of outer variables the lambda references.
+## How it works
 
-  When the compiler sees a lambda reference an outer variable, it:
+While the declaration pass walks a lambda, it creates a synthetic `StructSymbol` named `CaptureBox` with private accessibility, owned by the enclosing declaration. It then adds one instance method named `Invoke` whose signature mirrors the delegate type the lambda is bound against, and binds the lambda body as the body of that method.
 
-  1. Identifies every local variable, parameter, and `this` referenced inside the lambda but declared outside it.
-  2. Creates a compiler-generated capture class containing those values as fields.
-  3. Allocates an instance of that class on the GC heap at the point the lambda is created.
-  4. Copies the current values of the captured locals into the capture object's fields.
-  5. Rewrites the lambda's variable accesses to read from the capture object.
-  6. Stores a reference to the capture object inside the delegate so the variables stay alive as long as the delegate does.
+The expression binder then resolves each identifier used in the body. An identifier that is not declared inside the lambda and is not static is a capture. The emitter records the ordered capture list, gives the box one field per capture, and emits, at the point where the lambda expression is evaluated:
 
-## When to use it
+1. Storage for the box — a heap cell, or a frame slot when the box cannot escape.
+2. One store per captured value, copying the value the outer local holds at that moment.
+3. A delegate value whose receiver is the box.
 
-  Closures are the right tool when a function needs a small amount of surrounding state and you want to keep that state near the code that uses it.
+The conceptual shape of the lowering is:
 
-  - **Callbacks and predicates** — pass a lambda to `Where`, `Select`, or any higher-order API and let it capture the comparison value.
-  - **Factory functions** — return a lambda preconfigured with settings from the factory call.
-  - **Event handlers** — capture the object or state the handler needs to update.
-  - **Encapsulation** — hide mutable state behind a narrow functional interface.
+```csharp
+// conceptual: the compiler synthesizes this for the lambda `|n| => n + amount`
+private struct CaptureBox
+{
+    public amount: int;
 
-## Remarks
+    public func Invoke(n: int) -> int
+    {
+        return n + amount;
+    }
+}
+```
 
-  **Capture by value.** ShardScript captures the **value** of a local at the moment the lambda is created. Later changes to the original local do not affect the closure, and assignments inside the closure do not affect the outer local.
+Two consequences follow directly from that shape:
 
-  **Readonly capture semantics.** Captured locals are read-only inside the lambda body. The lambda can read the captured variable, but it cannot reassign it. A syntax for mutable capture has not been finalized.
+- **Capture happens once.** The stores run when the lambda expression is evaluated, not when it is invoked. Assigning to the outer local later changes nothing the box has already copied.
+- **Placement is decided by escape analysis.** If the delegate cannot outlive the frame that creates it, `PlacementAnalyzer` gives the box a `Stack` verdict and the emitter hands out the slot address (`LOAD_SLOT_ADDR`) instead of allocating. A box that is stored into a field, returned, or captured by another lambda is placed on the `Heap`.
 
-  **Capturing `this`.** An instance lambda that references `this` captures the enclosing instance. The capture object stores the `this` reference in a dedicated field, and the closure method reads instance members through that field.
+```csharp
+using stdio;
 
-  **Capturing loop variables.** A `foreach` or `for` loop variable can be captured. Each iteration's value is copied into the closure at the point the lambda is created, so storing multiple lambdas in a collection and invoking them later prints the value each lambda observed.
+namespace demo;
 
-  **Non-capturing versus capturing lambdas.** A lambda that only uses its parameters and globals is a **non-capturing** lambda. A **capturing** lambda references at least one local variable, parameter, or `this` from an enclosing scope and is lowered into a closure class.
+delegate IntFunc(n: int) -> int;
 
-<Info title="Captures are by value">
-ShardScript copies the captured value into the closure object. If you need the closure to observe later changes to an outer variable, copy the value into a heap-allocated object or pass the updated value as an argument.
+func MakeAdder(amount: int) -> IntFunc
+{
+    // the box escapes through the return value, so it is heap-allocated
+    return |n| => n + amount;
+}
+
+func Main() -> void
+{
+    addTen: IntFunc = MakeAdder(10);
+    println(addTen(5));
+}
+```
+
+```text
+15
+```
+
+## Key ideas
+
+**Capture is shallow.** The box stores a copy of the *value* the outer local holds. Primitives (`int`, `float`, `bool`, `char`, …) are copied outright, so a `int` capture is an independent number. A struct, array, interface or delegate capture is a reference, so the box shares the object with the outer code — mutating a field through the captured reference is visible on both sides.
+
+| Outer variable | What the box holds | Effect of mutation |
+| --- | --- | --- |
+| `int`, `float`, `bool`, `char`, enum | an independent copy of the scalar | box and outer local diverge |
+| `struct` instance, `T[]`, interface, delegate | a reference to the same object | both sides observe the change |
+
+**Writes stay inside the box.** A captured local is a field of the box, so assigning to it inside the lambda updates the box, not the frame slot the outer variable occupies. The box's copy survives between invocations of that same delegate, which makes a closure a small stateful object — but the outer local still reads its original value.
+
+**`this` and instance members cannot be captured.** A lambda that refers to an instance member of its enclosing struct — implicitly by bare name, or through `this` — is rejected at emission with an `unsupported` diagnostic. Move the value into a local first, or capture the object explicitly (for example `other.Name`, where the receiver is an expression rather than the implicit instance).
+
+**Generic type parameters cannot be captured.** If a capture field's type still mentions a type parameter of the enclosing declaration, emission fails: the box layout would have to vary per instantiation.
+
+**Static members are not captures.** A `static` field or function resolves through the type, so referring to it inside a lambda adds nothing to the box.
+
+**A lambda without captures still has a box.** The box is synthesized for every lambda expression; with no captures it simply has no fields. Its cost is one empty object when it escapes, and often nothing at all when `PlacementAnalyzer` can put it in the frame.
+
+<Info title="Prefer one box over many">
+Every distinct lambda expression receives its own box. Reusing a single lambda value instead of writing the same body twice keeps one box alive rather than several, and lets the escape analysis stack-place it more often.
 </Info>
+
+## When to use / When not to use
+
+**Use a closure when** the state is small, read-mostly, and belongs next to the code that consumes it: predicates, comparators, configured factories, callbacks, and small stateful counters.
+
+**Do not use a closure when** the lambda would need to observe later changes to a caller's local. Capture is a copy; pass the value in as a parameter, or capture a struct and mutate a field of it, so both sides see the same object.
+
+**Do not capture an instance member.** The compiler rejects it. Read the member into a local before creating the lambda, or capture a second object that owns the value.
+
+**Do not expect a captured generic value.** If the surrounding declaration is generic, route the value through a non-generic type or a parameter instead.
 
 ## Examples
 
-  **Non-capturing lambda passed to a higher-order function.**
+**Returning a configured function.**
 
-// non_capturing_lambda.shard
-```csharp
-using stdio;
-using collections;
-
-namespace demo;
-
-public delegate IntFunc(a: int) -> int;
-
-// A higher-order function that transforms each element.
-static func ApplyEach(items: int[], transform: IntFunc) -> List<int>
-{
-    result: List<int> = new List<int>();
-
-    foreach (item in items)
-    {
-        result.Add(transform(item));
-    }
-
-    return result;
-}
-
-public static func Main() -> void
-{
-    values: int[] = [1, 2, 3, 4];
-
-    // This lambda does not capture any outer locals.
-    doubled: List<int> = ApplyEach(values, lambda (n: int) -> int
-    {
-        return n * 2;
-    });
-
-    foreach (n in doubled)
-    {
-        println(n);
-    }
-}
-```
-
-  **Returning a lambda from a function.**
-
-// returning_lambda.shard
 ```csharp
 using stdio;
 
 namespace demo;
 
-public delegate IntFunc(a: int) -> int;
+delegate IntFunc(n: int) -> int;
 
-// Returns a lambda that captures 'factor' by value.
-static func MakeMultiplier(factor: int) -> IntFunc
+func MakeMultiplier(factor: int) -> IntFunc
 {
-    return lambda (n: int) -> int
-    {
-        return n * factor;
-    };
+    return |n| => n * factor;
 }
 
-public static func Main() -> void
+func Main() -> void
 {
     triple: IntFunc = MakeMultiplier(3);
-    println(triple(5));   // 15
+    println(triple(5));
 }
 ```
 
-  **Closure with a captured local.**
+```text
+15
+```
 
-// capture_local.shard
+**A scalar capture diverges from its source.**
+
 ```csharp
 using stdio;
 
 namespace demo;
 
-public delegate IntFunc(a: int) -> int;
+delegate VoidFunc() -> void;
 
-public static func Main() -> void
-{
-    offset: int = 10;
-
-    // 'offset' is captured into the closure by value.
-    addOffset: IntFunc = lambda (a: int) -> int
-    {
-        return a + offset;
-    };
-
-    println(addOffset(5));   // 15
-}
-```
-
-  **Readonly capture: reading a captured value.**
-
-// readonly_capture.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public delegate Predicate(x: int) -> bool;
-
-static func CountWhere(items: int[], matches: Predicate) -> int
+func Main() -> void
 {
     count: int = 0;
 
-    foreach (n in items)
-    {
-        if (matches(n))
-        {
-            count = count + 1;
-        }
-    }
-
-    return count;
-}
-
-public static func Main() -> void
-{
-    threshold: int = 5;
-    nums: int[] = [1, 6, 3, 9, 4];
-
-    // The lambda captures 'threshold' as a read-only value.
-    big: int = CountWhere(nums, lambda (n: int) -> bool
-    {
-        return n > threshold;
-    });
-
-    println(big);   // 2
-}
-```
-
-  **Capture by value: later changes do not affect the closure.**
-
-// capture_by_value.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public delegate IntFunc(a: int) -> int;
-
-public static func Main() -> void
-{
-    multiplier: int = 3;
-
-    // The closure stores the value 3.
-    scale: IntFunc = lambda (n: int) -> int
-    {
-        return n * multiplier;
+    bump: VoidFunc = | | {
+        count = count + 1;
     };
 
-    println(scale(7));   // 21
+    bump();
+    bump();
 
-    // Changing the outer local does not affect the captured value.
-    multiplier = 10;
-    println(scale(7));   // 21
+    // the closure incremented the box's copy; the frame slot never changed
+    println(count);
 }
 ```
 
-  **Capturing loop variables.**
+```text
+0
+```
 
-// capture_loop_variable.shard
+**A reference-shaped capture is shared.**
+
 ```csharp
 using stdio;
-using collections;
 
 namespace demo;
 
-public delegate VoidFunc() -> void;
-
-public static func Main() -> void
+struct Counter
 {
-    callbacks: List<VoidFunc> = new List<VoidFunc>();
+    public Total: int;
+}
 
-    foreach (i in 0..3)
-    {
-        callbacks.Add(lambda () -> void
-        {
-            println(i);
-        });
-    }
+delegate VoidFunc() -> void;
 
-    foreach (callback in callbacks)
-    {
-        callback();
-    }
+func Main() -> void
+{
+    shared: Counter = new Counter();
+
+    bump: VoidFunc = | | {
+        shared.Total = shared.Total + 1;
+    };
+
+    bump();
+    bump();
+
+    // the box holds the same reference, so the mutation is visible here
+    println(shared.Total);
 }
 ```
 
-  Expected output:
+```text
+2
+```
+
+**Each evaluation captures its own value.**
+
+```csharp
+using stdio;
+
+namespace demo;
+
+delegate VoidFunc() -> void;
+
+func Main() -> void
+{
+    handlers: VoidFunc[] = new VoidFunc[3];
+
+    for i in 0..3
+    {
+        // every iteration evaluates the lambda once, so each box holds its own i
+        handlers[i] = | | => println(i);
+    }
+
+    for handler in handlers
+    {
+        handler();
+    }
+}
+```
 
 ```text
 0
@@ -250,56 +226,55 @@ public static func Main() -> void
 2
 ```
 
-  **Common mistake: trying to reassign a captured local.**
+<Warning title="Captures that do not compile">
+Referencing an instance member, `this`, or a generic type parameter from inside a lambda is rejected when the bytecode is emitted.
 
-// readonly_capture_mistake.shard
 ```csharp
 using stdio;
 
 namespace demo;
 
-public delegate VoidFunc() -> void;
+delegate VoidFunc() -> void;
 
-public static func Main() -> void
+struct Greeter
 {
-    counter: int = 0;
+    public Threshold: int;
 
-    // ERROR: captured locals are read-only inside the lambda.
-    // increment := lambda () -> void => counter = counter + 1;
-
-    println(counter);
-}
-```
-
-  **Returning a closure that outlives its creating scope.**
-
-// escaping_closure.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public delegate VoidFunc() -> void;
-
-static func CreateCallback() -> VoidFunc
-{
-    message: string = "hello";
-
-    return lambda () -> void
+    public new(threshold: int)
     {
-        println(message);
-    };
+        this.Threshold = threshold;
+    }
+
+    public func MakeGreeting() -> VoidFunc
+    {
+        // rejected: the lambda would have to capture the enclosing instance
+        return | | => println(Threshold);
+    }
 }
 
-public static func Main() -> void
+func Publish<T>(value: T) -> VoidFunc
 {
-    callback: VoidFunc = CreateCallback();
-    callback();   // hello
+    // rejected: the capture field would have type T
+    return | | => println(value);
 }
 ```
+
+Read the member into a local before creating the lambda, and keep the captured type concrete.
+</Warning>
 
 ## Related articles
 
-  - `Lambda Expressions` — anonymous functions and delegate values.
-  - `Delegates` — named and inline callable value types.
-  - `Functions` — core function declaration and call syntax.
+<CardGroup cols={2}>
+  <Card title="Lambda expressions" href="/syntax/functional/lambda-expressions">
+    Pipe syntax, parameter and return-type inference, and the block form.
+  </Card>
+  <Card title="Functions and delegates" href="/syntax/functional/functions-and-delegates">
+    Declaring delegate types and storing callable values.
+  </Card>
+  <Card title="Garbage collection" href="/syntax/resource-management/garbage-collection">
+    Where an escaping capture box lives and when it is reclaimed.
+  </Card>
+  <Card title="Object lifetime" href="/syntax/resource-management/object-lifetime">
+    Frame placement, return slots, and when a value is released.
+  </Card>
+</CardGroup>

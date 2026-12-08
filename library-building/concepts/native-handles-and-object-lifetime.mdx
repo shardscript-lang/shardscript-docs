@@ -1,262 +1,295 @@
 ---
-title: 'Native Handles, nint & Object Lifetime'
+title: Native Handles and Object Lifetime
+description: Wrapping OS resources in a script type — the nint handle field, one idempotent cleanup callback behind drop, Dispose and close, and keeping the receiver alive across async work.
 ---
 
-Native libraries often sit between managed ShardScript objects and unmanaged operating-system or
-  third-party resources. This article explains how to store those native resources inside instance
-  fields using the `nint` type, how the garbage collector treats those
-  pointers, how to keep an object alive across async boundaries with `ObjectRef`,
-  and how to expose deterministic cleanup through `IDisposable`.
+A native library is usually the thing holding the file descriptor, the socket, the window, or
+the third-party context. This article covers how such a resource is stored in a script object,
+how it is released, and how the wrapper object itself stays alive long enough to be released.
 
 ## Summary
 
-  A ShardScript native library can store opaque C++ pointers in instance fields by using the
-  `TYPE_NINT` field type and the `Collector.FromNint`
-  helper. The runtime never dereferences the stored pointer, but it does track the object that
-  contains it. For types that own native handles, implement `IDisposable` in
-  C++ by calling `cls.Implements(TRAIT_DISPOSABLE)` and registering a
-  `Dispose()` callback that releases the handle. When an object escapes a
-  synchronous callback into an async continuation, pin it with `ObjectRef` so
-  the garbage collector cannot reclaim it before the continuation runs.
+Store the native pointer in an instance field of type `nint`. `nint` is a plain scalar, so
+the collector never follows or frees it — your library owns the pointer, allocates it and
+releases it. Release it from a single idempotent callback registered under three names —
+`drop` (the script-visible finalizer), `Dispose` (the deterministic path) and `close` (the
+idiomatic alias) — all with `ESC_BORROW`. A `ScopedPin` protects a value only inside the
+current call; across an asynchronous continuation, hold the receiver in
+`Heaped<ObjectInstance>` instead.
 
 ## What problem it solves
 
-  Wrapping OS resources in managed objects creates three lifetime problems:
+Wrapping an OS resource in a managed object creates three problems that have nothing to do
+with each other:
 
-  - **Native handles have no meaning to the GC.** A file descriptor, socket, or third-party context pointer is just an integer in a field as far as the garbage collector is concerned. The GC will not close the handle when the managed object is collected.
-  - **Async callbacks can outlive the current frame.** If you pass a raw `ObjectInstance*` to a thread-pool or timer callback, the object may be collected before the callback executes.
-  - **Non-deterministic finalization is not enough.** Relying on the GC to eventually release a native handle produces leaks and unpredictable resource exhaustion. ShardScript code expects explicit disposal through  `IDisposable`.
+- **The collector has no idea what a handle is.** A `nint` field is a scalar. Reclaiming the
+  wrapper does not close the file descriptor, free the C++ object, or unregister the callback.
+- **Finalization is not deterministic.** Even with a `drop` finalizer registered, the
+  collector runs it whenever reclamation happens. Script code that needs the socket closed
+  *now* — before it opens a replacement, before the process exits, on a failure path — cannot
+  wait for that.
+- **The wrapper can outlive its frame.** A receiver captured by a libuv timer, an
+  `AsyncToken`, or a thread-pool continuation is no longer reachable from the frame that
+  created it. If nothing counts it, it can be reclaimed before the continuation runs, and the
+  handle it owns is released from under the still-pending operation.
+
+The pattern below answers all three with one callback, one field and one ownership claim.
 
 ## How it works
 
-  **Storing a native pointer.** A field declared with `TYPE_NINT`
-  holds a boxed `nint` value. The box is a normal GC object; the pointer it
-  stores is opaque to the GC. Use `Collector.FromNint(ptr, isTransient)` to
-  create the box and `field->AsNint()` to read it back. The
-  `isTransient` flag tells the GC whether it should avoid freeing the box's
-  backing memory; use `false` for handles whose lifetime the library manages,
-  and `true` for truly external handles such as raw OS descriptors that the
-  GC should never touch.
+### `nint` is a scalar, not a box
 
-  **Instance field layout.** Register the field inside
-  `SHARDLIB_ENTRYPOINT` and keep the returned `FieldSymbol*`.
-  Its `SlotIndex` is the stable offset used at runtime. A typical disposable
-  wrapper stores a `_handle` field of type `TYPE_NINT`
-  and a `_disposed` field of type `TYPE_BOOL` so that
-  repeated disposal is harmless.
+`nint` is the engine's pointer-sized integer (`std::uintptr_t`). It is an inline primitive:
+there is no box, no header, and no flag telling the collector how to treat the pointer.
+Pre-v0.7 code wrapped handles with a `FromNint(ptr, isTransient)` helper and a `TYPE_NINT`
+field type; both are gone, and with them the entire question of "transient or managed".
 
-// timer_callbacks.cpp
+A handle field is declared like any other field, and read and written as a
+`std::uintptr_t`:
+
 ```cpp
-#include <ShardScript.hpp>
-#include <shard/runtime/ObjectInstance.hpp>
-#include <shard/runtime/MethodCallState.hpp>
-#include <shard/runtime/GarbageCollector.hpp>
+state.field(HandleSlot).write_as<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(timer));
 
-using namespace shard;
+std::uintptr_t raw = state.field(HandleSlot).read_as<std::uintptr_t>();
+```
 
-// A small native resource that the library owns and deletes.
-struct TimerHandle
+`FieldView::write_as<std::uintptr_t>` writes a pointer cell directly, and
+`read_as<std::uintptr_t>` is backed by `ObjectInstance::as_nint()`. Both are on the safe
+`libframework` path — there is no reason to reach for `ObjectInstance::get_field` /
+`set_field` here.
+
+Because the pointer is opaque to the collector, every rule about the *native* memory is
+yours: allocate it in the constructor, dereference it only after a null check, and free it
+exactly once from the cleanup callback. Never store a script object inside the native
+payload — the collector does not scan it, and it will not keep that object alive.
+
+### One callback, three names
+
+Register the same handler for `drop`, `Dispose` and `close`. The body must be idempotent,
+because more than one of them can be reached for the same instance — a `defer` and an
+explicit `Dispose()` call, a `drop` after an explicit `close()`, or a re-entrant cleanup path:
+
+```cpp
+namespace
 {
-    std::int64_t IntervalMs;
+    enum TimerSlot : std::uint32_t { HandleSlot = 0 };
 
-    explicit TimerHandle(std::int64_t intervalMs)
-        : IntervalMs(intervalMs)
-
-};
-
-static FieldSymbol* g_Timer_Disposed = nullptr;
-static FieldSymbol* g_Timer_Handle = nullptr;
-
-static ObjectInstance* timer_Init(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    std::int64_t intervalMs = context.Args[1]->AsInteger();
-
-    // The library allocates the native object; the GC only sees the nint box.
-    TimerHandle* handle = new TimerHandle(intervalMs);
-
-    self->SetField(g_Timer_Handle->SlotIndex, context.Collector.FromNint(handle, false));
-    self->SetField(g_Timer_Disposed->SlotIndex, context.Collector.FromValue(false));
-
-    return self;
-}
-
-static ObjectInstance* timer_Dispose(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* disposedField = self->GetField(g_Timer_Disposed->SlotIndex);
-
-    if (disposedField != nullptr && disposedField != GarbageCollector::NullInstance)
+    struct TimerHandle
     {
-        if (disposedField->AsBoolean())
-        {
-            return nullptr;
-        }
+        explicit TimerHandle(std::int64_t intervalMs)
+            : IntervalMs(intervalMs) { }
+
+        std::int64_t IntervalMs;
+    };
+
+    void timer_ctor(FuncCallState& state)
+    {
+        const std::int64_t intervalMs = state.get_integer_argument(1);
+        TimerHandle* timer = new TimerHandle(intervalMs);
+
+        // The script type owns the pointer; the collector never follows it.
+        state.field(HandleSlot).write_as<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(timer));
     }
 
-    ObjectInstance* handleField = self->GetField(g_Timer_Handle->SlotIndex);
-    if (handleField != nullptr && handleField != GarbageCollector::NullInstance)
+    void timer_close(FuncCallState& state)
     {
-        void* ptr = handleField->AsNint();
-        if (ptr != nullptr)
+        FieldView handleField = state.field(HandleSlot);
+        TimerHandle* timer = reinterpret_cast<TimerHandle*>(handleField.read_as<std::uintptr_t>());
+
+        // Idempotent: a second call from close, Dispose or drop finds an empty handle
+        // and returns without touching the already-freed pointer.
+        if (timer == nullptr)
         {
-            delete static_cast<TimerHandle*>(ptr);
+            return;
         }
+
+        handleField.write_as<std::uintptr_t>(0);
+        delete timer;
     }
-
-    // Clear the handle and mark the instance as disposed.
-    self->SetField(g_Timer_Handle->SlotIndex, context.Collector.FromNint(nullptr, false));
-    self->SetField(g_Timer_Disposed->SlotIndex, context.Collector.FromValue(true));
-
-    return nullptr;
 }
 ```
 
-  **Registering the disposable type.** Call
-  `cls.Implements(TRAIT_DISPOSABLE)` and register a public
-  `Dispose()` method. The compiler can then bind resource-defers to the type
-  at compile time.
+Register the constructor, the field and the three names — and implement `IDisposable` so
+script code can release the resource deterministically:
 
-// timer_registration.cpp
 ```cpp
-SHARDLIB_ENTRYPOINT
+StructSymbol* register_timer(CompilationContext& context, NamespaceSymbol* ns)
 {
-    SymbolBuilder<NamespaceSymbol> ns(context, L"demo");
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* voidType = table.get_void_primitive();
+    StructSymbol* intType = table.get_integer_primitive();
+    StructSymbol* nintType = table.get_nint_primitive();
+    StructSymbol* disposable = static_cast<StructSymbol*>(
+        table.get_standard_type(StandardTypes::IDisposable));
 
-    ns.AddClass(L"Timer", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
+    SymbolBuilder<StructSymbol> builder(table, L"Timer", ns);
+    builder.implements(disposable);
+    builder.add_field(L"handle", nintType, LINK_INSTANCE, ACS_PRIVATE);
+
+    builder.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"intervalMs", intType, ESC_BORROW)
+        .set_callback(&timer_ctor);
+
+    for (std::wstring_view name : { L"drop", L"Dispose", L"close" })
     {
-        // Advertise that this type supports deterministic cleanup.
-        cls.Implements(TRAIT_DISPOSABLE);
+        builder.add_method(name, voidType, LINK_INSTANCE, ACS_PUBLIC)
+            .set_instance_escape(ESC_BORROW)
+            .set_mutates_instance(true)
+            .set_callback(&timer_close);
+    }
 
-        g_Timer_Disposed = cls.AddField(L"_disposed", TYPE_BOOL, LINK_INSTANCE, ACS_PRIVATE);
-        g_Timer_Handle = cls.AddField(L"_handle", TYPE_NINT, LINK_INSTANCE, ACS_PRIVATE);
-
-        cls.AddInit()
-            .AddParameter(L"intervalMs", TYPE_INT)
-            .SetCallback(&timer_Init);
-
-        cls.AddMethod(L"Dispose", TYPE_VOID, LINK_INSTANCE, ACS_PUBLIC)
-            .SetCallback(&timer_Dispose);
-    });
+    return builder.get();
 }
 ```
 
-  **Reading the handle safely.** Always guard against
-  `nullptr` and `GarbageCollector::NullInstance` before
-  dereferencing a handle. A small helper keeps the check in one place.
+Three details in that snippet carry weight:
 
-// timer_callbacks.cpp
+- `implements(disposable)` records the contract only. The vtable slot is filled by matching
+  name and signature, so `Dispose` must genuinely be registered — an omitted member leaves a
+  null slot that fails at dispatch time, not at registration.
+- `ESC_BORROW` on the receiver says the cleanup callback does not store its receiver
+  anywhere. Nothing in the body escapes, so nothing stronger is warranted; leaving the
+  default `ESC_GLOBAL` would overstate what the method does and cost callers placement
+  freedom.
+- `set_mutates_instance(true)` reflects the handle clear. Effects are declared, not inferred:
+  the default effect summary is all-false.
+
+### Which one runs, and when
+
+| Name | Reached by | Runs |
+| --- | --- | --- |
+| `drop` | The engine, as the type's finalizer | Stack-placed locals at scope exit or on rebinding; heap instances when the collector reclaims them. At most once per object — the header is marked `FINALIZED` before the callback runs |
+| `Dispose` | Script code: an explicit call, or a `defer` that falls back to `IDisposable` | When the caller says so |
+| `close` | Script code, as the idiomatic alias | When the caller says so |
+
+On `defer x: T = expr;`, the compiler prefers `drop` — running it deterministically at scope
+exit even when the value is heap-placed — and falls back to `IDisposable::Dispose()`. So a
+`defer` on your wrapper is a deterministic release either way, provided the callback is
+idempotent.
+
+<Warning>
+Static fields get no automatic `drop`. A native resource parked in a static field is released
+only when your library tears it down, so hold it in a `NativeAsyncResource` registered with
+the async runtime, or release it explicitly at VM shutdown.
+</Warning>
+
+### Keeping the wrapper alive across async work
+
+A `ScopedPin` is a LIFO guard bound to one stack frame, so it is gone as soon as the handler
+returns — exactly when asynchronous work is still pending. Ownership that must cross the call
+boundary needs a counted claim:
+
+- `state.heaped(receiver)` returns a move-only `Heaped<ObjectInstance>`. It retains a
+  heap-backed value, or copies a frame-resident one onto the heap first, and releases the
+  count when the holder dies. This is the preferred way to carry a receiver into a
+  continuation.
+- `collector.add_root` / `remove_root` covers the cases a `Heaped` holder cannot: rooting a
+  task state or a receiver kept inside a C struct that has no C++ destructor to run.
+- Native async state registered with the async runtime belongs in a
+  `NativeAsyncResource`, whose destructor runs at VM teardown — the place to fail
+  still-pending `AsyncToken`s.
+
+Never retain `FuncCallState`, its frame, a `FieldView`, a `Borrowed<T>` or a
+`std::wstring_view` past the return of your handler. The async how-to walks through the
+`AsyncFuncCallState` / `AsyncToken` side of this in full.
+
+### Reading the handle safely
+
+Wrap the null check so no call site repeats it:
+
 ```cpp
-static TimerHandle* GetTimerHandle(ObjectInstance* instance)
+TimerHandle* timer_handle_of(FuncCallState& state)
 {
-    ObjectInstance* handleField = instance->GetField(g_Timer_Handle->SlotIndex);
-    if (handleField == nullptr || handleField == GarbageCollector::NullInstance)
+    std::uintptr_t raw = state.field(HandleSlot).read_as<std::uintptr_t>();
+
+    if (raw == 0)
     {
         return nullptr;
     }
 
-    void* ptr = handleField->AsNint();
-    if (ptr == nullptr)
-    {
-        return nullptr;
-    }
-
-    return static_cast<TimerHandle*>(ptr);
+    return reinterpret_cast<TimerHandle*>(raw);
 }
 ```
 
-  **Pinning across async boundaries.** When a callback schedules work on the thread pool
-  or a timer, the current frame no longer keeps the object alive. Wrap the instance in an
-  `ObjectRef` to increment its reference count for the duration of the
-  continuation. The destructor decrements the reference when the continuation object is destroyed.
+A cleared handle is a normal state, not an error: after `close`, `Dispose` or `drop`, the
+field is 0 and every subsequent reader sees "no resource". Methods that require a live handle
+should raise a script-visible fault instead of dereferencing nullptr:
 
-// timer_callbacks.cpp
 ```cpp
-static ObjectInstance* timer_DelayTick(const CallState& context) noexcept
+TimerHandle* timer = timer_handle_of(state);
+
+if (timer == nullptr)
 {
-    ObjectInstance* self = context.Args[0];
-
-    return shard::DoAsync(context, [self](shard::AsyncScope async)
-    {
-        // Pin the instance so it survives until the delayed callback runs.
-        ObjectRef pinned(self);
-
-        async.Delay(100, [async, pinned]() mutable
-        {
-            ObjectInstance* instance = pinned.Instance;
-            TimerHandle* handle = GetTimerHandle(instance);
-            if (handle != nullptr)
-            {
-                // Safe to use the native handle because the object is pinned.
-                handle->IntervalMs = handle->IntervalMs + 1;
-            }
-
-            async.Complete();
-        });
-    });
+    state.throw_runtime(L"The timer has been closed.");
+    return;
 }
 ```
 
-  **Consuming the wrapper from ShardScript.** Because the type implements
-  `IDisposable`, ShardScript code can use the resource-defer form. The
-  compiler resolves the concrete `Dispose()` method at compile time and calls
-  it when the scope exits.
+### Consuming the wrapper from ShardScript
 
-// app.shard
+With `IDisposable` implemented and `drop` registered, script code releases the resource
+without knowing anything about the C++ side:
+
 ```csharp
 using stdio;
 using demo;
 
-namespace app;
-
-public static func Main() -> void
+func Main() -> void
 {
-    defer t: Timer = new Timer(500);
-    println("timer is alive");
+    defer timer: Timer = new Timer(500);
+    println("the timer is alive");
 
-    // Dispose() runs here, releasing the native TimerHandle.
+    // The compiler runs drop here, closing the native handle deterministically.
 }
 ```
 
 ## Key ideas
 
-  - **The GC owns returned objects, not arguments.**  Values produced by `Collector.FromValue`,  `Collector.FromNint`, or `Collector.AllocateInstance`  are owned by the GC and safe to return. Never delete or free argument  `ObjectInstance*` pointers.
-  - **Use `TYPE_NINT` for opaque native pointers.** The GC treats the field as a value type and does not follow the pointer. The library is responsible for allocating and freeing the underlying resource.
-  - **Choose `isTransient` carefully.**  Pass `false` when the library manages the pointed-to memory and will delete or free it itself. Pass `true` for raw external handles whose backing memory the GC must not release.
-  - **Implement `IDisposable` for native handle owners.** Call `cls.Implements(TRAIT_DISPOSABLE)` and register a `Dispose()` callback. This lets ShardScript code use resource defers and guarantees deterministic cleanup.
-  - **Make `Dispose()` idempotent.**  Track disposal with a private bool field. If the method is called twice, either from a defer and a manual call or from nested ownership chains, the second call should return silently.
-  - **Pin objects that escape into async continuations.**  `ObjectRef` increments the reference counter in its constructor and decrements it in its destructor. Use it whenever an instance is captured by a thread-pool callback, timer, or libuv handle.
-  - **Null-check before dereferencing.** Always compare argument and field values against `nullptr` and  `GarbageCollector::NullInstance` before calling  `AsNint()` or accessing the pointed-to object.
+**One field, one callback, three names.** The field stores the pointer; `timer_close` is the
+only code that frees it; `drop`, `Dispose` and `close` are three entry points to the same
+idempotent body with the same `ESC_BORROW` receiver contract.
 
-<Info>
-`ObjectRef` is movable but not copyable. Capture it by value inside the async
-  lambda and mark the lambda `mutable` so the move-only wrapper can be moved
-  into the final continuation.
-</Info>
+**`nint` carries no ownership information.** It is a scalar. There is no `isTransient` flag
+to set, no collector-managed pointer to hand over, and no case where the runtime frees the
+memory your field points at.
 
-<Warning>
-Do not store a raw `ObjectInstance*` in a native struct that outlives the
-  synchronous callback. If the struct lives on another thread, use `ObjectRef`
-  instead. A raw pointer does not keep the managed object alive.
-</Warning>
+**Clear the field before you free.** Writing 0 first makes the callback safe against
+re-entrancy, double calls and any other reader of the handle, and makes "already released" a
+state the rest of the class can check.
+
+**Deterministic release needs a deterministic name.** `drop` is a safety net with no
+schedule. `Dispose` (and `close`) are what script code calls when the timing matters, and
+`defer` binds them to scope exit.
+
+**Count the receiver, not the handle.** The native pointer needs no counting — it is not a
+script object. The *wrapper* does, as soon as anything outlives the call.
 
 ## When to use
 
-  - A managed type wraps an OS handle, file stream, socket, third-party context, or other unmanaged resource.
-  - The native resource must be released deterministically, not whenever the GC eventually collects the wrapper.
-  - The wrapper is passed to async callbacks that run after the current native method returns.
+- A script type wraps a file descriptor, socket, window, thread, third-party context, or any
+  resource with an explicit release step.
+- The resource must be released deterministically on a specific path as well as eventually.
+- The wrapper is captured by an async continuation, a timer, or a thread-pool callback.
+- A callback needs to distinguish "no resource" from "a resource", and a cleared `nint` field
+  is the natural way to say so.
 
 ## When not to use
 
-  - The value is just a numeric identifier with no associated cleanup. Use `int`  or `long` instead of `nint`.
-  - The resource is fully managed by another library. Do not delete a handle you do not own; store it as `isTransient = true` and let the owning library release it.
-  - The callback is synchronous and the object is only needed for the duration of the call. In that case the caller's frame already keeps the object alive, so `ObjectRef` is unnecessary.
+- The value is a plain number with no cleanup. Use `int` or `long`; `nint` is for
+  pointers.
+- Another library owns the resource. Store nothing — do not release a handle you do not own.
+- The object is only needed for the duration of one synchronous callback. The caller's frame
+  already keeps it alive; adding a pin or a `Heaped` holder only costs a count.
+- The resource is purely managed. The standard-library libraries are not documented yet, so
+  do not model your API on whatever they currently do internally.
 
 ## Related articles
 
-  - `library-building/native-library-overview` — what a native library is and how the runtime loads it.
-  - `library-building/library-build-setup` — building a standalone native library with CMake.
-  - `common-language-features/defer-and-idisposable` — how ShardScript code consumes disposable types through resource defers.
-  - `syntax/resource-management/garbage-collection` — how the GC tracks objects and when finalization runs.
-  - `library-building/garbage-collection-rules` — the full set of native callback lifetime rules.
-  - `stdlib/interop/native-interop` — loading arbitrary shared libraries and invoking raw C function pointers from ShardScript.
+- [Garbage Collection Rules for Native Libraries](/library-building/concepts/garbage-collection-rules) — pinning across allocations, `EscapeContract`, `Sink` claims and cycle handling.
+- [What a Native Library Is](/library-building/concepts/native-library-overview) — metadata, loading and the registration/callback split.
+- [Design Best Practices](/library-building/concepts/design-best-practices) — naming, file layout and library shape.
+- [Async Native Methods](/library-building/how-to/async-await-native) — `AsyncFuncCallState`, `AsyncToken` and `NativeAsyncResource`.
+- [`FuncCallState`](/library-building/reference/func-call-state) — `field`, `store_field`, `heaped`, `throw_runtime` and the views.
+- [`Sink` and Escape Contracts](/library-building/reference/sink-and-escape-contracts) — the claims that make storing a value safe or impossible.
+- [Object Lifetime](/syntax/resource-management/object-lifetime) — where the script side's ownership rules come from.
+- [`drop` and `weak`](/syntax/resource-management/drop-and-weak) — finalizers and cycle breaking in ShardScript.

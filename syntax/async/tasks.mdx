@@ -1,0 +1,237 @@
+---
+title: Tasks
+description: The Task and Task-of-T handles, Task.Delay, ContinueWith, TaskCompletionSource, and Action in the ShardScript v0.7.0 root namespace.
+---
+
+## Summary
+
+`Task` and `Task<T>` are the root-namespace handles for asynchronous work. `Task` stands for an operation that produces no value, `Task<T>` for one that produces a `T`. A caller obtains one by calling an `async func`, by `Task.Delay`, by `ContinueWith`, or from a `TaskCompletionSource<T>`.
+
+These types replace the older `ValueTask<T>` and `async` library: there is no `using async;`, no `CancellationToken`, and no `Wait`, `Shoot`, `Result`, or `IsCompleted` member.
+
+## Syntax
+
+```text
+task              := 'Task'  | 'Task' '<' type '>'
+Task.Delay        := 'Task' '.' 'Delay' '(' milliseconds: int ')' '->' 'Task'
+ContinueWith      := task '.' 'ContinueWith' '(' continuation: Action ')' '->' task
+TaskCompletionSource := 'new' 'TaskCompletionSource' '<' type '>' '(' ')'
+```
+
+| Type | Kind | Where it is declared | Purpose |
+| --- | --- | --- | --- |
+| `Task` | struct | root namespace | A pending operation that yields no value. |
+| `Task<T>` | struct | root namespace | A pending operation that yields a `T`. |
+| `Action` | delegate | root namespace | `delegate void()` — the continuation a `Task` runs. |
+| `TaskCompletionSource<T>` | struct | root namespace | Lets script code settle a `Task<T>` by hand. |
+
+### Members
+
+| Member | Receiver | Signature | Returns |
+| --- | --- | --- | --- |
+| `Delay` | `Task` (static) | `Delay(milliseconds: int)` | `Task` |
+| `ContinueWith` | `Task` | `ContinueWith(continuation: Action)` | `Task` |
+| `ContinueWith` | `Task<T>` | `ContinueWith(continuation: Action)` | `Task<T>` |
+| `SetResult` | `TaskCompletionSource<T>` | `SetResult(result: T)` | `void` |
+| `SetException` | `TaskCompletionSource<T>` | `SetException(exception: IThrowable)` | `void` |
+| `task` | `TaskCompletionSource<T>` | `task` (getter only) | `Task<T>` |
+
+`TaskCompletionSource<T>` also has a public parameterless constructor, used as `new TaskCompletionSource<T>()`. Script code does not construct `Task` or `Task<T>` directly: a task is produced by an async call, `Task.Delay`, `ContinueWith`, or the `task` property of a completion source.
+
+## Parameters / Arguments
+
+- `Task.Delay(milliseconds: int)` — the delay in milliseconds. `Task.Delay(0)` yields to the loop without waiting.
+- `ContinueWith(continuation: Action)` — the `Action` runs once the source task settles. The receiver is the task the continuation observes.
+- `SetResult(result: T)` — the value that awaiting the produced `Task<T>` will return.
+- `SetException(exception: IThrowable)` — the fault that awaiting the produced `Task<T>` will raise. The argument is any `IThrowable`, including `RuntimeException`.
+
+## Returns
+
+- `Task.Delay(ms)` returns a fresh `Task` that completes when the timer fires.
+- `ContinueWith` returns a new task, not the source: a `Task` for a `Task` receiver, and a `Task<T>` for a `Task<T>` receiver.
+- `SetResult` / `SetException` return `void`; they settle the source, they do not return a task.
+- The `task` property returns the `Task<T>` that the completion source drives. Reading it before and after `SetResult` yields the same handle.
+
+Calling an async function returns its task to the caller: `async func Foo() -> int` gives callers a `Task<int>`, `async func Bar() -> void` gives them a `Task`. See [Async Functions](/syntax/async/async-functions).
+
+## Exceptions / Errors
+
+- **Faulted await** — awaiting a task that faulted raises the exception it stored, not a wrapper.
+- **Unobserved fault** — a faulted task that no live frame observes is rethrown when the spawning frame returns.
+- **Deadlock** — awaiting a task that can never settle raises `deadlock: awaited task never completed`.
+- **Non-task receiver** — `ContinueWith` on a value that is not a task raises `ContinueWith target is not a Task`.
+- **Late settle** — `SetResult` and `SetException` on a source that already settled are ignored; they do not fault.
+- **No cancellation** — there is no cancellation token, so no await fails for being cancelled.
+
+## Remarks
+
+### Root namespace, no import
+
+`Task`, `Task<T>`, `Action`, and `TaskCompletionSource<T>` sit in the root namespace next to `int`, `float`, and `string`. No `using` directive is needed and there is no `async` library to reference.
+
+### How a task is represented
+
+A `Task` wrapper carries a single private reference to a `__TaskState`; a `Task<T>` carries one to the same private type instantiated with `T`. The state holds the status (`Pending`, `Completed`, or `Faulted`), the stored exception, and — for `Task<T>` — the result. The wrapper is what script code passes around; the state is what the runtime tracks, together with the child frame that will produce it.
+
+### Awaiting
+
+`await task` settles the await on the task's state and yields its result; `await` on a plain `Task` yields nothing. An async frame parks and is resumed by the event loop; a synchronous frame pumps the loop until the task settles. The same task can be awaited by any number of frames — they are all recorded as waiters and all resume when it settles.
+
+### ContinueWith
+
+`ContinueWith` records an `Action` against the source task and immediately returns a new task. When the source settles, the continuation runs and the returned task then settles as well:
+
+- If the source produced a result, the continuation's task carries the same result.
+- If the source faulted, the continuation's task carries the same exception.
+- If the continuation itself throws, that exception propagates instead.
+
+Several continuations may be attached to one task; each gets its own result task.
+
+### Structured concurrency
+
+A task spawned by an async call belongs to the frame that called it. That frame cannot leak the task: when it returns, it waits for the children it did not await, and rethrows any fault they left unobserved. Discarding a task is therefore not fire-and-forget, and there is nothing like `Task.Shoot` to reach for. See [Async Functions](/syntax/async/async-functions).
+
+### Framework libraries
+
+Async APIs in the framework libraries return `Task` and `Task<T>`. Those libraries are not documented yet, so this page describes only the language-level types.
+
+## Examples
+
+### Completing a `Task<T>` by hand
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    source: TaskCompletionSource<int> = new TaskCompletionSource<int>();
+    source.SetResult(42);
+    println(await source.task);
+}
+```
+
+```text
+42
+```
+
+### Chaining a continuation onto a `Task<T>`
+
+```csharp
+using stdio;
+
+async func Produce() -> int
+{
+    return 10;
+}
+
+func Main() -> void
+{
+    task: Task<int> = Produce();
+    chained: Task<int> = task.ContinueWith(| | => println(3));
+    println(await chained);
+}
+```
+
+The continuation runs first; the chained task then carries the source's result.
+
+```text
+3
+10
+```
+
+### Chaining onto a Task
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    task: Task = Task.Delay(1);
+    chained: Task = task.ContinueWith(| | => println(4));
+    await chained;
+    println(5);
+}
+```
+
+```text
+4
+5
+```
+
+### Several frames awaiting one task
+
+```csharp
+using stdio;
+
+async func WaitFor(source: TaskCompletionSource<int>, id: int) -> void
+{
+    value: int = await source.task;
+    println(id + value);
+}
+
+func Main() -> void
+{
+    source: TaskCompletionSource<int> = new TaskCompletionSource<int>();
+    first: Task = WaitFor(source, 1);
+    second: Task = WaitFor(source, 2);
+
+    await Task.Delay(10);
+    source.SetResult(10);
+
+    await first;
+    await second;
+}
+```
+
+```text
+11
+12
+```
+
+### A task stored in a field
+
+```csharp
+using stdio;
+
+struct Holder
+{
+    public Pending: Task<int>;
+}
+
+async func Produce() -> int
+{
+    return 10;
+}
+
+func MakeTask() -> Task<int>
+{
+    return Produce();
+}
+
+func Main() -> void
+{
+    holder: Holder = new Holder();
+    holder.Pending = MakeTask();
+    println(await holder.Pending);
+}
+```
+
+```text
+10
+```
+
+## See also
+
+- [Async Functions](/syntax/async/async-functions) — the `async` modifier and the tasks callers receive.
+- [Cooperative Multitasking](/syntax/async/cooperative-multitasking) — the single-threaded event loop that settles tasks.
+- [Functions and Delegates](/syntax/functional/functions-and-delegates) — delegate types, including `Action`.
+- [Lambda Expressions](/syntax/functional/lambda-expressions) — pipe lambdas used as continuations.
+- [The Event Loop](/implementation-details/event-loop) — timers and the pump that resumes waiters.
+- [Async and Await from Native Libraries](/library-building/how-to/async-await-native) — how a native library settles a task.
+
+## Source
+
+- `Task`, `Task<T>`, `Action`, `ContinueWith`, and `TaskCompletionSource<T>`: [`ShardScript/src/semantic/components/AsyncTypes.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/AsyncTypes.cpp)
+- Task records, waiters, and continuations: [`ShardScript/include/shard/runtime/AsyncRuntime.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/runtime/AsyncRuntime.hpp)
+- `continue_with`, `run_pending_continuation`, and child handling: [`ShardScript/src/runtime/VirtualMachine_Async.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine_Async.cpp)
+- Tests: [`tests/async/task_completion_source.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/task_completion_source.shard), [`tests/async/continue_with.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/continue_with.shard), [`tests/async/task_multiple_waiters.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/task_multiple_waiters.shard), [`tests/async/task_as_value.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/task_as_value.shard)

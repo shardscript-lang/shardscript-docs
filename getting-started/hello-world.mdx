@@ -1,96 +1,147 @@
 ---
 title: Hello World
+description: Write, run, and extend your first ShardScript program with the shard interpreter.
 ---
 
 ## Prerequisites
 
-  - A working ShardScript installation. Follow the `Installation` guide if you have not installed the interpreter yet.
-  - A text editor. Any editor that edits plain text works; syntax highlighting for `.shard`  files is optional.
-  - A terminal where you can run the `shard` command.
+- A working ShardScript installation, so the `shard` command runs in a terminal. Follow [Installation](/getting-started/installation) if you have not installed the interpreter yet.
+- A text editor. Any editor that edits plain UTF-8 text works; syntax highlighting for `.shard` files is optional.
+- A terminal in the directory where you will create the program.
 
 ## Scenario
 
-  You will create a minimal ShardScript program, compile and run it, and then extend it to read a name from
-  the console and print a personalized greeting. By the end you will know how to structure a source file,
-  import a namespace, declare an entry point, and run the interpreter.
+You will create a single file, run it with the interpreter, and then grow it into a small program that calls a helper function and deals with a value that may be missing. By the end you will know how a ShardScript file is structured, which function the interpreter treats as the entry point, how to import the host-embedded `stdio` namespace, and how nullable results flow through real code.
 
 ## Step-by-Step Instructions
 
-  **1. Create a new file.**
+### 1. Create the source file
 
-  Open your editor and create a file named `hello.shard` in an empty directory.
+Create an empty directory for this tutorial and a file named `hello.shard` inside it.
 
-  **2. Add the program structure.**
+### 2. Write the minimal program
 
-  Every ShardScript file lives in a namespace. The entry point is a public static method named
-  `Main` that returns `void`. To write to the console, import
-  the `stdio` namespace.
-
-// hello.shard
 ```csharp
 using stdio;
 
-public func Main() -> void
+func Main() -> void
 {
     println("Hello, World!");
 }
 ```
 
-  **3. Run the program.**
+Three things make this program work:
 
-  Open a terminal in the same directory and run the interpreter with the source file as a positional
-  argument.
+- `using stdio;` brings the `stdio` namespace into scope. `stdio` is embedded in the interpreter rather than shipped as a library file, and it declares exactly four function names: `print`, `println`, `parse_int`, and `sum`. `print` and `println` are overloaded for `int`, `float`, `bool`, `string`, and `IPrintable`, plus nullable overloads for `int?`, `float?`, `bool?`, `string?`, `IPrintable?`, `char?`, `byte?`, and `nint?`.
+- `func Main() -> void` is the entry point. The compiler looks for a function named `Main` that is **static**, takes **no parameters**, and is **not** marked `async`. A function declared at file scope is static by default, so no `static` keyword is required. `public` is permitted but not needed, and the return type is not part of the check; `-> void` is the convention, and the interpreter discards whatever the entry point returns.
+- `{ }` is mandatory around every function body and every block. The language never accepts a braceless statement.
 
-// run.sh
+<Info>
+A `namespace` directive is optional. A file can declare functions and structs at its top level, and every top-level function is static. Only add a namespace when you want `Namespace::Member` qualification.
+</Info>
+
+### 3. Run it
+
 ```bash
 shard hello.shard
 ```
 
-  **4. Read input and personalize the greeting.**
+The interpreter compiles the file in memory and then executes it. If `shard` is not on your `PATH`, invoke it by path, for example `out/build/x64-release/bin/shard hello.shard` on Linux or `out\build\x64-release\bin\shard.exe hello.shard` on Windows, using whichever build directory holds your interpreter.
 
-  Change the program to ask for a name and print a greeting that uses the entered value. The
-  `input` function reads one line from the console.
+### 4. Add a helper function
 
-// hello.shard
+Extend the program with a function that builds the greeting and returns a `string`.
+
 ```csharp
 using stdio;
 
-public func Main() -> void
+func greet(name: string) -> string
 {
-    name: string = input("Enter your name: ");
-    println("Hello, " + name + "!");
+    return "Hello, " + name + "!";
+}
+
+func Main() -> void
+{
+    println(greet("Shard"));
 }
 ```
 
-  **5. Run the extended program.**
+Every parameter needs an explicit type, every function needs an explicit return type, and `+` concatenates strings.
 
-// run.sh
-```bash
-shard hello.shard
+### 5. Handle a value that may be missing
+
+`parse_int` converts text to a number. Text that is not a valid base-10 integer produces a missing value instead of an error, so its result type is `int?` — a nullable `int`.
+
+```csharp
+using stdio;
+
+func doubling(text: string) -> int?
+{
+    parsed: int? = parse_int(text);
+
+    if parsed == null
+    {
+        return null;
+    }
+
+    // the null branch returned, so the compiler now treats `parsed` as `int`
+    value: int = parsed;
+    return value * 2;
+}
+
+func Main() -> void
+{
+    result: int? = doubling("21");
+    println(result ?? -1);
+
+    missing: int? = doubling("twenty-one");
+    println(missing ?? -1);
+}
 ```
+
+Points to notice:
+
+- A plain type such as `int` or `string` is never null. Only `T?` accepts `null`.
+- `if parsed == null` needs no parentheses, but the braces are required.
+- The check narrows the type: after the early `return`, the compiler knows `parsed` holds an `int`, so it can be assigned to a non-nullable `int`.
+- `??` supplies a fallback for a nullable value, which is why `println` receives a plain `int` here.
+
+<Warning>
+Version 0.7 has **no console input function**. The host-embedded `stdio` namespace has no `input` and nothing else that reads from the keyboard, so interactive prompts are not part of the language surface. Programs work with literals, values produced by their own code, or values returned by a native library that you build or load.
+</Warning>
 
 ## Expected Output
 
-  For the first version you should see:
+Step 2 and step 3 produce:
 
-// output.txt
-```bash
+```text
 Hello, World!
 ```
 
-  For the personalized version, type a name when prompted:
+Step 4 produces:
 
-// output.txt
-```bash
-Enter your name: shard
-Hello, shard!
+```text
+Hello, Shard!
 ```
 
-## What&apos;s next?
+Step 5 produces:
 
-  - Learn the language fundamentals in `Variables and Types`.
-  - Explore the standard library starting with `Console I/O`.
-  - Read `Runtime Architecture` to understand how your source becomes bytecode.
-  - If you want to compile the interpreter itself, follow `Building from Source`.
-  - See the language at a glance in `Feature Tour` and `Type System`.
-  - Learn how to organize and run projects in `Project Configuration` and  `The shard CLI`.
+```text
+42
+-1
+```
+
+If the interpreter reports an error instead, the diagnostic names the cause. The messages you are most likely to meet while working through this tutorial are:
+
+- `program has no entry point: expected a static func Main()` — no function named `Main` was found that is static and parameterless.
+- `entry point 'Main' cannot be async` — the entry point was declared with `async`.
+- `program has multiple entry points named Main` — two candidate `Main` functions are in the same program.
+
+## What's next?
+
+- Learn how types, locals, and `float` work in [Variables and Types](/syntax/fundamentals/variables-and-types) and [Primitive Types](/syntax/fundamentals/primitive-types).
+- Go deeper on `T?`, `null`, and narrowing in [Nullability](/syntax/fundamentals/nullability).
+- Control the flow of a program with [Conditionals](/syntax/control-flow/conditionals) and [Loops](/syntax/control-flow/loops).
+- Try expressions interactively with the REPL, and see every interpreter flag, in [CLI and REPL](/getting-started/cli-and-repl).
+- Run `shard -d hello.shard` to see the bytecode your program compiles to, then read [Compiler Pipeline](/implementation-details/compiler-pipeline) and [Runtime Architecture](/getting-started/runtime-architecture) to understand each stage.
+- Build the interpreter yourself by following [Building from Source](/getting-started/building-from-source).

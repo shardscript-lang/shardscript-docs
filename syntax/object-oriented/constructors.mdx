@@ -1,210 +1,217 @@
 ---
 title: Constructors and Initialization
+description: Declare constructors with new(...), initialize fields, use expression bodies, and understand how ShardScript decides where a new instance lives in v0.7.0.
 ---
 
 ## Summary
 
-  A **constructor** in ShardScript is an instance method named `init`
-  that runs once for every newly created object. The `new` expression allocates
-  the instance on the garbage-collected heap, zero-initializes every field slot, and then invokes the
-  constructor overload whose parameters match the supplied arguments.
+A constructor is a member declared with the `new` keyword. Writing `new TypeName(arguments)` creates an instance and runs the matching constructor to initialize it. A struct may declare several constructor overloads, or none at all — in that case a public parameterless constructor is synthesized.
+
+A `new` expression does not always allocate on the garbage-collected heap. The compiler's placement pass decides per construction site whether the instance lives in a frame slot, in the caller's return slot, or on the heap, and only the heap case emits a collector allocation.
 
 ## Syntax
 
-  Constructors are declared without a return type. The canonical name is `init`;
-  a class-named constructor is still accepted by the parser for compatibility, but new code should use
-  `init`.
+A constructor is declared with `new` instead of `func`. It has a parameter list, no return type, and a body — either a braced block or a single expression after `=>`:
 
-// constructor_syntax.shard
-```csharp
-// Constructor declaration.
-[access-modifier] init(parameter: Type, ...)
-{
-    // Initialize fields, validate arguments, acquire resources, etc.
-}
+| Form | Shape |
+| --- | --- |
+| Block body | `public new(x: int) { ... }` |
+| Expression body | `public new(x: int) => this.Init(x);` |
+| Creation with no arguments | `new Type()` |
+| Creation with arguments | `new Type(3, 4)` |
+| Creation of a generic instance | `new Box<int>(5)` |
 
-// Object creation.
-new TypeName(argument, ...)
-new TypeName<TypeArgument>(argument, ...)
-```
-
-  A constructor is invoked by writing `new` followed by the type name and an
-  argument list. The resulting reference can be assigned to a variable, passed as an argument, or used
-  as a receiver immediately:
-
-// constructor_usage.shard
-```csharp
-// Explicitly typed binding.
-p: Point = new Point(3, 4);
-
-// Used directly as a receiver.
-area: double = new Rectangle(5.0, 4.0).Area;
-```
+An expression body must end with a semicolon. A constructor has no return type clause, no generic type parameters, and no `static` modifier, and it must have a body. `new(...) : this(...)` and `new(...) : base(...)` initializer lists do not exist.
 
 ## Parameters / Arguments
 
-| Form | Parameter / Argument Rules |
-| --- | ---
-| `init` parameters | Typed, comma-separated, exactly like a normal method parameter list. The implicit `this` reference occupies evaluation-stack slot 0, so the first declared parameter is stored in slot 1. |
-| `new` arguments | Must match one declared constructor overload in both count and types. The compiler resolves the overload at compile time. |
-| `new Type()` | Calls the parameterless constructor. If the class declares no constructors, the compiler generates a public parameterless constructor automatically. |
-| `new Type<T>()` | For generic types, supply the type argument list between the type name and the argument list. |
+Constructor parameters follow the same rules as method parameters: `name: Type`, comma-separated, with no default values and no `ref`, `out`, or `params` modifiers.
+
+| Form | Rule |
+| --- | --- |
+| `new(value: int)` | One typed parameter. |
+| `new(left: int, right: int)` | Several parameters, matched positionally. |
+| `new()` | Empty parameter list. |
+| `new Type(args)` | Arguments must match one declared overload in count and assignable types. |
+| `new Type()` with no declared constructors | Legal: the type is value-initialized and field initializers run. |
+| `new Type(args)` with no declared constructors | Illegal: there is no constructor to match. |
+
+Overloads are resolved at compile time by argument count and types. Constructors do not participate in any other form of dispatch.
 
 ## Returns
 
-| Construct | Return |
-| --- | ---
-| `init` body | No return type. The method implicitly returns the fully initialized instance to the `new` expression. |
-| `new Type(...)` | A reference to the newly allocated and initialized instance. |
+A constructor declares no return type and produces no value of its own. The `new` expression that invokes it evaluates to the initialized instance.
+
+| Expression | Evaluates to |
+| --- | --- |
+| `new Point()` | An initialized `Point`. |
+| `new Point(3, 4)` | An initialized `Point` built by the matching overload. |
+| `new Box<int>(5)` | An initialized `Box<int>`. |
+
+The instance is a reference value; all structs in ShardScript have reference semantics. Whether the bytes sit in the current frame, in the caller's return slot, or on the heap is a placement decision that does not change the source-level type.
 
 ## Exceptions / Errors
 
-  - **No matching constructor** —  `new Type(args)` fails at compile time if no overload accepts the supplied argument count and types.
-  - **Inaccessible constructor** — A  `private` constructor can only be called from code inside the declaring type. Calling it from another type produces an accessibility error.
-  - **Static constructor** — Constructors cannot be declared with `static`. Use a static field or static method for type-level initialization.
-  - **Return type on constructor** — Writing  `init(...) -> Type` is invalid syntax; constructors never declare a return type.
-  - **Read-only auto-property assigned outside init** — An auto-property with only a getter can be assigned inside `init`, but assigning to it from an ordinary method produces a compile error.
-  - **Argument validation at runtime** — A constructor body is ordinary ShardScript code; throwing from `init` leaves the object partially initialized and propagates the exception to the `new` call site.
+- **Return type** — `new(...) -> Type` reports `Constructors cannot declare a return type`.
+- **Generic parameters** — `new<T>(...)` reports `Constructors cannot declare generic type parameters`.
+- **Static constructor** — `static new(...)` reports `Type Constructors' cannot be static`.
+- **Missing body** — a constructor without a body reports `Constructor should have a Body, as it's not marked as 'extern' or 'abstract'`.
+- **Inside an interface** — a constructor declared in an interface reports `Constructors cannot be declared inside an interface`.
+- **No matching overload** — `new Type(args)` with no fitting constructor reports `No constructor of 'Type' accepts the supplied arguments (...)`.
+- **Throwing constructor** — a constructor whose body may throw makes every ordinary call site report `Call to 'new' may throw 'ExceptionType'`; handle it or propagate it with `try`.
+- **Chaining syntax** — `new(...) : this(...)` is not valid and fails while parsing the body.
 
 ## Remarks
 
-  **Default constructor.** If a class declares no constructor at all, the compiler
-  synthesizes a public parameterless `init()` with an empty body. The moment you
-  declare any constructor, the implicit default constructor disappears; if you still need a
-  parameterless form, declare it explicitly.
+**Synthesized constructor.** A struct that declares no constructor at all receives a public parameterless constructor. That synthesized constructor runs every instance field initializer and then does nothing else. Declaring any constructor removes the synthesized one, so a parameterless overload must be written explicitly if it is still needed.
 
-  **Overload resolution.** Multiple `init` overloads are allowed.
-  Resolution is performed at compile time using the argument count and types. There is no implicit
-  fallback or coercion beyond the normal assignability rules, so ambiguous calls are reported as
-  compile-time errors.
+**Field initializers.** A field may carry an initializer, `public Size: int = 16;`. Initializers run at the start of every constructor — both an explicit one and the synthesized one — before the body executes. A field that the body does not touch keeps its initialized value:
 
-  **Object allocation order.** The bytecode for `new` emits the
-  `NEWOBJECT` opcode. The VM first allocates a GC object whose field slots are
-  zeroed (reference fields are `null`, numeric fields are `0`
-  ), then pushes the constructor arguments and calls the matching `init`. Inside
-  the constructor, `this` already refers to that object, so fields can be
-  populated with `STOREFIELD` instructions. After `init`
-  returns, the initialized reference is left on the caller's evaluation stack.
+```csharp
+using stdio;
 
-  **Read-only auto-properties in init.** An auto-property declared with only a getter has no
-  setter method, but the compiler allows a direct write to its compiler-generated backing field inside
-  the constructor. Once construction finishes, the property becomes read-only for the lifetime of the
-  object.
+struct Buffer
+{
+    public Size: int = 16;
+    public Name: string = "buffer";
 
-<Warning title="Field initializers are not yet emitted">
-Field declarations may include an initializer expression, e.g.
-  `public Count: int = 0;`. The parser and semantic binder recognize the syntax
-  and type-check the expression, but the current emitter does not inject that expression into
-  constructors or static storage. Until this is implemented, initialize fields explicitly inside
-  `init` or in ordinary assignment statements. Relying on a field initializer
-  currently leaves the field at its zero-initialized default at runtime.
-</Warning>
+    public new(size: int)
+    {
+        this.Size = this.Size + size;
+    }
+}
 
-<Warning title="Constructor chaining is not implemented">
-ShardScript does not support `init(...) : this(...)` or
-  `init(...) : base(...)` initializer syntax. To share setup logic, extract a
-  private method and call it from each constructor overload.
-</Warning>
+func Main() -> void
+{
+    b: Buffer = new Buffer(4);
+    println(b.Size);
+    println(b.Name);
+}
+```
 
-  **Static constructors.** The language has no special static constructor construct. Static
-  fields are initialized by the runtime when first accessed, and static methods can perform any
-  type-level setup. Declaring `static init(...)` is rejected by the compiler.
+This prints `20` and `buffer`.
 
-  **Avoid leaking `this` during construction.** Because
-  `this` is available inside `init`, it is possible to pass
-  the partially constructed object to another method or store it in a static collection before all
-  fields are set. Doing so is a common source of bugs and should be avoided.
+**Where a new instance lives.** The `PlacementAnalyzer` assigns each construction site one of three verdicts:
+
+| Verdict | Storage |
+| --- | --- |
+| `Stack` | A slot in the current frame, for an instance that does not escape the frame. |
+| `ReturnSlot` | The caller's buffer, for an instance this frame builds and returns. |
+| `Heap` | A collector allocation, for an instance that escapes or outlives the frame. |
+
+Only the `Heap` verdict emits `ALLOC_HEAP`. `Stack` and `ReturnSlot` build the instance directly in frame storage, so a local that is created and consumed in the same function does not touch the collector at all. Arrays are the exception: array storage is always materialized by the collector.
+
+**`this` during construction.** Inside a constructor, `this` already refers to the instance being initialized, and field writes go through it. Passing `this` to another method or storing it somewhere reachable before all fields are set is legal but exposes a partially initialized object; avoid it.
+
+**No constructor chaining.** Constructors cannot call one another with `: this(...)` or `: base(...)`. Factor shared setup into a private method and call it from each overload.
+
+**Accessibility.** `public` and `private` are parsed on a constructor and recorded on its symbol, but `new` currently resolves overloads by argument list only. Do not rely on `private` to restrict construction.
+
+**Several overloads.** Each overload initializes the same fields in a different way. Overload resolution scores each candidate by the conversions its arguments need and keeps the best-scoring one. Unlike methods, constructor resolution does not report an ambiguity: when two candidates score equally, the first declared one is used.
 
 ## Examples
 
-  **Basic constructor and object creation.**
+A basic constructor and a derived value:
 
-// constructor_basic.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Counter
+struct Point
 {
-    public Name: string;
-    public Count: int;
+    public X: int;
+    public Y: int;
 
-    public init(name: string)
+    public new(x: int, y: int)
     {
-        this.Name = name;
-        this.Count = 0;
+        this.X = x;
+        this.Y = y;
     }
 
-    public func Step() -> void
+    public func Sum() -> int
     {
-        this.Count = this.Count + 1;
-        println(this.Name + ": " + this.Count);
+        return this.X + this.Y;
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    c: Counter = new Counter("clicks");
-    c.Step();   // clicks: 1
-    c.Step();   // clicks: 2
+    p: Point = new Point(3, 4);
+    println(p.Sum());
 }
 ```
 
-  **Default constructor when none is declared.**
+An expression-bodied constructor that delegates to a private helper:
 
-// constructor_default.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Buffer
+struct Point
 {
-    // No init is declared, so the compiler provides public init().
-    public Data: string;
+    public X: int;
+    public Y: int;
+
+    public new(x: int, y: int) => this.Place(x, y);
+
+    private func Place(x: int, y: int) -> void
+    {
+        this.X = x;
+        this.Y = y;
+    }
 }
 
-public static func Main() -> void
+func Main() -> void
+{
+    p: Point = new Point(3, 4);
+    println(p.X);
+    println(p.Y);
+}
+```
+
+Field initializers and the synthesized parameterless constructor:
+
+```csharp
+using stdio;
+
+struct Buffer
+{
+    public Size: int = 16;
+    public Name: string = "buffer";
+}
+
+func Main() -> void
 {
     b: Buffer = new Buffer();
-    b.Data = "hello";
-    println(b.Data);   // hello
+    println(b.Size);
+    println(b.Name);
 }
 ```
 
-  **Multiple constructor overloads.**
+Several constructor overloads:
 
-// constructor_overloads.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Point
+struct Point
 {
     public X: int;
     public Y: int;
     public Label: string;
 
-    // Parameterless overload: useful when defaults are known.
-    public init()
+    public new()
     {
         this.X = 0;
         this.Y = 0;
         this.Label = "origin";
     }
 
-    // Coordinate-only overload.
-    public init(x: int, y: int)
+    public new(x: int, y: int)
     {
         this.X = x;
         this.Y = y;
         this.Label = "point";
     }
 
-    // Fully specified overload.
-    public init(x: int, y: int, label: string)
+    public new(x: int, y: int, label: string)
     {
         this.X = x;
         this.Y = y;
@@ -212,150 +219,65 @@ public class Point
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
     a: Point = new Point();
     b: Point = new Point(3, 4);
     c: Point = new Point(3, 4, "target");
 
-    println(a.Label + " (" + a.X + ", " + a.Y + ")");   // origin (0, 0)
-    println(b.Label + " (" + b.X + ", " + b.Y + ")");   // point (3, 4)
-    println(c.Label + " (" + c.X + ", " + c.Y + ")");   // target (3, 4)
+    println(a.Label);
+    println(b.X + b.Y);
+    println(c.Label);
 }
 ```
 
-  **Private constructor used by a factory method.**
+A returned instance is built in the caller's return slot:
 
-// constructor_private.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Session
+struct Point
 {
-    public Id: int;
+    public X: int;
+    public Y: int;
 
-    // External code cannot call this directly.
-    private init(id: int)
+    public new(x: int, y: int)
     {
-        this.Id = id;
-    }
-
-    public static func Create(id: int) -> Session
-    {
-        // A private constructor is accessible inside the declaring type.
-        return new Session(id);
+        this.X = x;
+        this.Y = y;
     }
 }
 
-public static func Main() -> void
+func Make(x: int) -> Point
 {
-    s: Session = Session.Create(42);
-    println(s.Id);   // 42
+    return new Point(x, x * 2);
+}
 
-    // Session s2 = new Session(7);   // ERROR: constructor is private
+func Main() -> void
+{
+    p: Point = Make(3);
+    println(p.X);
+    println(p.Y);
 }
 ```
 
-  **Initializing a read-only auto-property in init.**
+## See also
 
-// constructor_readonly_property.shard
-```csharp
-using stdio;
+- [Methods](/syntax/object-oriented/methods) — instance, static, generic, and async members.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — field declarations, initializers, and `Name -> Type` accessors.
+- [Interfaces](/syntax/object-oriented/interfaces) — the contracts a struct implements; interfaces declare no constructors.
+- [Operator Overloading](/syntax/object-oriented/operator-overloading) — operators declared as static members.
+- [Object Lifetime](/syntax/resource-management/object-lifetime) and [Garbage Collection](/syntax/resource-management/garbage-collection) — how instances are owned and reclaimed.
+- [Drop and Weak](/syntax/resource-management/drop-and-weak) — finalizers and weak references.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline) — the pragmatic placement pass in context.
 
-namespace demo;
+## Source
 
-public class Invoice
-{
-    // Read-only outside the constructor.
-    public Number: string { get; }
-
-    public init(number: string)
-    {
-        this.Number = number;
-    }
-}
-
-public static func Main() -> void
-{
-    inv: Invoice = new Invoice("INV-2025-001");
-    println(inv.Number);   // INV-2025-001
-
-    // inv.Number = "other";   // ERROR: property has no setter
-}
-```
-
-  **Shared initialization helper instead of constructor chaining.**
-
-// constructor_helper.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public class Rectangle
-{
-    public Width: double;
-    public Height: double;
-    public Area: double;
-
-    // Common setup factored into a private method.
-    private func Initialize(w: double, h: double) -> void
-    {
-        this.Width = w;
-        this.Height = h;
-        this.Area = w * h;
-    }
-
-    public init(width: double, height: double)
-    {
-        this.Initialize(width, height);
-    }
-
-    public init(size: double)
-    {
-        // Reuse the same helper to create a square.
-        this.Initialize(size, size);
-    }
-}
-
-public static func Main() -> void
-{
-    r1: Rectangle = new Rectangle(5.0, 4.0);
-    r2: Rectangle = new Rectangle(3.0);
-
-    println(r1.Area);   // 20.0
-    println(r2.Area);   // 9.0
-}
-```
-
-  **Common mistakes.**
-
-// constructor_mistakes.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public class Widget
-{
-    public Id: int;
-
-    public init(id: int)
-    {
-        this.Id = id;
-    }
-}
-
-public static func Main() -> void
-{
-    // CORRECT: argument type and count match the constructor.
-    w: Widget = new Widget(7);
-    println(w.Id);   // 7
-
-    // INCORRECT: these would fail at compile time.
-    // Widget a = new Widget();         // ERROR: no parameterless constructor
-    // Widget b = new Widget("seven");  // ERROR: type mismatch
-}
-```
+- Constructor parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
+- Constructor syntax node: [`ShardScript/include/shard/parsing/nodes/members/ConstructorDeclarationSyntax.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/parsing/nodes/members/ConstructorDeclarationSyntax.hpp)
+- Synthesized constructor and body rules: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
+- Overload resolution and the "no constructor" diagnostic: [`ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp)
+- Field-initializer emission: [`ShardScript/src/compilation/ByteCodeEmitter.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter.cpp)
+- Construction-site emission and `ALLOC_HEAP`: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp)
+- Placement verdicts: [`ShardScript/src/pragmatic/PlacementAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PlacementAnalyzer.cpp) and [`ShardScript/include/shard/pragmatic/PlacementVerdict.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/pragmatic/PlacementVerdict.hpp)
+- `ALLOC_HEAP` opcode: [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)

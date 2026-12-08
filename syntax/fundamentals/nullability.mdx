@@ -1,0 +1,420 @@
+---
+title: Nullability
+description: Nullable types in ShardScript: T?, nil, the ?? operator, lifted operators, nullable casts, default values, nullable generics, and flow-sensitive null narrowing.
+---
+
+## Summary
+
+Types in ShardScript are non-nullable by default. A type annotation may be suffixed with `?` to form a nullable type (`T?`) that can hold either a `T` value or `nil`. Nullable values are checked by a dedicated semantic pass, so a use that has not been proven non-null is a compile error rather than a null dereference.
+
+## Syntax
+
+| Form | Meaning |
+| --- | --- |
+| `T?` | Nullable type: a `T` value or `nil`. |
+| `null`, `nil` | The null literal. Two spellings of the same value. |
+| `left ?? right` | Null coalescing: `left` if it is not null, otherwise `right`. |
+| `expr as T?` | Nullable cast. |
+| `default`, `default(T)` | The default value of the target type or of `T`. |
+| `== null`, `!= null` | Null checks. These narrow the checked value for the surrounding flow. |
+
+A nullable annotation belongs to the type, so `T?` and `T` are different types everywhere: in local declarations, fields, parameters, return types, generic arguments, and array element types.
+
+```csharp
+count: int? = 42;
+names: string?[] = new string?[4];
+```
+
+## Parameters / Arguments
+
+| Construct | Operand rules |
+| --- | --- |
+| `T?` | `T` must not be `void` and must not already be nullable. Nested nullability is rejected. |
+| `null` / `nil` | Assignable only where a nullable type is expected. |
+| `left ?? right` | `left` must be a value of a nullable type; the bare `null` literal is not a nullable type. |
+| Lifted operators | Both operands must have the same underlying type. Arithmetic requires a numeric underlying type, bit operators require an integral one, and relational operators require a comparable one. |
+| `==` / `!=` | Either or both sides may be nullable or the null literal. The types must be comparable. |
+| `expr as T?` | The target must be nullable. |
+| `default` / `default(T)` | The target type must be inferable from context, or written out explicitly in `default(T)`. |
+
+The right operand of `??` may be the null literal, another nullable value with the same underlying type, or a plain value assignable to the underlying type.
+
+## Returns
+
+| Construct | Result type |
+| --- | --- |
+| `T?` binding or parameter | `T` or `nil`. |
+| `left ?? right` | The underlying `T` when `right` is a value assignable to `T`; otherwise `T?`. |
+| Lifted arithmetic and bit operators | Nullable of the shared underlying type. If either operand is null, the result is `nil`. |
+| Lifted `<` `<=` `>` `>=` | `bool`. A comparison involving `nil` is `false`. |
+| `==` / `!=` | `bool`. Two nulls are equal; one null is never equal to a value. |
+| `expr as T?` | The target nullable type. |
+| `default(T)` | The default value of `T`: zero for numeric and `bool` values, `nil` for a nullable `T`, and a fresh instance for a struct type. |
+
+## Exceptions / Errors
+
+Every entry below is a compile-time error unless stated otherwise.
+
+| Trigger | Diagnostic |
+| --- | --- |
+| `int? ?` | Nullability cannot be nested |
+| `void?` | Nullable of 'void' is not a valid type |
+| `value: int = null;` | Cannot assign 'null' to non-nullable type 'int' |
+| `x := null;` | Cannot infer a type from 'null'; annotate the variable |
+| Using a `T?` value where `T` is required and non-nullness is unproven | cannot prove that this nullable value is non-null; check for null or use ?? |
+| Using a `T?` value that is known to be null | nullable value is always null here |
+| `??` with a left operand that is not nullable, including `null ?? x` | Left operand of ?? must be a nullable value |
+| `??` whose right operand does not fit the underlying type | Type mismatch in ?? |
+| `1 as float?`, `1 as IWidget?`, `"text" as int?` | Cannot cast from `<source>` to `<target>` |
+| Comparing a nullable value with an incompatible type | Type mismatch in comparison |
+| `default` with no inferable target type | Cannot deduce the type of 'default'; add an explicit type |
+| `default` for `string`, `T[]`, an interface, a delegate, or a bare type parameter | 'default' cannot produce type `<type>` |
+| Accessing `Value` or `HasValue` on a nullable | Member not found in the underlying type |
+
+<Info>
+There are no `Value`, `HasValue`, or `Some` members on a nullable type. Unwrap a value with a `!= null` check, a `??` fallback, or a nullable cast.
+</Info>
+
+At run time, the virtual machine backs every unwrap with a non-null assertion. If a null payload ever reaches it, the VM raises a `RuntimeException` whose message is `InvalidOperationException: nullable value is null`. Well-analyzed code cannot reach that path.
+
+## Remarks
+
+**Non-nullable by default.** `string`, `int[]`, a struct instance, an interface reference, and a delegate cannot be `nil`. Only a `T?` binding can. The compiler records a wrap conversion when a `T` value enters a `T?`, and a checked unwrap when a `T?` value is used as a `T`.
+
+**Nullable types do not nest.** `T?` where `T` is already nullable is the same type, not a `(T?)?`. Repeating `?` in source is a compile error.
+
+**No nullable widening between value types.** A nullable may widen to a nullable interface or to another nullable reference whose underlying type is assignable, because both keep a reference. Value types do not convert: `int?` is not assignable to `float?`, even though `int` widens to `float`.
+
+**Nullable interface widening.** A `Struct?` may be assigned to an `Interface?` when the struct implements that interface, which re-tags the same wrapper. This is the nullable mirror of ordinary interface assignment.
+
+**Lifted operators follow the underlying type.** The compiler lifts arithmetic, bit, and relational operators over nullable value types when both sides share one underlying type. The result is nullable for arithmetic and bit operators and `bool` for relational ones. Equality and inequality compare a nullable with a nullable, a nullable with a value, or a nullable with the null literal. `and` / `or` are not lifted: nullable `bool` values are not conditions.
+
+**Nullable casts.** `expr as T?` accepts a value that already has the target type, the null literal, a value whose type is exactly the underlying type, or a reference-shaped type assignable to the underlying type — which is what lets a `Struct?` widen to an `Interface?`. It performs no conversion between underlying value types, so `1 as float?` is rejected while `4 as int?`, `label as IPrintable?`, and `wrapped as Label?` are accepted.
+
+**`default` and `default(T)`.** `default` takes its type from context; `default(T)` states it. For a primitive it produces zero, for a nullable it produces `nil`, and for a struct it allocates an instance and runs the struct's parameterless constructor when one exists — including the implicit constructor that the compiler synthesizes to run field initializers. A struct that declares only parameterized constructors yields an instance whose fields are zero, because no parameterless constructor is selected. `default` is unavailable for types that have no zero form: `string`, `T[]`, interfaces, delegates, and bare type parameters.
+
+**Nullable generics.** A generic declaration may use `T?` for any type parameter, and a nullable type argument is allowed with it:
+
+```csharp
+struct Crate<T>
+{
+    public Item: T?;
+}
+
+func Maybe<T>(value: T?) -> T?
+{
+    return value;
+}
+```
+
+`Crate<int>` holds an `int?`, and the `T?` field of `Crate<int?>` also collapses to `int?` because nullability does not nest. The two generic constructions remain distinct types. `default(T)` stays unavailable for an unconstrained type parameter.
+
+**Flow-sensitive narrowing.** The `NullableFlowAnalyzer` pass runs after binding and before the pragmatic phase. It tracks a null state — definitely null, maybe null, or not null — per *path*: a local or parameter, or a member chain read from one (`outer.Part.Item`). Narrowing applies to locals, parameters, fields, static fields, and properties whose body reads a tracked path.
+
+- A nullable local or parameter is known non-null from the point of its non-null initializer until something assigns it.
+- `if (x == null) { return; }` (or `throw`, `break`, `continue`) makes `x` definitely non-null for the rest of the enclosing block.
+- `if (x != null) { ... }` narrows `x` inside the block and records a definite null in the `else` branch. `unless (x == null)` and `not (x == null)` narrow the same way.
+- `if (x != null and predicate(x)) { ... }` keeps the narrowing into the condition and the body.
+- An empty `if (x == null) { }` proves nothing after the block.
+- A member path is narrowed by checking it directly, and a property whose getter reads that path inherits the fact.
+- Assigning to a path discards every fact recorded for paths below it, and assigning `null` records a definite null for that path.
+- A method call or an `await` invalidates all member-path facts, because the callee or another task may mutate a reachable field. Facts about bare locals and parameters are unaffected.
+- Inside a loop, facts about any path the loop body assigns are discarded before the body is analyzed, so a null check performed before the loop does not carry into a body that reassigns the value.
+- A `defer` body is analyzed as if it ran at scope exit, using the state after the last statement of the scope, in reverse registration order.
+
+The analyzer reports an unproven use as `cannot prove that this nullable value is non-null; check for null or use ??`, and a use it can prove null as `nullable value is always null here`.
+
+## Examples
+
+Declaring, testing, coalescing, and forwarding nullable values:
+
+```csharp
+using stdio;
+
+namespace demo;
+
+func Echo(value: int?) -> int?
+{
+    return value;
+}
+
+public static func Main() -> void
+{
+    present: int? = 5;
+    missing: int? = nil;
+
+    println(present != null);
+    println(missing == null);
+
+    fallback: int = present ?? 0;
+    println(fallback);
+
+    forwarded: int? = Echo(missing);
+    println(forwarded == null);
+}
+```
+
+```text
+true
+true
+5
+true
+```
+
+Narrowing a parameter and a member path:
+
+```csharp
+using stdio;
+
+namespace demo;
+
+struct Inner
+{
+    public Item: string?;
+}
+
+struct Outer
+{
+    public Part: Inner;
+}
+
+func Count(value: int?) -> int
+{
+    if (value == null)
+    {
+        return 0;
+    }
+
+    return value;
+}
+
+func Guard(value: int?) -> int
+{
+    unless (value == null)
+    {
+        return value;
+    }
+
+    return -1;
+}
+
+public static func Main() -> void
+{
+    outer: Outer = new Outer();
+    outer.Part = new Inner();
+    outer.Part.Item = "nested";
+
+    if (outer.Part.Item != null)
+    {
+        deep: string = outer.Part.Item;
+        println(deep);
+    }
+
+    println(Count(null));
+    println(Guard(7));
+}
+```
+
+```text
+nested
+0
+7
+```
+
+Lifted operators and null-propagating comparisons:
+
+```csharp
+using stdio;
+
+namespace demo;
+
+func Add(a: int?, b: int?) -> int?
+{
+    return a + b;
+}
+
+public static func Main() -> void
+{
+    a: int? = 4;
+    b: int? = 2;
+    empty: int? = null;
+
+    println(Add(a, b) ?? 0);
+    println((a + empty) == null);
+    println(a > b);
+    println(empty >= b);
+    println(a == 4);
+}
+```
+
+```text
+6
+true
+true
+false
+true
+```
+
+Nullable casts and nullable interface widening:
+
+```csharp
+using stdio;
+
+namespace demo;
+
+interface IWidget
+{
+    func Get() -> int;
+}
+
+struct Label : IPrintable, IWidget
+{
+    public Marker: int;
+
+    public func ToString() -> string
+    {
+        return "label";
+    }
+
+    public func Get() -> int
+    {
+        return this.Marker;
+    }
+}
+
+public static func Main() -> void
+{
+    literal: int? = 4 as int?;
+    println(literal ?? 0);
+
+    label: Label = new Label();
+    label.Marker = 5;
+
+    wrapped: Label? = label as Label?;
+    printable: IPrintable? = wrapped as IPrintable?;
+    widget: IWidget? = wrapped;
+    println(printable != null);
+    println((widget ?? label).Get());
+}
+```
+
+```text
+4
+true
+5
+```
+
+Default values for primitives, nullables, and structs:
+
+```csharp
+using stdio;
+
+namespace demo;
+
+struct Defaults
+{
+    public Number: int = 7;
+    public Maybe: int?;
+}
+
+func Zero() -> int
+{
+    return default;
+}
+
+public static func Main() -> void
+{
+    a: int = default;
+    b: int? = default;
+    c := default(int);
+    d := default(int?);
+
+    values: Defaults = default;
+
+    println(a);
+    println(b == null);
+    println(c);
+    println(d == null);
+    println(values.Number);
+    println(values.Maybe == null);
+    println(Zero());
+}
+```
+
+```text
+0
+true
+0
+true
+7
+true
+0
+```
+
+Nullable type parameters and nullable generic fields:
+
+```csharp
+using stdio;
+
+namespace demo;
+
+struct Crate<T>
+{
+    public Item: T?;
+}
+
+func Maybe<T>(value: T?) -> T?
+{
+    return value;
+}
+
+func Force<T>(value: T?, fallback: T) -> T
+{
+    return value ?? fallback;
+}
+
+public static func Main() -> void
+{
+    crate: Crate<int> = new Crate<int>();
+    crate.Item = 9;
+    println(crate.Item ?? 0);
+
+    nested: Crate<int?> = new Crate<int?>();
+    nested.Item = null;
+    println(nested.Item == null);
+
+    println(Maybe<int>(null) == null);
+    println(Force<int>(Maybe<int>(5), 0));
+}
+```
+
+```text
+9
+true
+true
+5
+```
+
+<Warning>
+The standard framework libraries — collections, LINQ, streams, filesystem, math, HTTP, sockets — are not documented yet. Nothing on this page depends on them.
+</Warning>
+
+## See also
+
+- [Variables and Types](/syntax/fundamentals/variables-and-types) — declaration forms, lexical scoping, and the type vocabulary.
+- [Type Inference](/syntax/fundamentals/type-inference) — how `:=` resolves a type, and why `:= null` is rejected.
+- [Operators](/syntax/fundamentals/operators) — assignment, `??`, comparisons, and compound assignment.
+- [Conditionals](/syntax/control-flow/conditionals) — the conditions that drive narrowing, including `unless` and `if` expressions.
+- [Generics](/syntax/object-oriented/generics) — type parameters used as `T?`.
+- [Deferred Execution](/syntax/control-flow/deferred-execution) — why a `defer` body sees scope-exit state.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline) — where `NullableFlowAnalyzer` sits among the semantic passes.
+- [Garbage Collection](/syntax/resource-management/garbage-collection) — how nullable references participate in deferred reference counting.
+
+## Source
+
+- Nullable type binding and `default` typing: [`ShardScript/src/semantic/TypeBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/TypeBinder.cpp), [`ShardScript/src/semantic/ExpressionBinder_Literals.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Literals.cpp)
+- Coalescing, lifted operators, and null comparisons: [`ShardScript/src/semantic/ExpressionBinder_Binary.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Binary.cpp)
+- Nullable casts: [`ShardScript/src/semantic/ExpressionBinder_Types.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Types.cpp)
+- Flow-sensitive narrowing: [`ShardScript/include/shard/semantic/NullableFlowAnalyzer.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/semantic/NullableFlowAnalyzer.hpp), [`ShardScript/src/semantic/NullableFlowAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/NullableFlowAnalyzer.cpp)
+- Nullable bytecode emission: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp), [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
+- Semantic tests: [`ShardScript/tests/semantic`](https://github.com/Rikitav/ShardScript/tree/master/tests/semantic)

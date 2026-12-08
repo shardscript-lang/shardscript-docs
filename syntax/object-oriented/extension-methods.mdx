@@ -1,19 +1,14 @@
 ---
 title: Extension Methods
+description: Call a scope-visible static function as if it were an instance method by binding its first parameter to the receiver.
 ---
 
 ## Summary
 
-  Extension methods let you call a top-level `static` function as if it were an
-  instance method on its first parameter type. The receiver becomes the first argument, and the
-  compiler emits the same bytecode as a normal static call — there is no runtime dispatch overhead.
+An extension method is a static function whose first parameter is bound to the receiver of a dot invocation. Writing `receiver.Name(args)` calls `Name(receiver, args)`. The compiler resolves the call statically and emits an ordinary method call: there is no vtable slot lookup, no delegate allocation, and no wrapper object.
 
 ## Syntax
 
-  An extension method is declared exactly like any other static function. The receiver type is the
-  type of the first parameter. It is invoked with dot syntax on an expression of that type.
-
-// extension_syntax.shard
 ```csharp
 // Declaration: a static function whose first parameter is the receiver.
 public static func Name(receiver: ReceiverType, arg: ArgType) -> ReturnType
@@ -25,345 +20,250 @@ public static func Name(receiver: ReceiverType, arg: ArgType) -> ReturnType
 receiverExpression.Name(otherArg)
 ```
 
-  There is no special keyword, attribute, or `this` parameter modifier. Any
-  static function whose first parameter is compatible with the receiver expression is an extension
-  candidate.
+There is no dedicated modifier, attribute, or `this` parameter. Any static function visible to the binder whose first parameter can accept the receiver expression is an extension candidate.
 
 ## Parameters / Arguments
 
 | Part | Description |
-| --- | ---
-| **Receiver** (first parameter) | The expression on the left-hand side of the dot. Its type must be assignable to the first parameter type. |
-| **Explicit arguments** | The arguments supplied inside the parentheses, matching the remaining parameters in order. |
-| **Type arguments** (optional) | For generic extension methods, explicit type arguments may be supplied between the method name and the argument list. |
+| --- | --- |
+| Receiver (first parameter) | The expression to the left of the dot. Its type must be assignable to the first parameter type. |
+| Explicit arguments | The values inside the parentheses, matched against the remaining parameters in order. |
+| Type arguments (optional) | For generic extension methods, explicit type arguments may be written between the method name and the argument list, as in `value.Identity<int>()`. |
 
-  Resolution follows this order when the binder sees `receiver.Method(args)`:
+The binder resolves `receiver.Name(args)` in this order:
 
-  - **1. Type-scoped lookup** — The binder searches the receiver type for an instance or static method with the requested name and argument count. If a match is found, it is used directly.
-  - **2. Global static method lookup** — Every top-level static method in the compilation is checked. The receiver type is prepended as the first argument, and the binder looks for a parameter-type match. If one is found, the call is marked as an extension method invocation.
-  - **3. Local-scope fallback** — Methods declared in the current scope (local functions, closures) are checked for extension compatibility. Delegate variables are checked last.
+1. **Receiver members.** Instance and static members declared on the receiver type are searched first, including methods reached through the receiver's generic constraints when the receiver is a type parameter.
+2. **Current scope and imported namespaces.** Functions declared in the current scope, plus members of namespaces brought in with `using`, are matched with the receiver prepended to the argument list.
+3. **Root-namespace functions.** Functions registered in the root namespace are also candidates. The root namespace cannot be imported, so its functions act as globally visible extensions — this is how runtime-provided helpers such as `ContinueWith` on a `Task` are reachable.
 
-  A static function qualifies as an extension candidate only when all of the following hold:
+All candidates gathered across these three steps go through the same overload scoring, generic type inference, and lambda binding.
 
-  - It is declared with `static` linkage (the compiler uses  `LINK_STATIC` internally).
-  - It has at least one parameter.
-  - The receiver type is assignable to the first parameter type.
-  - The remaining parameters match the supplied explicit argument count and types.
+A static function qualifies as an extension candidate when:
+
+- It is declared `static` (its linking is `LINK_STATIC`).
+- It has at least one parameter.
+- The receiver expression's type is assignable to the first parameter type.
+- The remaining parameters match the supplied arguments in count and type.
 
 ## Returns
 
-  An extension method returns whatever its declared return type specifies. The dot invocation
-  expression has that same type, so it can be used anywhere a value of that type is expected:
-  assigned, passed as an argument, awaited, or used as the receiver for another extension call.
+An extension method evaluates to its declared return type, exactly like a normal static call. The result can be assigned, passed as an argument, awaited if it is a task, or used as the receiver of a further dot expression.
 
 ## Exceptions / Errors
 
-  - **No matching method** — If no instance method, static method, or extension candidate matches the name and argument list, semantic analysis reports an unresolved method error.
-  - **Static method called on instance reference** — When a static method exists but does not accept the receiver as its first parameter, writing  `receiver.Method()` fails unless the method qualifies as an extension candidate.
-  - **Ambiguous overload** — If more than one extension method could accept the receiver and arguments, the binder may report an ambiguity error depending on the current overload-resolution rules.
-  - **Type mismatch in explicit arguments** — Arguments after the receiver must be assignable to the corresponding parameters, just as in a normal static call.
-  - **Generic type inference failure** — If the compiler cannot infer a generic extension's type arguments from the receiver and explicit arguments, you must supply them explicitly.
+- **No such method** — `No method named '<name>' exists in the current context`.
+- **No matching overload** — `Method '<name>' does not have an overload that accepts the supplied arguments (...)`.
+- **Wrong argument count** — `Method expects <N> arguments but got <M>`.
+- **Argument type mismatch** — `Argument type mismatch for parameter '<name>': expected '<T>' but got '<U>'`.
+- **Ambiguous name across imports** — `Ambiguous reference: '<name>' is defined in multiple imported namespaces`.
+- **Ambiguous overload** — `The call to '<name>' is ambiguous between multiple overloads`.
+- **Static member called on an instance** — `Cannot call static method '<name>' on instance reference`, reported when a static function is not usable as an extension for the given receiver.
+- **Constraint failure** — a generic extension's inferred type argument must satisfy the type parameter's `where` constraints, or the binder reports that it does not.
+
+<Note>
+Return values that are non-nullable are non-nullable here too. A function returning `T?` is what makes `receiver.Something()` capable of producing `nil`, and the usual `??`, null checks, and flow narrowing apply.
+</Note>
 
 ## Remarks
 
-  **Static class requirement.** Only top-level functions declared with
-  `static` linkage can become extension methods. Instance methods are already
-  callable with dot syntax and do not participate in extension lookup. The requirement is enforced
-  by `IsExtensionMethodCandidate`, which rejects any method whose linking is
-  not `LINK_STATIC`.
+**Static functions only.** Extension binding applies to static functions: their first parameter is the receiver, so they have no implicit `this` to conflict with. Instance members never participate in extension lookup because they are already reachable with dot syntax. At emission time the compiler treats a bound static callee as an extension exactly when its parameter count is one more than the number of explicit arguments.
 
-  **Zero-cost abstraction.** Extension methods are fully resolved at compile time. The
-  compiler sets `IsExtensionMethodInvocation = true` only to suppress the
-  "cannot call static method on instance reference" diagnostic; it does not change code generation.
-  The receiver expression is evaluated and pushed onto the evaluation stack, followed by the
-  explicit arguments, and the emitter emits `CALLMETHODSYMBOL` exactly as it
-  would for a static call. At runtime the VM copies the receiver into parameter slot 0 and executes
-  the method body. There is no vtable lookup, no delegate allocation, and no wrapper object.
+**Zero-cost dispatch.** Resolution happens entirely at compile time. The emitter evaluates the arguments, then the receiver, and emits the same call-method opcode used for any static or instance call. The receiver occupies parameter slot 0. There is no runtime lookup by name and no heap object created for the binding.
 
-  **Resolution is not transitive across namespaces.** Extension methods are found by
-  searching the compilation's top-level static methods and the current scope. The feature does not
-  require a `using` directive to bring extension methods into scope — if the
-  static function is visible to the binder, it is a candidate. This is different from some other
-  languages that restrict extension lookup by import.
+**Instance members win.** If the receiver type declares a matching member, that member is added to the candidate set first and is normally selected ahead of any extension. Extensions cannot override or hide instance members.
 
-  **Instance methods win.** If the receiver type already declares a matching instance
-  method, that method is chosen before any extension method is considered. Extension methods cannot
-  override, hide, or shadow instance members.
+**Visibility, not `using`, gates lookup.** Any static function the binder can see — in the current scope, in an imported namespace, or in the root namespace — is a candidate. This differs from languages that require a dedicated import to activate extensions.
 
-  **Nullable and reference receivers.** A `null` reference can be
-  used as the receiver if the first parameter type allows it, because the receiver is simply passed
-  as the first argument. Inside the extension method you must guard against `null`
-  if the logic dereferences the receiver.
+**No receiver distinction from ordinary parameters.** Inside the function the receiver is a plain first parameter; there is no `this`. A `null` receiver is legal whenever the parameter type is nullable, so guard the receiver before dereferencing it.
 
-<Info>
-Extension chaining is not limited to collections. Any static method whose return type is
-  compatible with another extension method's first parameter can be chained. The compiler has no
-  special knowledge of "fluent APIs"; it resolves each dot expression left-to-right in sequence.
-</Info>
+**Generic extensions.** Type parameters are inferred from the receiver and the explicit arguments. Supply them explicitly when inference cannot determine them.
 
-<Warning title="Planned refinements">
-Today extension methods are discovered automatically from all visible top-level static functions.
-  There is no way to mark a function as "not an extension" other than making it non-static or giving
-  it a first parameter type that no caller would use as a receiver. A future version may introduce a
-  dedicated modifier or attribute to opt in or out explicitly.
+<Warning title="Extension names participate in plain overload resolution">
+Because every visible matching static function is a candidate, a function whose first parameter happens to match a variable's type can be invoked with dot syntax accidentally. Keep extension names descriptive and avoid very generic names.
 </Warning>
 
 ## Examples
 
-  **Basic extension on a primitive type.**
+**Extensions on a primitive and a string.**
 
-// ext_basic.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-// A static function whose first parameter is int.
-// Any int expression can call it with dot syntax.
-public static func Double(x: int) -> int
+func Double(value: int) -> int
 {
-    return x * 2;
+    return value * 2;
 }
 
-public static func Greet(name: string) -> string
+func Greet(name: string) -> string
 {
     return "Hello, " + name;
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    a: int = 5;
-    println(a.Double());          // 10
+    number: int = 5;
+    println(number.Double());
 
     message: string = "world";
-    println(message.Greet());     // Hello, world
+    println(message.Greet());
 }
 ```
 
-  **Extension method with additional arguments.**
+**Extension with additional arguments.**
 
-// ext_arguments.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-// The receiver is 'value'; 'times' is a normal argument.
-public static func Repeat(value: string, times: int) -> string
+func Clamp(value: int, minimum: int, maximum: int) -> int
 {
-    result: string = "";
-    i: int = 0;
-
-    while (i < times)
+    if (value < minimum)
     {
-        result = result + value;
-        i = i + 1;
+        return minimum;
     }
 
-    return result;
-}
-
-// The receiver is 'value'; 'min' and 'max' are normal arguments.
-public static func Clamp(value: int, min: int, max: int) -> int
-{
-    if (value < min)
+    if (value > maximum)
     {
-        return min;
-    }
-
-    if (value > max)
-    {
-        return max;
+        return maximum;
     }
 
     return value;
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    println("ha".Repeat(3));            // hahaha
-    println((-5).Clamp(0, 10));         // 0
-    println(7.Clamp(0, 10));            // 7
-    println(15.Clamp(0, 10));           // 10
+    low: int = -5;
+    mid: int = 7;
+    high: int = 15;
+
+    println(low.Clamp(0, 10));
+    println(mid.Clamp(0, 10));
+    println(high.Clamp(0, 10));
 }
 ```
 
-  **Chaining extension methods.**
+**Extension on a `struct` receiver.** The struct is passed by reference as the first parameter.
 
-// ext_chaining.shard
 ```csharp
 using stdio;
-using collections;
 
-namespace demo;
-
-public delegate Transform<T, U>(value: T) -> U;
-public delegate Predicate<T>(value: T) -> bool;
-
-// An extension on IEnumerable<T> that projects each element.
-public static func Select<T, U>(source: IEnumerable<T>, action: Transform<T, U>) -> IEnumerable<U>
+struct Money
 {
-    temp: List<U> = new List<U>();
+    public Amount: int;
 
-    foreach (item in source)
+    public new(amount: int)
     {
-        temp.Add(action(item));
+        this.Amount = amount;
     }
-
-    return temp;
 }
 
-// An extension on IEnumerable<T> that filters elements.
-public static func Where<T>(source: IEnumerable<T>, pred: Predicate<T>) -> IEnumerable<T>
+func WithTax(value: Money, percent: int) -> Money
 {
-    temp: List<T> = new List<T>();
-
-    foreach (item in source)
-    {
-        if (pred(item))
-        {
-            temp.Add(item);
-        }
-    }
-
-    return temp;
+    tax: int = (value.Amount * percent) / 100;
+    return new Money(value.Amount + tax);
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    data: int[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-
-    // The array is the receiver for Select; the list returned by Select is
-    // the receiver for Where. Each dot resolves independently.
-    result: IEnumerable<int> = data
-        .Select(lambda (a: int) -> int { return a * 2; })
-        .Where(lambda (a: int) -> bool { return a > 10; });
-
-    println(result);   // [12, 14, 16, 18, 20]
+    price: Money = new Money(100);
+    total: Money = price.WithTax(20);
+    println(total.Amount);
 }
 ```
 
-  **Generic extension methods.**
+**Generic extension with explicit and inferred type arguments.**
 
-// ext_generic.shard
 ```csharp
 using stdio;
-using collections;
 
-namespace demo;
-
-// Works on any type because T is inferred from the receiver.
-public static func Identity<T>(x: T) -> T
+func Identity<T>(value: T) -> T
 {
-    return x;
+    return value;
 }
 
-// Returns a list containing two copies of the receiver.
-public static func Duplicate<T>(x: T) -> List<T>
+func Main() -> void
 {
-    result: List<T> = new List<T>();
-    result.Add(x);
-    result.Add(x);
-    return result;
-}
-
-public static func Main() -> void
-{
-    a: int = 5;
-
-    // Explicit type argument.
-    b: int = a.Identity<int>();
-    println(b);                      // 5
-
-    // Inferred from the receiver.
-    c: List<int> = a.Duplicate();
-    println(c);                      // [5, 5]
-
-    // Generic extension on a reference type.
+    number: int = 42;
     text: string = "hello";
-    d: string = text.Identity<string>();
-    println(d);                      // hello
+
+    println(number.Identity<int>());
+    println(text.Identity());
 }
 ```
 
-  **Instance methods take precedence.**
+**Instance members take precedence.**
 
-// ext_precedence.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Greeter
+struct Greeter
 {
     public Name: string;
 
-    public init(name: string)
+    public new(name: string)
     {
         this.Name = name;
     }
 
-    // This instance method is chosen before any extension with the same name.
     public func Greet() -> string
     {
-        return "instance says hello to " + this.Name;
+        return "instance: " + this.Name;
     }
 }
 
-// This extension has the same signature, but it is never used on Greeter.
-public static func Greet(g: Greeter) -> string
+func Greet(greeter: Greeter) -> string
 {
-    return "extension says hello to " + g.Name;
+    return "extension: " + greeter.Name;
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    g: Greeter = new Greeter("world");
-    println(g.Greet());   // instance says hello to world
+    greeter: Greeter = new Greeter("world");
+
+    // The instance method is chosen; the static function is not called.
+    println(greeter.Greet());
 }
 ```
 
-  **Common mistake: calling a non-extension static method on an instance.**
+**Root-namespace functions as extensions.** Runtime helpers such as `ContinueWith` are registered in the root namespace and reached without any `using`:
 
-// ext_mistake.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-// This static method takes only a normal argument; it is not an extension
-// for int because the first parameter is string, not int.
-public static func Describe(x: int, label: string) -> string
+func Main() -> void
 {
-    return label + ": " + x;
+    task: Task = Work();
+
+    // ContinueWith is a root-namespace function: the receiver binds to its
+    // first parameter and the lambda binds to its second.
+    follow: Task = task.ContinueWith(| | {
+        println("done");
+    });
+
+    await follow;
 }
 
-public static func Main() -> void
+async func Work() -> void
 {
-    a: int = 42;
-
-    // CORRECT: call as a static function with both arguments.
-    println(Describe(a, "value"));
-
-    // INCORRECT: the receiver is int, but the first parameter is also int
-    // and there is one explicit argument, so this would actually compile.
-    // The example below shows a case that fails:
+    await Task.Delay(10);
 }
-
-// This static method has no int-compatible first parameter, so calling it
-// on an int value would be an error.
-public static func FormatPath(path: string) -> string
-{
-    return "path: " + path;
-}
-
-// The following would fail at compile time:
-// a.FormatPath();   // ERROR: cannot call static method 'FormatPath' on instance reference
 ```
 
-<Warning title="Watch out for accidental receivers">
-Because every visible static function is a candidate, a method named `Process`
-  whose first parameter happens to match your variable type can be invoked accidentally. Keep
-  extension names descriptive and avoid overly generic names that could collide with future static
-  functions.
-</Warning>
+<Info>
+The `async`/`Task` example uses the root-namespace runtime types documented under `/syntax/async/tasks`. Framework libraries such as `linq`, which supply extensions such as `as_enumerable`, are not documented yet.
+</Info>
+
+## See also
+
+- [Methods](/syntax/object-oriented/methods) — how instance and static members are declared.
+- [Structs](/syntax/object-oriented/structs) — the receiver types extensions bind to.
+- [Generics](/syntax/object-oriented/generics) — declaring generic extension candidates.
+- [Generic Constraints](/syntax/object-oriented/generic-constraints) — constraining inferred type parameters.
+- [Functions and Delegates](/syntax/functional/functions-and-delegates) — plain static functions.
+- [Operator Overloading](/syntax/object-oriented/operator-overloading) — the other form of compile-time syntactic sugar over static functions.
+
+## Source
+
+- Candidate collection and resolution order: [`ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp)
+- Root-namespace function lookup: [`ShardScript/src/semantic/SymbolTable.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SymbolTable.cpp)
+- Extension-call detection and emission: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp)
+- Overload scoring and argument matching: [`ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp)

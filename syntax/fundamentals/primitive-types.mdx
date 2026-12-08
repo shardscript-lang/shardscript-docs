@@ -1,320 +1,254 @@
 ---
 title: Primitive Types
+description: The built-in ShardScript types int, float, bool, char, byte, nint, string and void, with their literals, storage, conversions and operators.
 ---
-
-ShardScript provides a small set of built-in primitive types. Value types (`int`,
-  `double`, `bool`, `char`,
-  `byte`, and `nint`) are copied on assignment, while
-  `string` is a reference type and `void` marks the absence of a return value.
 
 ## Summary
 
-  Primitive types are the atomic units of the ShardScript type system. Each has a fixed literal syntax, a defined
-  runtime size, and a default zero-initialized value. The compiler resolves every primitive at compile time and emits
-  bytecode that operates directly on the value or reference, with no dynamic boxing except where interop or conversion
-  explicitly requires it.
+ShardScript has eight built-in types: `int`, `float`, `bool`, `char`, `byte`, `nint`, `string` and `void`. They are keywords, not library names, so they need no `using` directive. There is no `double`, no `any` and no `object`: a floating-point value is always a `float`, and every value has a concrete static type.
 
 ## Syntax
 
-  Use the keyword as a type annotation, or use a literal directly in an expression.
+| Type | Literal forms | Declaration example |
+| --- | --- | --- |
+| `int` | `42`, `-7`, `1000000`, `0xA1`, `0b1010`, `2MB` | `count: int = 42;` |
+| `float` | `3.5`, `-0.5`, `1.0e3` | `ratio: float = 3.5;` |
+| `bool` | `true`, `false` | `flag: bool = true;` |
+| `char` | `'A'`, `'\n'`, `'\t'`, `'\r'`, `'\0'`, `'\\'`, `'\''` | `letter: char = 'A';` |
+| `byte` | integer literal in a `byte` context, `0` to `255` | `channel: byte = 255;` |
+| `nint` | integer literal in an `nint` context | `handle: nint = 0;` |
+| `string` | `"hello"`, `"line\nbreak"`, `"C:\\tools"` | `name: string = "ShardScript";` |
+| `void` | no literal | `func Reset() -> void` |
 
-| Type | Literal syntax | Annotation example |
-| --- | --- | ---
-| `int` | 42, -7, 1`000`000, 0xA1, 0b1010, 2MB | `count: int = 42;` |
-| `double` | 3.14, -0.5, 1.0e3 | `pi: double = 3.14159;` |
-| `bool` | true or false | `flag: bool = true;` |
-| `char` | 'A', '\\n', '\\t' | `letter: char = 'A';` |
-| `byte` | 0 through 255 (contextually typed) | `channel: byte = 255;` |
-| `nint` | 0 or pointer value (contextually typed) | `handle: nint = 0;` |
-| `string` | "hello", "line\\nline", @"C:\\tools" | `name: string = "ShardScript";` |
-| `void` | No literal; used only as a return type. | `func Reset() -> void` |
+Literal rules:
+
+- Integer literals are `int` by default. A `0x`, `0b` or `0d` prefix selects hexadecimal, binary or decimal; a backtick groups digits; a volume suffix multiplies the value by a binary power of two (`KB`, `MB`, `GB`, `TB`, `PB`).
+- Floating-point literals are `float`. They cannot carry a base prefix or a volume suffix.
+- A character literal holds exactly one code unit and may use a character escape.
+- A string literal is double-quoted and supports the escapes `\n`, `\"` and `\\`. Strings are immutable.
+- A `byte` or `nint` literal is an integer literal written where the expected type is `byte` or `nint`; the compiler binds it to that type instead of `int`.
+- `null` and its alias `nil` are legal only for nullable types such as `string?`. They are not members of any primitive type.
 
 ## Parameters / Arguments
 
-  Each primitive accepts a specific domain of values. Assigning or casting a value outside that domain produces a
-  compile-time or runtime error.
+The type keyword determines storage, not a runtime parameter list. The compiler and runtime represent the primitives as follows:
 
-| Type | Accepted values | Notes |
-| --- | --- | ---
-| `int` | 64-bit signed integer: -9 223 372 036 854 775 808 to 9 223 372 036 854 775 807 | Literals may use base prefixes and volume suffixes. |
-| `double` | 64-bit IEEE 754 floating-point value | Cannot use base prefixes or volume suffixes. |
-| `bool` | Only true or false | No implicit conversion from numeric values. |
-| `char` | Single Unicode code unit (platform wchar_t) | Must be exactly one character or escape. |
-| `byte` | Unsigned 8-bit integer: 0 to 255 | Requires contextual type or explicit cast. |
-| `nint` | Pointer-sized signed integer | Size matches sizeof(void*) on the target platform. |
-| `string` | Immutable sequence of UTF-16 code units | May be null; empty string is "". |
-| `void` | No value | Cannot be used for variables, parameters, or fields. |
-
-## Returns
-
-  Operations on primitives evaluate to a value of a specific type. Default values are zero-initialized memory.
-
-| Type | Default value | Common operation result types |
-| --- | --- | ---
-| `int` | `0` | int, promoted to double if mixed with double |
-| `double` | `0.0` | double |
-| `bool` | `false` | bool |
-| `char` | `'\0'` | char for increment/decrement; string for concatenation |
-| `byte` | `0` | byte |
-| `nint` | null pointer (0) | int for arithmetic involving int |
-| `string` | `null` | string |
-| `void` | — | — |
-
-## Exceptions / Errors
-
-| Error | Cause | Example |
-| --- | --- | ---
-| `Type mismatch in assignment` | Assigning an incompatible type without a cast. | `i: int = "42";` |
-| `Invalid characters in number` | Digits that do not match the declared base prefix. | `0xG1` |
-| `Number out of range` | Literal exceeds int64 range after applying a volume suffix. | `9EB` |
-| `Division by zero` | Divisor evaluates to zero at runtime. | `x / 0` |
-| `Modulo by zero` | Modulus evaluates to zero at runtime. | `x % 0` |
-| `Cannot cast from Type A to Type B` | Cast between incompatible scalar types or reference types. | `"hi" as int` |
-| `Empty Char literal` | A char literal contains no character. | `ch: char = '';` |
-| `Invalid Char literal length` | More than one character between single quotes. | `ch: char = 'AB';` |
-
-## Remarks
-
-  **Value types and reference types.** `int`, `double`,
-  `bool`, `char`, `byte`, and
-  `nint` are value types implemented as `StructSymbol` nodes. They are stored
-  inline in objects, arrays, and locals, and assignment copies the bits. `string` is implemented as
-  a `ClassSymbol` and is heap-allocated; assignment copies the reference. `void`
-  is also a struct with zero size and is only legal as a return type.
-
-  **Memory layout.** The runtime stores each primitive in a contiguous memory block managed by the garbage
-  collector. Sizes follow the C++ backing type:
-
-| Type | Backing storage | Size (typical 64-bit host) |
-| --- | --- | ---
+| Type | Runtime representation | Width on a 64-bit host |
+| --- | --- | --- |
 | `bool` | `bool` | 1 byte |
 | `byte` | `std::uint8_t` | 1 byte |
 | `char` | `wchar_t` | 2 bytes on Windows, 4 bytes on most Unix hosts |
 | `int` | `std::int64_t` | 8 bytes |
-| `double` | `double` | 8 bytes |
-| `nint` | `void*` | 8 bytes on 64-bit hosts, 4 bytes on 32-bit hosts |
-| `string` | std::int64_t length + wchar_t* data | 16 bytes |
-| `void` | — | 0 bytes |
+| `float` | 64-bit IEEE-754 value | 8 bytes |
+| `nint` | `std::uintptr_t` | 8 bytes (pointer width) |
+| `string` | heap object: 8-byte length plus pointer to code units | pointer (8 bytes) |
+| `void` | no storage | 0 bytes |
 
-  **Numeric literal parsing.** Integer literals are `int` by default. They may include a
-  base prefix (`0x` hexadecimal, `0b` binary, `0d` decimal)
-  and digit separators (```). They may also end with a binary volume suffix:
-  `KB`, `MB`, `GB`, `TB`, or
-  `PB`. Floating-point literals are always `double` and may not use base prefixes
-  or volume suffixes.
+`int`, `float`, `bool`, `char`, `byte` and `nint` are value types: they are stored inline in locals, arrays and object payloads, and a copy copies the bits. `string` is reference-shaped: the variable holds a pointer to a heap object, and copying the variable copies the pointer, not the text.
 
-  **Contextual literal typing.** When an integer literal appears in a position whose expected type is
-  `byte` or `nint`, the compiler binds the literal to that type instead of
-  `int`. This lets you write `b: byte = 255;` or
-  `h: nint = 0;` without an explicit cast. Array element contexts do not currently propagate this
-  expectation, so byte arrays usually require casts such as `[1 as byte, 2 as byte]`.
+## Returns
 
-  **Conversion rules.** ShardScript does not perform implicit numeric conversions on assignment or argument
-  passing. You must use the explicit cast operator `as` to convert between scalar primitives. The
-  built-in cast `value as TargetType` is supported between any pair of
-  `bool`, `int`, `double`, `char`,
-  `byte`, and `nint`. Reference types may be cast up or down their inheritance
-  chain and to or from interfaces.
+For a primitive type, `default` and `default(T)` produce its zero value. The right column lists the types that common expressions evaluate to.
 
-  **Operator promotion.** Although assignment requires exact type matching, arithmetic operators promote mixed
-  numeric operands. If either operand is `double`, the result is `double`.
-  Otherwise, if both operands are `int` or `nint`, the result is
-  `int`. `byte` arithmetic is defined only between two
-  `byte` values and yields `byte`. Adding a `char` to an
-  integer or string produces a `string`.
+| Type | `default` value | Common expression results |
+| --- | --- | --- |
+| `int` | `0` | `int`, or `float` when either operand is `float` |
+| `float` | `0` | `float` |
+| `bool` | `false` | `bool` from comparisons and `and` / `or` / `not` |
+| `char` | `'\0'` | `int` in arithmetic, `string` when concatenated with a string |
+| `byte` | `0` | `int` in arithmetic |
+| `nint` | `0` | `int` in arithmetic with an `int` |
+| `string` | no `default`; use `string?` for `nil` | `string` when either operand of `+` is a string |
+| `void` | no value | no value |
 
-  **Boolean and bitwise operators.** The operators `&`,
-  `|`, and `!` operate on booleans. The same symbols also perform bitwise
-  operations on integral types. There is no short-circuiting `&&` or
-  `||`; keyword aliases `and`, `or`, and
-  `not` map to the same operators and always evaluate both sides.
+`default` is rejected for `string`, `void` and array types. `default(string)` fails with "'default' cannot produce type 'string'".
 
-  **Printability.** Every primitive implements `IPrintable` and therefore has a
-  `ToString()` method. `println` accepts any printable value without requiring
-  an open-ended `any` parameter. Boolean `true` prints as `true`
-  and `false` as `false`. `byte` prints as its decimal
-  numeric value, not as a character.
+## Exceptions / Errors
 
-<Warning>
-String interpolation with `$"..."` is planned but not yet implemented. Today, concatenate with
-  `+` or use `strings.Format` from the standard library.
-</Warning>
+| Error | Cause | Example |
+| --- | --- | --- |
+| `Type mismatch: expected 'int' but got 'string'` | Assigning a value of the wrong primitive type. | `value: int = "42";` |
+| `Cannot assign 'null' to non-nullable type 'string'` | Using `null` or `nil` where a non-nullable type is required. | `name: string = null;` |
+| `Invalid characters in number` | A digit that is not valid in the selected radix. | `0b102` |
+| `Number out of range` | An integer literal that does not fit in 64 bits. | `99999999999999999999` |
+| `Multiplication overflow` | A volume suffix that pushes the literal past the `int` range. | `10000000000000000KB` |
+| `Floating point number cannot have base prefix` | A base prefix on a floating-point literal. | `0x1.5` |
+| `Floating point number cannot have suffix` | A volume suffix on a floating-point literal. | `1.5KB` |
+| `empty Char literal` | A character literal with no character. | `c: char = '';` |
+| `invalid Char literal length` | More than one code unit between quotes. | `c: char = 'AB';` |
+| `OverflowException` (runtime) | Checked integer arithmetic exceeded the `int` range. | `9223372036854775807 + 1` |
+| `DivideByZeroException` (runtime) | Integer division or modulo by zero. | `value / 0` |
+
+## Remarks
+
+**Value and reference kinds.** Every primitive is a `StructSymbol` in the compiler's symbol table. All except `string` are inline values. `string` is reference-shaped, so a variable of type `string` is a pointer to an immutable heap string.
+
+**Numeric widening.** The type checker accepts a narrower numeric value where a wider type is expected: `byte`, `char`, `nint` and enum values widen to `int`, and any numeric type widens to `float`. Narrowing is never implicit. To obtain a value encoded as the target type, use an explicit `as` cast.
+
+**Arithmetic result types.** If either operand is `float`, the result is `float`. Otherwise arithmetic on integral operands (`int`, `byte`, `char`, `nint`) is performed in `int`, so `byte + byte` and `char + int` both produce `int`; storing such a result back into a `byte` would need a cast. If either operand of `+` is a `string`, the result is a `string` and the other operand is rendered with its display form.
+
+**Boolean and bitwise operators.** `and`, `or` and `not` are the boolean operators; `!` is the same operator as `not`. `and` and `or` short-circuit: the right operand is not evaluated when the left operand decides the result. `&` and `|` are integral bitwise operators and do not work on `bool`; writing `flag & otherFlag` is a compile error. `^` is checked integer exponentiation, not exclusive or.
+
+**Checked arithmetic.** Integer `+`, `-`, `*`, `/`, `%`, `^` and shifts are checked. Overflow raises `OverflowException`, and division or modulo by zero raises `DivideByZeroException`. Floating-point arithmetic is not checked.
+
+**Casts.** The `as` operator converts between the scalar primitives. `9.7 as int` truncates to `9`, `300 as byte` wraps to `44`, `65 as char` produces the character with code 65, and `0 as bool` is `false` while any other integer gives `true`. An `int` can be converted to `char` and back; read a character's numeric value with `letter as int`.
+
+**Printing and standard interfaces.** Every primitive except `void` implements `IPrintable` (`ToString`), `IHashable` (`GetHashCode`) and `IComparable<T>` (`CompareTo`). `print` and `println` have direct overloads for `int`, `float`, `bool`, `string` and `IPrintable`, plus nullable variants. `char` is numeric: `letter.ToString()` produces a one-character string, while `letter as int` produces its code unit.
+
+**Default values.** `default` and `default(T)` are usable for `bool`, `byte`, `char`, `int`, `float`, `nint`, enums and structs, and for nullable types (where the result is `nil`). They are not usable for `string`, `void` or arrays.
+
+**Strings are non-nullable.** `string` is non-nullable by default; use `string?` when a string may be absent. The language currently has no string helper library, so operations beyond concatenation, comparison, `ToString` and `Equals` are not part of the documented surface.
 
 ## Examples
 
-  The following program declares every primitive with an explicit type and prints each one.
+Declaring and reading every primitive type:
 
-// primitives_intro.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    // Each primitive declared with an explicit annotation.
-    count: int       = 42;
-    pi: double       = 3.14159;
-    flag: bool       = true;
-    letter: char     = 'A';
-    channel: byte    = 255;
-    handle: nint     = 0;
-    name: string     = "ShardScript";
+    count: int = 42;
+    ratio: float = 3.5;
+    flag: bool = true;
+    letter: char = 'A';
+    channel: byte = 255;
+    handle: nint = 0;
+    name: string = "ShardScript";
 
     println(count);
-    println(pi);
+    println(ratio);
     println(flag);
-    println(letter);
+    println(letter.ToString());
     println(channel);
+    println(handle);
     println(name);
 }
 ```
 
-  Integer literals support several convenient formats.
+Integer literals in their several forms:
 
-// numeric_literals.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    // Decimal, separated, hex, binary, and volume suffixes.
-    plain: int      = 42;
-    separated: int  = 1\`000\`000;
-    hex: int        = 0xA1;
-    binary: int     = 0b1010;
-    megabytes: int  = 2MB;
+    plain: int = 42;
+    separated: int = 1`000`000;
+    hex: int = 0xA1;
+    binary: int = 0b1010;
+    megabytes: int = 2MB;
 
-    println(plain);        // 42
-    println(separated);    // 1000000
-    println(hex);          // 161
-    println(binary);       // 10
-    println(megabytes);    // 2097152
+    println(plain);
+    println(separated);
+    println(hex);
+    println(binary);
+    println(megabytes);
 }
 ```
 
-  Contextual typing lets small literals bind to `byte` and `nint` without a
-  cast, but mixed arithmetic requires care.
+Contextual `byte` and `nint` literals, and arithmetic that produces `int`:
 
-// byte_and_nint.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    // Contextual typing: the literal is bound as byte/nint because the target type says so.
-    a: byte = 10;
-    b: byte = 5;
-    handle: nint = 0;
-
-    // byte arithmetic is defined only between two byte operands.
-    sum: byte = a + b;
-    println(sum);          // 15
-
-    // nint mixed with int evaluates to int.
-    n: nint = 42;
-    mixed: int = n + 1;
-    println(mixed);        // 43
-
-    // To mix byte with int, cast explicitly.
-    wider: int = a as int + 100;
-    println(wider);        // 110
-}
-```
-
-  Character and string literals, including escape sequences and verbatim strings.
-
-// strings_and_chars.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    // Regular string with escape sequences.
-    line: string = "line one\\nline two";
-    quoted: string = "she said \\"hi\\"";
-
-    // Verbatim string: backslashes are literal.
-    path: string = @"C:\\Users\\name\\file.txt";
-
-    // Character literals use single quotes.
-    newline: char = '\\n';
-    tab: char = '\\t';
-    backslash: char = '\\\\';
-
-    println(line);
-    println(quoted);
-    println(path);
-    println(newline == '\\n');
-    println(tab == '\\t');
-    println(backslash == '\\\\');
-}
-```
-
-  Explicit casts convert between scalar primitives. Casts truncate or reinterpret as needed.
-
-// casts.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    // Casting between numeric types.
-    whole: int = 9;
-    fraction: double = whole as double;
-    println(fraction);     // 9.0
-
-    truncated: int = 9.7 as int;
-    println(truncated);    // 9
-
-    // bool cast from int follows the rule: zero is false, everything else is true.
-    truthy: bool = 42 as bool;
-    falsy: bool = 0 as bool;
-    println(truthy);       // true
-    println(falsy);        // false
-
-    // char and int are interchangeable through casts.
-    code: int = 'A' as int;
-    letter: char = 65 as char;
-    println(code);         // 65
-    println(letter);       // A
-}
-```
-
-  Common mistakes to avoid: implicit numeric widening, assigning a string to a number, and treating
-  `byte` as interchangeable with `int`.
-
-// common_mistakes.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    // Valid: explicit cast is required.
-    d: double = 5 as double;
-    println(d);            // 5.0
-
-    // Valid: byte + byte stays byte.
     a: byte = 10;
     b: byte = 20;
-    println(a + b);        // 30
+    total: int = a + b;
 
-    // Invalid and commented out:
-    // i: int = a;               // ERROR: cannot assign byte to int implicitly
-    // x: int = "42";            // ERROR: string is not assignable to int
-    // y: double = 5;            // ERROR: int is not assignable to double
-    // z: bool = 1;              // ERROR: int is not assignable to bool
+    handle: nint = 0;
+    offset: int = handle + total;
 
-    println("done");
+    println(total);
+    println(offset);
 }
 ```
+
+Character and string literals:
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    text: string = "line one\nline two";
+    quoted: string = "she said \"hi\"";
+    path: string = "C:\\tools\\shard";
+
+    newline: char = '\n';
+    tab: char = '\t';
+    backslash: char = '\\';
+
+    println(text);
+    println(quoted);
+    println(path);
+    println(newline as int);
+    println(tab as int);
+    println(backslash as int);
+}
+```
+
+Casts between scalar primitives:
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    whole: int = 9;
+    fraction: float = whole as float;
+    truncated: int = 9.7 as int;
+    letter: char = 65 as char;
+    small: byte = 300 as byte;
+    truthy: bool = 42 as bool;
+
+    println(fraction);
+    println(truncated);
+    println(letter.ToString());
+    println(small);
+    println(truthy);
+}
+```
+
+Boolean operators and integral bitwise operators:
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    ready: bool = true;
+    pending: bool = false;
+
+    both: bool = ready and pending;
+    either: bool = ready or pending;
+    negated: bool = not ready;
+
+    mask: int = 6 & 3;
+    combined: int = 6 | 3;
+
+    println(both);
+    println(either);
+    println(negated);
+    println(mask);
+    println(combined);
+}
+```
+
+## See also
+
+- [Variables and Types](/syntax/fundamentals/variables-and-types)
+- [Type Inference](/syntax/fundamentals/type-inference)
+- [Operators](/syntax/fundamentals/operators)
+- [Nullability](/syntax/fundamentals/nullability)
+- [Strings and Interpolation](/syntax/fundamentals/strings-and-interpolation)
+- [Exceptions](/syntax/control-flow/exceptions)
+
+## Source
+
+- Primitive symbols: `https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Primitives.cpp`
+- Literal parsing and contextual typing: `https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Literals.cpp`
+- Primitive interfaces: `https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/PrimitivePrintables.cpp` and `https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/PrimitiveHashAndCompare.cpp`
+- Arithmetic, overflow checks and casts: `https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/PrimitiveMath.cpp`

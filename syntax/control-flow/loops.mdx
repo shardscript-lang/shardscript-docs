@@ -1,317 +1,407 @@
 ---
 title: Loops
+description: Loop statements in ShardScript v0.7.0 — while and until conditions, the for ... in iteration statement, lazy ranges, and break and continue.
 ---
+
+ShardScript has three loop statements: `while`, `until`, and `for ... in`. There is no C-style `for` header and no `foreach` statement. `for identifier in expression { }` is the only iteration form, and it consumes an array, a lazy range, an `IEnumerable<T>`, or an indexable collection. Every body is a braced block; parentheses around a condition are optional.
 
 ## Summary
 
-  ShardScript provides imperative looping constructs for repeating a block of
-  code while a condition holds, scanning a sequence, or counting with a
-  C-style initializer/condition/step header. The language supports
-  `while`, `until`, C-style
-  `for`, `foreach`, integer range
-  expressions, and the `break` /
-  `continue` jump statements.
+`while condition { }` repeats while the condition is `true`; `until condition { }` repeats while it is `false`. `for item in expression { }` walks the elements of an array, the integers of a lazy range such as `1..5`, the items produced by an `IEnumerable<T>`, or the elements of a collection that exposes a `Count` property and an integer indexator. `break;` leaves the innermost loop; `continue;` skips to the next iteration. Conditions must be `bool`; there is no truthiness conversion.
 
 ## Syntax
 
-  Every loop body is a statement block enclosed in braces. Conditions are
-  written inside parentheses.
+The loop grammar is:
 
-  - `while (condition) &#123; body &#125;`
-  - `until (condition) &#123; body &#125;`
-  - `for (initializer; condition; step) &#123; body &#125;`
-  - `foreach (identifier in enumerable) &#123; body &#125;`
-  - Half-open range: `lower..upper`
-  - Inclusive range: `lower..&upper`
-  - `break;` and `continue;`
+```text
+loop        := for-in | while | until
+for-in      := 'for' identifier 'in' expression block
+while       := 'while' expression block
+until       := 'until' expression block
+block       := '{' statement* '}'
+jump        := 'break' ';' | 'continue' ';'
+range       := expression '..' expression
+range-incl  := expression '..&' expression
+```
 
-  The condition for `while` and
-  `until` must evaluate to `bool`.
-  The C-style `for` header contains three statements
-  separated by semicolons: an initializer that runs once, a condition checked
-  before every iteration, and a step expression run after the body. A
-  `foreach` loop declares an iteration variable that is
-  scoped to the body and binds successive elements from any
-  `IEnumerable<T>` source.
+A `while` loop that counts up, and an `until` loop that counts down:
 
-## Parameters / Arguments
-
-| Construct | Input | Constraints |
-| --- | --- | ---
-| `while` | condition expression | Must evaluate to bool. |
-| `until` | condition expression | Must evaluate to bool; body runs while condition is false. |
-| &lt;span&gt;`for` initializer&lt;/span&gt; | variable declaration or expression statement | Keyword statements are not allowed here. |
-| &lt;span&gt;`for` condition&lt;/span&gt; | expression | Must evaluate to bool. |
-| &lt;span&gt;`for` step&lt;/span&gt; | expression statement | Keyword statements are not allowed here. |
-| &lt;span&gt;`foreach` identifier&lt;/span&gt; | new local variable name | Scoped to the loop body. |
-| &lt;span&gt;`foreach` enumerable&lt;/span&gt; | expression | Must implement IEnumerable&lt;T&gt;. |
-| `..` / `..&` | lower and upper bounds | Both bounds must be int. |
-
-  Range expressions are first-class expressions that produce an
-  `int[]`. They can be assigned to a variable, passed to a
-  function, or used directly inside `foreach`.
-
-## Returns
-
-  Loop statements do not produce a value. A range expression evaluates to an
-  array of integers (`int[]`). `break`
-  and `continue` are control-flow statements and also
-  produce no value.
-
-## Exceptions / Errors
-
-  - **Non-bool condition** —  `while`, `until`, and C-style  `for` conditions must be boolean expressions.
-  - **Invalid range bounds** — Both sides of `..` and `..&` must be `int`.
-  - **foreach source not enumerable** —  `foreach` requires a type that implements  `IEnumerable<T>`. Plain object references or unrelated types are rejected at compile time.
-  - **break / continue outside a loop** —  Both statements must appear lexically inside a loop body.
-  - **Keyword statement in for header** —  `if`, `while`,  `foreach`, and similar keyword statements cannot be used as the initializer or step of a C-style `for`.
-  - **Division / modulo by zero** — Any arithmetic in a loop condition or step that divides or modulos by zero throws at runtime.
-
-## Remarks
-
-  **Range semantics.** A range expression allocates a new
-  `int[]` containing every integer between the bounds.
-  `lower..upper` is half-open: it includes
-  `lower` and excludes `upper`.
-  `lower..&upper` is inclusive and also includes the
-  upper bound. If `upper` is smaller than
-  `lower`, the array counts downward. Equal bounds yield an
-  empty array for the half-open operator and a single-element array for the
-  inclusive operator.
-
-  **foreach implementation.** The compiler lowers
-  `foreach` to an enumerator pattern: it calls
-  `GetEnumerator()`, then repeatedly calls
-  `MoveNext()` and reads `Current`
-  until the enumerator reports no more items. This works for arrays, lists,
-  dictionaries, and any user-defined type that implements
-  `IEnumerable<T>`.
-
-<Info>
-Arrays are also `IEnumerable<T>`, so
-  `foreach` accepts both ranges and array literals
-  directly.
-</Info>
-
-  **Legacy for-in syntax.** ShardScript still recognizes
-  `for (x in ...)` as an older alias, but the compiler
-  restricts it to array sources. New code should prefer
-  `foreach` because it accepts any enumerable source and
-  matches the standard library pattern.
-
-  **break, continue, and defer.**
-  `break` exits the innermost enclosing loop and runs any
-  deferred statements owned by scopes that are being left.
-  `continue` jumps to the end of the current loop body,
-  which is *before* the step expression in a C-style
-  `for`. Deferred statements inside the loop body are not
-  executed by `continue`; if cleanup is required, use an
-  explicit guard or restructure the loop.
-
-  **Infinite loops.** A `while (true)` loop
-  with no `break`, `return`, or
-  throwing path will run forever. The VM does not currently detect or abort such
-  loops.
-
-<Warning title="Compound assignment in loop steps">
-Compound assignment operators such as `+=` and
-  `-=` are parsed but currently lowered as plain
-  assignments by the VM. Until that is fixed, write the step explicitly — for
-  example, `i = i + 1` instead of
-  `i += 1`.
-</Warning>
-
-## Examples
-
-  **while and until.**
-
-// while_until.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
     counter: int = 0;
 
-    // Run while the condition is true.
-    while (counter < 3)
+    while counter < 3
     {
-        println(counter);            // 0, 1, 2
+        println(counter);
         counter = counter + 1;
     }
 
-    // until runs while its condition is false.
     countdown: int = 3;
-    until (countdown == 0)
+
+    until countdown == 0
     {
-        println(countdown);          // 3, 2, 1
+        println(countdown);
         countdown = countdown - 1;
     }
 }
 ```
 
-  **C-style for with ascending and descending steps.**
+`for ... in` over an array, and over a range:
 
-// cstyle_for.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    // initializer; condition; step
-    for (i: int = 0; i < 5; i = i + 1)
-    {
-        print(i);
-        print(" ");
-    }
-    println("");                     // 0 1 2 3 4
+    numbers: int[] = [10, 20, 30];
 
-    // Descending step must be written explicitly; there is no automatic stride.
-    for (i: int = 10; i > 0; i = i - 2)
+    for number in numbers
     {
-        print(i);
-        print(" ");
+        println(number);
     }
-    println("");                     // 10 8 6 4 2
+
+    for i in 0..3
+    {
+        println(i);
+    }
 }
 ```
 
-  **Half-open, inclusive, and reverse ranges.**
+Parentheses around a condition are optional because the condition is an ordinary expression. `while (counter < 3)` and `while counter < 3` parse identically; the parentheses are a grouping expression, not part of the statement grammar. The braces, by contrast, are part of the grammar: `while counter < 3 println(counter);` is rejected.
 
-// ranges.shard
+## Parameters / Arguments
+
+| Element | Form | Description |
+| --- | --- | --- |
+| loop variable | `identifier` | Named after `for`, without a type annotation. Its type is the element type of the iterated expression, and it is scoped to the loop body. |
+| iterated expression | `expression` | An array, a range, an `IEnumerable<T>`, or an indexable collection. Any other type is rejected. |
+| condition | `expression` | Must have type `bool` exactly. Nullable, numeric, string, and reference conditions do not convert. |
+| body | `{ statement* }` | Required. A loop can never have a braceless body. |
+| `break` | `break;` | Required to appear lexically inside a loop body. Takes no argument. |
+| `continue` | `continue;` | Required to appear lexically inside a loop body. Takes no argument. |
+| lower bound | `expression` | The start of a range. Must have type `int`. |
+| upper bound | `expression` | The end of a range. `..` excludes it, `..&` includes it. Must have type `int`. |
+
+The iterated expression is evaluated once, before the first iteration. A range is not an array: `1..5` has no `Length`, cannot be assigned to an `int[]`, and never materializes an array of its elements.
+
+## Returns
+
+| Form | Result |
+| --- | --- |
+| `while`, `until`, `for ... in` | No value. Each is a statement, so execution continues at the statement after the loop. |
+| `break`, `continue` | No value. Each transfers control inside the loop. |
+| range expression (`a..b`, `a..&b`) | A lazy `RangeEnumerable` value, consumed by `for` or nested in another expression. |
+
+## Exceptions / Errors
+
+| Diagnostic | Cause |
+| --- | --- |
+| `While loop condition must be boolean, got 'T'` | a `while` condition that is not `bool` |
+| `Until loop condition must be boolean, got 'T'` | an `until` condition that is not `bool` |
+| `'for-in' expression must be an array, a range, an IEnumerable or an indexable collection` | iterating a type that is none of the four accepted shapes, such as a `string` |
+| `Range bounds must be integers` | a range whose lower or upper bound is not an `int`, as in `1.5..3` |
+| `Expected identifier after 'for'` | writing a C-style header, as in `for (i: int = 0; i < 3; i = i + 1)` |
+| `Expected 'in' keyword` | omitting `in`, as in `for i 0..3 { }` |
+| `Expected '{'` | a loop body that is not a braced block |
+| `Break statement must be inside a loop` | `break;` outside every loop |
+| `Continue statement must be inside a loop` | `continue;` outside every loop |
+| `IndexOutOfRangeException` | runtime: an index used inside the body falls outside an array or indexable's bounds |
+| `OverflowException` | runtime: checked integer arithmetic in a condition or body overflows |
+| `DivideByZeroException` | runtime: a division or modulo by zero in a condition or body |
+
+`foreach` is a reserved keyword, but no `foreach` statement exists, so `foreach (x in xs)` fails to parse. `break label;` and `continue label;` parse and then fail in the code generator with `labeled break is not yet supported by the code generator` and its `labeled continue` counterpart. Labels are not usable.
+
+## Remarks
+
+**Two loop keywords, one iteration statement.** `while` and `until` test an expression; `for ... in` is the whole of the language's iteration support. There is no C-style `for` initializer/condition/step header, no `foreach`, and no `do ... while`. To count, use `while` with a counter, or iterate a range.
+
+**`until` is an inverted `while`.** The condition is evaluated before every iteration. `until` runs the body while the condition is `false` and leaves the loop as soon as it becomes `true`, so `until done { ... }` is equivalent to `while !done { ... }`.
+
+**Braces are mandatory, parentheses are not.** The parser calls the statement-block reader immediately after the condition or the iterated expression. `if`, `unless`, `while`, and `until` all share this rule, so a single-statement body without braces is a parse error rather than a style choice.
+
+**Ranges are lazy and half-open by default.** `a..b` yields `a`, `a + 1`, … up to but excluding `b`; `a..&b` includes `b`. The sequence is a `RangeEnumerable` that advances a cursor one step per iteration, so `for i in 0..1000000` allocates no array and uses no element storage. A range literal iterated by `for` keeps its cursor inline in the frame; only a range used as a general value creates a heap-allocated `RangeEnumerable`. Because the cursor only advances while it is below the upper bound, a descending range such as `3..0` runs the body zero times — it is empty, not reversed. Bracketing a range in a collection literal, as in `[1..5]`, builds an array whose single element is that range, so its `Length` is `1`.
+
+**How `for ... in` chooses a strategy.** The statement tests the iterated expression's type in a fixed order and lowers the first match:
+
+| Source | Lowering |
+| --- | --- |
+| array `T[]` | Reads `ARRAYLENGTH` once, compares the running index with `COMPARE_LESS`, and reads each element with `LOADARRAYELEMENT`; the index increments with `MATH_ADDITION`. |
+| range literal or range value | Advances the inline cursor by `1` at the loop head and compares it with the stored end using `COMPARE_LESS`. `a..b` stores `b` and `a..&b` stores `b + 1`, so both tests are exclusive. No heap `RangeEnumerable` is needed for a literal. |
+| type implementing `IEnumerable<T>` | Calls `GetEnumerator` once, then `MoveNext` and `Current` per iteration through `CALLMETHODSYMBOL`. A concrete enumerator type resolves all three members to concrete methods once; an interface-typed range keeps dispatching through the vtable, one lookup per call. |
+| indexable collection | Calls the `Count` getter per iteration and reads through the integer indexator. The index increments with `MATH_ADDITION`. |
+
+**Indexable collections.** A type is indexable when it exposes a public `Count` property whose type is `int` and an indexator whose single parameter is `int`. No interface declaration is required: the compiler resolves the members structurally, exactly as it resolves a declared `IIndexable<T>` implementation. `List<T>` from the `collections` framework library is the built-in example; the framework libraries are not documented yet.
+
+**The loop variable borrows.** Each iteration writes one element into the loop variable's slot. The variable owns nothing, so leaving the loop body — normally, by `break`, or by `continue` — runs no release for it. It is an ordinary local otherwise: assigning to it inside the body is legal, but the next iteration overwrites it, so a write never steers the loop.
+
+**`break` and `continue`.** Both statements must appear inside a loop body. `break` jumps to the statement after the loop; `continue` jumps to the loop's continuation point, which is the condition test for `while` and `until` and the next advance step for `for ... in`. Before either jump, the emitter drains every defer registered since the loop was entered — including ones in blocks nested inside the body — so cleanup written in the loop body runs on both paths. See [Deferred Execution](/syntax/control-flow/deferred-execution).
+
+**Conditions and checked arithmetic.** A condition is evaluated afresh before every iteration, and its value is popped from the evaluation stack. Integer arithmetic in a condition or in a loop body is checked: overflow raises `OverflowException`, and division or modulo by zero raises `DivideByZeroException`. Both are ordinary runtime exceptions that a surrounding `try`/`catch` can handle.
+
+**Infinite loops.** The virtual machine does not detect or abort a loop that never terminates. A `while true` with no `break`, `return`, or throwing path runs until the process is stopped.
+
+**Loop scopes.** The loop variable is declared in its own scope, so sibling loops may reuse the same name, and the name does not exist after the loop. Each body block is also its own defer scope, which is why `break` and `continue` drain loop-body defers rather than leaving them registered.
+
+## Examples
+
+### Counting with while and until
+
 ```csharp
 using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    // 0..3 is half-open: includes 0, 1, 2.
-    half: int[] = 0..3;
-    println(half.Length);            // 3
+    total: int = 0;
+    i: int = 1;
 
-    // 0..&3 is inclusive: includes 0, 1, 2, 3.
-    full: int[] = 0..&3;
-    println(full.Length);            // 4
-
-    // Reverse range counts down.
-    down: int[] = 3..0;
-    foreach (n in down)
+    while i <= 5
     {
-        println(n);                  // 3, 2, 1
+        total = total + i;
+        i = i + 1;
     }
 
-    // Edge cases with equal bounds.
-    println((5..5).Length);          // 0
-    println((5..&5).Length);         // 1
+    println(total);
+
+    remaining: int = 3;
+
+    until remaining == 0
+    {
+        println(remaining);
+        remaining = remaining - 1;
+    }
 }
 ```
 
-  **foreach over arrays, ranges, and collections.**
+The `while` loop prints `15` and the `until` loop prints `3`, `2`, `1`.
 
-// foreach.shard
+### Iterating an array and a range
+
 ```csharp
 using stdio;
-using collections;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    // Array literal.
-    nums: int[] = [10, 20, 30];
-    foreach (n in nums)
+    names: string[] = ["alpha", "beta", "gamma"];
+
+    for name in names
     {
-        println(n);
+        println(name);
     }
 
-    // Range expression.
-    foreach (i in 1..5)
+    for i in 0..names.Length
     {
         print(i);
         print(" ");
     }
-    println("");                     // 1 2 3 4
+    println("");
 
-    // List<T> implements IEnumerable<T>.
-    list: List<int> = new List<int>();
-    list.Add(100);
-    list.Add(200);
-    foreach (value in list)
+    for i in 0..&3
+    {
+        print(i);
+        print(" ");
+    }
+    println("");
+}
+```
+
+The first range is exclusive, so it prints `0 1 2`; `0..&3` is inclusive and prints `0 1 2 3`.
+
+### Iterating an IEnumerable<T>
+
+```csharp
+using stdio;
+
+struct Stepper : IEnumerator<int>
+{
+    public Index: int;
+    public Limit: int;
+
+    public func MoveNext() -> bool
+    {
+        this.Index = this.Index + 1;
+        return this.Index < this.Limit;
+    }
+
+    public Current -> int
+    {
+        get
+        {
+            return this.Index;
+        }
+    }
+}
+
+struct Counter : IEnumerable<int>
+{
+    public From: int;
+    public To: int;
+
+    public func GetEnumerator() -> IEnumerator<int>
+    {
+        cursor: Stepper = new Stepper();
+        cursor.Index = this.From - 1;
+        cursor.Limit = this.To;
+        return cursor;
+    }
+}
+
+func Main() -> void
+{
+    counter: Counter = new Counter();
+    counter.From = 1;
+    counter.To = 4;
+
+    for value in counter
     {
         println(value);
     }
 }
 ```
 
-  **break and continue.**
+The loop prints `1`, `2`, `3`. Because `Counter` is a concrete type, `GetEnumerator`, `MoveNext`, and `Current` are each resolved once at compile time; a range declared as `IEnumerable<int>` dispatches the same three calls through the interface vtable instead.
 
-// break_continue.shard
+### Iterating an indexable collection
+
 ```csharp
 using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+struct Shelf
 {
-    foreach (i in 0..10)
+    public Items: int[];
+
+    public Count -> int
     {
-        if (i == 5)
+        get
         {
-            break;                   // exit the loop entirely
+            return this.Items.Length;
+        }
+    }
+
+    public Item[index: int] -> int
+    {
+        get
+        {
+            return this.Items[index];
+        }
+    }
+}
+
+func Main() -> void
+{
+    shelf: Shelf = new Shelf();
+    shelf.Items = [4, 8, 15, 16];
+
+    total: int = 0;
+
+    for value in shelf
+    {
+        total = total + value;
+    }
+
+    println(total);
+}
+```
+
+`Shelf` declares no interface. The compiler recognizes the `Count` property and the `int` indexator, so `for value in shelf` walks the collection index by index and prints `43`.
+
+### break and continue
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    for i in 0..10
+    {
+        if i == 5
+        {
+            break;
         }
 
-        if (i % 2 == 0)
+        if i % 2 == 0
         {
-            continue;                // skip to the next iteration
+            continue;
         }
 
-        println(i);                  // 1, 3
+        println(i);
     }
 }
 ```
 
-  **Nested loops and early exit.**
+The loop prints only the odd values below `5` — `1` and `3` — then `break` leaves it at `5`.
 
-// nested_loops.shard
+### Nested loops with an early exit
+
 ```csharp
 using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    // Find the first pair whose product is divisible by 7.
     found: bool = false;
 
-    foreach (a in 2..6)
+    for a in 2..8
     {
-        foreach (b in 2..6)
+        for b in 2..8
         {
             product: int = a * b;
-            if (product % 7 == 0)
+
+            if product % 7 == 0
             {
-                println("a=" + a + " b=" + b + " product=" + product);
+                println(product);
                 found = true;
-                break;               // exits only the inner foreach
+                break;
             }
         }
 
-        if (found)
+        if found
         {
-            break;                   // exits the outer foreach
+            break;
         }
     }
 }
 ```
 
-  **Common mistakes to avoid.**
+`break` leaves only the innermost loop, so the outer loop needs its own test — here the `found` flag — to stop as well. The program prints `14`, the first product of two values in `2..8` that is divisible by `7`.
 
-  - Writing `i += 1` in a C-style  `for` step currently behaves like a plain assignment. Use `i = i + 1`.
-  - Using `break` or `continue` outside any loop is a compile-time error.
-  - `foreach` variables are read-only in the sense that rebinding the iteration variable inside the body does not affect the source collection; it only shadows the loop variable.
-  - Ranges allocate a temporary array. For very large sequences, consider a C-style `for` loop to avoid the allocation.
+### Cleanup with continue
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    for i in 0..3
+    {
+        defer println("cleanup");
+
+        if i == 1
+        {
+            continue;
+        }
+
+        println(i);
+    }
+}
+```
+
+`continue` drains the defers registered inside the loop body before jumping to the next iteration, so the program prints `0`, `cleanup`, `cleanup`, `2`, `cleanup`. The second `cleanup` in a row is the one `continue` ran for iteration `1`, whose `println(i)` was skipped.
+
+## See also
+
+- [Conditionals](/syntax/control-flow/conditionals) — `if`, `unless`, and the `if` expression, which share the mandatory-braces rule.
+- [Deferred Execution](/syntax/control-flow/deferred-execution) — how `break` and `continue` drain the defers registered in a loop body.
+- [Arrays](/syntax/fundamentals/arrays) — `T[]`, `Length`, and how ranges differ from arrays.
+- [Variables and Types](/syntax/fundamentals/variables-and-types) — declaration forms and the loop variable's scope.
+- [Operators](/syntax/fundamentals/operators) — the comparisons and short-circuiting `and`/`or` used in conditions.
+
+## Source
+
+- `read_while_statement`, `read_until_statement`, and `read_for_in_statement`: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
+- `for ... in` source selection and range bounds: [`ShardScript/src/semantic/ExpressionBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder.cpp) and [`ShardScript/src/semantic/ExpressionBinder_Literals.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Literals.cpp)
+- `RangeEnumerable`, `IIndexable`, and the array `Length` property: [`ShardScript/src/semantic/components/Enumerables.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Enumerables.cpp)
+- Loop lowering, `break`/`continue`, and defers: [`ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp)
+- Range cursor `MoveNext` and `Current`: [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)
+- Iteration over all four source kinds: [`tests/semantic/for_in_enumerable.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/for_in_enumerable.shard)

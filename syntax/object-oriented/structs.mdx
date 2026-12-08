@@ -1,0 +1,329 @@
+---
+title: Structs
+description: Declare ShardScript v0.7.0 structs — the language's only user-defined type — with reference semantics, new constructors, interface implementation, generics, and static members.
+---
+
+## Summary
+
+A `struct` is the only user-defined type in ShardScript. It groups fields, properties, indexers, methods, constructors, operators, and an optional `drop` finalizer under one name, and it has **reference semantics**: a variable of a struct type holds a reference to an instance, so two variables can name the same object. A struct may implement interfaces, and nothing else — there is no `class` keyword, no struct inheritance, and no `base`, `virtual`, or `override`.
+
+The remaining type declarations are `interface`, `enum`, and `delegate`.
+
+## Syntax
+
+A struct is declared at namespace scope (or at the top level of a file) with optional modifiers, a name, optional type parameters, optional constraints, an optional interface list, and a body:
+
+```csharp
+[access] [static] struct Name
+{
+    // member declarations
+}
+```
+
+Type parameters come first, then the `where` clauses, then the interface list after the colon:
+
+```csharp
+public struct Pair<T> where T : IComparable<T>
+{
+    public First: T;
+    public Second: T;
+}
+```
+
+```csharp
+public struct Item : INamed, ICounted
+{
+    // implements both interfaces
+}
+```
+
+A body may be empty, and the braces may be replaced by a semicolon to declare a struct with no members:
+
+```csharp
+struct Empty;
+```
+
+These member kinds are allowed inside a struct body:
+
+| Member | Declaration form | Documented in |
+| --- | --- | --- |
+| Field | `[modifiers] Name: Type;` | [Fields and Properties](/syntax/object-oriented/fields-and-properties) |
+| Property | `[modifiers] Name -> Type { get; set; }` | [Fields and Properties](/syntax/object-oriented/fields-and-properties) |
+| Indexer | `[modifiers] Name[arguments] -> Type { get; set; }` | [Fields and Properties](/syntax/object-oriented/fields-and-properties) |
+| Constructor | `[access] new(parameters) { ... }` | [Constructors](/syntax/object-oriented/constructors) |
+| Method | `[access] [static] func Name(parameters) -> Type { ... }` | [Methods](/syntax/object-oriented/methods) |
+| Operator | `public static operator +(left: Self, right: Self) -> Type` | [Operator Overloading](/syntax/object-oriented/operator-overloading) |
+| Finalizer | `[access] drop { ... }` | [Drop and Weak](/syntax/resource-management/drop-and-weak) |
+
+## Parameters / Arguments
+
+A struct declaration accepts the following grammatical elements, in this order.
+
+| Part | Form | Meaning |
+| --- | --- | --- |
+| Modifiers | `public`, `private`, `static` | Access and linking of the type. `protected` and `internal` are lexed and parsed but ignored. |
+| Name | identifier | The type name. Must be unique in its scope. |
+| Type parameters | `<T, U>` | Optional generic parameters used by member signatures. |
+| Constraints | `where T : IConstraint, IOther` | Restricts each type parameter. Written before the interface list. |
+| Base interfaces | `: IInterface, IOtherInterface` | Optional comma-separated interfaces the struct implements. Every member they declare must be implemented. |
+| Body | `{ ... }` or `;` | Member declarations, or an empty declaration. |
+
+Modifiers must appear in the order access, then `static`. Repeating a modifier or writing them out of order is a parse error.
+
+| Modifier | Applies to | Effect |
+| --- | --- | --- |
+| `public` | type, member | Recorded as accessible outside the declaring type. |
+| `private` | type, member | The default when no access modifier is written. |
+| `static` | type, member | On a type: the struct may declare only type-level members. On a member: the member belongs to the type, not to an instance. |
+| `protected`, `internal` | type, member | Parsed, then ignored. Only `public` and `private` are recorded. |
+
+## Returns
+
+A struct declaration does not evaluate to a value. Constructing an instance, `new Name(arguments)`, evaluates to a reference to the new instance — that reference is what gets assigned, passed to a function, or widened to an interface.
+
+## Exceptions / Errors
+
+- **`class` instead of `struct`** — `class` is not a keyword in the grammar; a declaration that starts with it reports `Expected member declaration` at the keyword and again at the name, and the rest of the declaration is not parsed as a type.
+- **`init` instead of `new`** — constructors are declared with `new`; `init(...)` reports `Expected member declaration`.
+- **Inheritance** — listing a struct after the colon reports `Base type must be an interface`.
+- **Unimplemented interface member** — a struct that implements an interface but omits a member reports `Type 'Square' does not implement member 'Name' of interface 'IShape'`.
+- **Instance member in a static struct** — reports `Cannot declare a non static Field in static Type`, with `Property`, `Indexator`, or `Method` in place of `Field` for the other member kinds.
+- **Instance member through the type name** — reading `Box.Value` where `Value` is an instance field reports `Cannot access instance field 'Box.Value' from type context`; instance properties report `Cannot access instance property 'Prop' from type context`.
+- **`this` in a static member** — a static member has no receiver, so `this` reports `Symbol 'this' not found in current scope`.
+- **Nested type** — declaring a struct inside another struct reports `Structs can only be declared inside Namespace`.
+- **Duplicate type name** — a second declaration with the same fully qualified name aborts the compilation with `symbol already defined: 'Thing' in global`.
+- **Modifier order** — repeating a modifier reports `Duplicate modifier`, and writing `static public` reports `Modifier out of order`.
+
+## Remarks
+
+**Reference semantics.** Every struct instance is an object, and every struct variable, parameter, and return value carries a reference to it. Assigning one variable to another copies the reference, so a write through either name is visible through the other, and a callee that mutates an instance through a parameter changes the caller's object. A local initialized from a member also aliases: in `quiet: Inner = outer.Part`, `quiet` names the same instance the field holds, not a copy of it.
+
+**Placement is an optimization, not a type distinction.** The `PragmaticAnalyzer` phase runs `SinkAnalyzer` and then `PlacementAnalyzer`, which assigns each allocation site a `PlacementVerdict`: `Stack` (a slot in the owning frame), `ReturnSlot` (the caller's return buffer, so a returned instance is built where the caller reads it), or `Heap` (a slab allocation). A non-escaping instance is therefore usually never allocated on the heap, but this is invisible in the language: semantics stay referential, and there is no value-versus-reference split in the type system.
+
+**Interfaces only.** A struct cannot derive from another struct, so there is no `base` call, no `virtual`, `override`, `abstract`, `sealed`, or `partial`. An interface declares method, property, and indexer contracts; each of its virtual members receives a stable slot in the pragmatic model, and a type's shape records the implementation it resolved — that is how a call through an interface reference reaches the struct's member. See [Interfaces](/syntax/object-oriented/interfaces).
+
+**Constructors.** Construction uses `new(...)` with a block body or an expression body (`public new(x: int) => this.X = x;`). The compiler synthesizes a parameterless constructor only while the struct declares none: once any constructor is written, `new Name()` requires a matching overload. Instance field initializers run before the constructor body, in declaration order. See [Constructors](/syntax/object-oriented/constructors).
+
+**`this` and `self`.** Inside instance members the receiver is named `this`; it is an implicit first parameter, not a declared one. `self` (equivalently `Self`) is a *type* alias for the enclosing type, usable in member signatures and fields, such as `public Next: self;`. It is not an alias for the instance. See [Self Type](/syntax/object-oriented/self-type).
+
+**Static structs.** Marking the declaration `static` restricts it to type-level state: an instance field, property, indexer, or method is rejected where it is declared. A `static struct` is the idiomatic home for utility functions and process-wide state, reached through the type name (`Settings.Limit`).
+
+**Access modifiers.** The compiler records `public` and `private` on symbols; `protected` and `internal` parse but are dropped. Method calls do honor the recorded accessibility — calling a `private` method from outside its declaring struct reports `Method 'Hidden' is not accessible` — while a field or property read and write through an instance is currently not checked.
+
+**Weak fields and finalizers.** A field may be marked `weak`, which stops the collector from tracing that field so a cycle closed through it is collectable; see [Drop and Weak](/syntax/resource-management/drop-and-weak). A `drop` member declares a placement-aware finalizer: it runs when a value the frame owns goes out of scope or its slot is rebound, and when the collector reclaims a heap-owned instance.
+
+**Generics.** A struct may declare type parameters and constrain them with `where`, written before the interface list: `struct Pair<T> where T : IComparable<T>`. Construction spells the arguments (`new Pair<int>(3, 9)`). See [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints).
+
+<Info>
+There is no `class`, no `object`, and no `any` type. When migrating C# code, every `class` becomes a `struct`, `init` becomes `new`, `double` becomes `float`, and inherited members move into the struct or into an interface.
+</Info>
+
+## Examples
+
+Fields, a field initializer, a constructor, and a method:
+
+```csharp
+using stdio;
+
+struct Counter
+{
+    public Label: string;
+    public Count: int = 0;
+
+    public new(label: string)
+    {
+        this.Label = label;
+    }
+
+    public func Increment() -> void
+    {
+        this.Count = this.Count + 1;
+    }
+
+    public func Describe() -> string
+    {
+        return this.Label + ": " + this.Count;
+    }
+}
+
+func Main() -> void
+{
+    c: Counter = new Counter("clicks");
+    c.Increment();
+    c.Increment();
+
+    println(c.Describe());
+}
+```
+
+Reference semantics: two names for one instance.
+
+```csharp
+using stdio;
+
+struct Cell
+{
+    public Value: int;
+
+    public func Bump() -> void
+    {
+        this.Value = this.Value + 1;
+    }
+}
+
+func Main() -> void
+{
+    a: Cell = new Cell();
+    a.Value = 10;
+
+    b: Cell = a;
+    b.Value = 20;
+
+    // Both names refer to the same instance.
+    println(a.Value);
+
+    a.Bump();
+    println(b.Value);
+}
+```
+
+Implementing two interfaces and using the instance through each interface type:
+
+```csharp
+using stdio;
+
+public interface INamed
+{
+    func Name() -> string;
+}
+
+public interface ICounted
+{
+    func Count() -> int;
+}
+
+struct Item : INamed, ICounted
+{
+    public Label: string;
+    public Size: int;
+
+    public new(label: string, size: int)
+    {
+        this.Label = label;
+        this.Size = size;
+    }
+
+    public func Name() -> string
+    {
+        return this.Label;
+    }
+
+    public func Count() -> int
+    {
+        return this.Size;
+    }
+}
+
+func Main() -> void
+{
+    item: Item = new Item("glass", 4);
+
+    named: INamed = item;
+    counted: ICounted = item;
+
+    println(named.Name());
+    println(counted.Count());
+}
+```
+
+A generic struct with a constraint:
+
+```csharp
+using stdio;
+
+public struct Pair<T> where T : IComparable<T>
+{
+    public First: T;
+    public Second: T;
+
+    public new(first: T, second: T)
+    {
+        this.First = first;
+        this.Second = second;
+    }
+
+    public func Max() -> T
+    {
+        if (this.First.CompareTo(this.Second) >= 0)
+        {
+            return this.First;
+        }
+
+        return this.Second;
+    }
+}
+
+func Main() -> void
+{
+    p: Pair<int> = new Pair<int>(3, 9);
+    println(p.Max());
+}
+```
+
+A static struct holding process-wide state:
+
+```csharp
+using stdio;
+
+public static struct Settings
+{
+    public static Limit -> int
+    {
+        get => field;
+        set => field = value;
+    }
+
+    public static func Clamp(value: int) -> int
+    {
+        if (value > Settings.Limit)
+        {
+            return Settings.Limit;
+        }
+
+        return value;
+    }
+}
+
+func Main() -> void
+{
+    Settings.Limit = 10;
+
+    println(Settings.Clamp(4));
+    println(Settings.Clamp(42));
+}
+```
+
+## See also
+
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — data members, `Name -> Type` accessors, and indexers.
+- [Constructors](/syntax/object-oriented/constructors) — `new(...)` members and instance creation.
+- [Methods](/syntax/object-oriented/methods) — instance, static, generic, and async members.
+- [Interfaces](/syntax/object-oriented/interfaces) — the only base a struct can have.
+- [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints) — type parameters and `where` clauses.
+- [Self Type](/syntax/object-oriented/self-type) — `self` and `Self` inside a declaration.
+- [Operator Overloading](/syntax/object-oriented/operator-overloading) — operators as static members.
+- [Garbage Collection](/syntax/resource-management/garbage-collection) and [Drop and Weak](/syntax/resource-management/drop-and-weak) — reclamation, `weak` fields, and `drop` finalizers.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline) — where `SinkAnalyzer` and `PlacementAnalyzer` sit.
+
+## Source
+
+- Struct declaration parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
+- Struct syntax node: [`ShardScript/include/shard/parsing/nodes/members/StructDeclarationSyntax.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/parsing/nodes/members/StructDeclarationSyntax.hpp)
+- Struct symbol: [`ShardScript/include/shard/semantic/symbols/StructSymbol.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/semantic/symbols/StructSymbol.hpp)
+- Type and interface binding: [`ShardScript/src/semantic/TypeBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/TypeBinder.cpp)
+- Member collection and static-type rules: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
+- Symbol creation and modifier recording: [`ShardScript/src/semantic/SymbolFactory.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SymbolFactory.cpp)
+- Object creation and field initializers: [`ShardScript/src/compilation/ByteCodeEmitter.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter.cpp)
+- Placement verdicts: [`ShardScript/include/shard/pragmatic/PlacementVerdict.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/pragmatic/PlacementVerdict.hpp)
+- Placement analysis: [`ShardScript/include/shard/pragmatic/PlacementAnalyzer.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/pragmatic/PlacementAnalyzer.hpp)
+- Interface slot assignment: [`ShardScript/src/pragmatic/PragmaticAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PragmaticAnalyzer.cpp)

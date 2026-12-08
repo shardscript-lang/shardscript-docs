@@ -1,162 +1,126 @@
 ---
 title: Methods
+description: Declare instance, static, generic, and async methods on a struct, use expression bodies, and define drop finalizers in ShardScript v0.7.0.
 ---
 
 ## Summary
 
-  A **method** is a named block of code declared inside a class, struct, or interface
-  that defines the behaviour of a type. Methods may receive parameters, return values, be overloaded,
-  and be marked as instance, static, generic, asynchronous, or operator implementations.
+A method is a named callable member declared with `func` inside a `struct` or an `interface`. Every method has a parameter list and a body: a braced block, a single expression introduced by `=>`, or — inside an interface only — no body at all. A method can be instance or `static`, generic, `async`, or an operator implementation. A struct can also declare a `drop` finalizer, which uses the `drop` keyword instead of `func`.
+
+At namespace scope the same `func` keyword declares a free function rather than a member. See [Functions and Delegates](/syntax/functional/functions-and-delegates).
 
 ## Syntax
 
-  A method declaration consists of optional modifiers, the `func` keyword,
-  an identifier, a parenthesized parameter list, an arrow return type, and a braced body.
+A method declaration names the member with `func`, gives a parameter list, and supplies a body. The return type and the body are written in one of these shapes:
 
-// method_syntax.shard
-```csharp
-[access] [static|async|extern|export] func Name<T>(parameters) -> ReturnType
-{
-    // body
-}
-```
+| Form | Shape |
+| --- | --- |
+| Block body | `public func Deposit(amount: int) -> void { ... }` |
+| Expression body | `public func IsEmpty() -> bool => this.Balance == 0;` |
+| Inferred return type | `public func Peek() { return this.Balance; }` |
+| Static | `public static func Empty() -> Account { ... }` |
+| Generic | `public func Identity<T>(value: T) -> T { ... }` |
+| Async | `public async func Settle() -> void { ... }` |
+| Finalizer | `public drop { ... }` or `public drop => expression;` |
 
-  The grammar also supports constructor declarations using the `init` keyword
-  instead of `func`. Constructors follow the same parameter and overload rules
-  as ordinary methods, but have no return type annotation.
+A body introduced by `=>` is a single expression and must end with a semicolon. A block body uses braces. A method declared in a struct must have a body; only a method declared in an interface may end with `;` instead.
 
-// constructor_syntax.shard
-```csharp
-[access] init(parameters)
-{
-    // body
-}
-```
+Modifiers must appear in the order access, then `static`, then `async`. Repeating a modifier or writing them out of order is a parse error.
 
 | Modifier | Position | Effect |
-| --- | --- | ---
-| `public` | before func/init | Member is visible outside the declaring type. |
-| `private` | before func/init | Member is visible only inside the declaring type (default). |
-| `static` | after access modifier | Method belongs to the type itself; no this reference is passed. |
-| `async` | after access modifier | Method is lowered into a state machine and must return Task or ValueTask&lt;T&gt;. |
-| `extern` | after access modifier | Method body is supplied by a native host callback instead of bytecode. |
-| `export` | after access modifier | Marks the member for external visibility across shard boundaries. |
+| --- | --- | --- |
+| `public` | before `func` | The member is callable outside the declaring type. |
+| `private` | before `func` | The member is callable only inside the declaring type. This is the default. |
+| `static` | after the access modifier | No receiver is bound. The method is called through the type name. |
+| `async` | after `static` | The body may `await`. Call sites receive `Task` or `Task<T>`. |
+| `protected`, `internal` | before `func` | Lexed and parsed, but ignored: only `public` and `private` affect visibility. |
 
 ## Parameters / Arguments
 
-  Parameters are declared positionally with an explicit type annotation. The compiler checks every
-  argument at the call site for type compatibility. Instance methods have an implicit leading
-  parameter named `this` that holds the receiver object.
+Parameters are written as `name: Type` and separated by commas. The type is mandatory; parameters have no default values and no `ref`, `out`, or `params` modifiers.
 
 | Form | Example | Meaning |
-| --- | --- | ---
-| Named typed parameter | `name: string` | A parameter called name of type string. |
-| Multiple parameters | `a: int, b: int` | Two independent parameters. |
-| Generic parameter list | `func Swap<T>(a: T, b: T)` | Type parameter T is bound at call time. |
+| --- | --- | --- |
+| One typed parameter | `value: int` | A parameter named `value` of type `int`. |
+| Several parameters | `left: int, right: int` | Two independent parameters, matched positionally. |
 | No parameters | `()` | Empty parameter list. |
+| Generic parameter list | `func Map<T>(value: T) -> T` | `T` is bound per call or instantiation. |
+| Constraint on generics | `func Map<T>(value: T) -> T where T : IHashable` | `T` must satisfy the listed constraints. |
 
-  Methods are resolved by **signature**: the combination of the declaring type, method
-  name, and parameter types. Return type alone does not distinguish overloads.
+An instance method receives an implicit receiver named `this`. It is not written in the parameter list; the receiver occupies frame argument slot 0, and the first declared parameter occupies slot 1.
+
+Overloads are distinguished by name and parameter list — parameter count and parameter types. The return type does not participate in overload resolution.
 
 ## Returns
 
-  Every method must declare a return type after `->`. Use
-  `void` when the method does not produce a value. The compiler verifies that
-  every control path returns a value of the declared type for non-void methods.
+The `-> ReturnType` clause is optional only when the body yields a value. When the clause is absent, the compiler infers the return type from the returned expressions of a block body or from the expression of an expression body. A method that returns nothing must declare `-> void`; leaving the clause off a body that never returns a value leaves the return type unresolved, and each call reports `Method 'Name' return type not resolved`.
 
-| Return Type | Usage |
-| --- | ---
-| `void` | The method performs work but returns nothing. |
-| `int` | Returns a 64-bit signed integer. |
-| `double` | Returns a 64-bit IEEE 754 floating-point value. |
-| `bool` | Returns a Boolean value. |
-| `string` | Returns an immutable Unicode string. |
-| `T` | Returns a value of generic type T. |
-| `Task / ValueTask<T>` | Returned by async methods. |
+For an `async` method the declared type is the unwrapped result type. Callers do not see that type directly; the call expression is a task.
+
+| Declaration | What a call expression evaluates to |
+| --- | --- |
+| `func F() -> void` | No value. |
+| `func F() -> int` | An `int`. |
+| `func F() -> T` | A `T` supplied by the caller or instantiation. |
+| `async func F() -> void` | `Task`. |
+| `async func F() -> int` | `Task<int>`. |
 
 ## Exceptions / Errors
 
-  - **Missing return type** — Every method except  `init` must specify `-> ReturnType`.
-  - **Return type mismatch** — Returning an  `int` from a method declared `-> string` fails semantic analysis.
-  - **Unreachable end of non-void method** — If a non-void method can complete without a `return` statement, the compiler reports an error.
-  - **Ambiguous overload** — Two methods in the same type with the same name and identical parameter lists produce a duplicate-symbol error.
-  - **This in static context** — Using  `this` inside a `static` method is a compile-time error because there is no receiver instance.
-  - **Access violation** — Calling a  `private` method from outside the declaring type fails at compile time.
+- **Return type unresolved** — leaving off `-> ReturnType` on a body that never returns a value, then calling the method, reports `Method 'Name' return type not resolved`.
+- **Missing body** — a `func` declared in a struct (rather than an interface) without a body reports `Method should have a Body, as it's not marked as 'abstract'`.
+- **Body in an interface** — a `func` declared in an interface that has a body reports `Method should not have a Body, as it's declared inside interface`.
+- **Inaccessible method** — calling a `private` method from outside the declaring type reports `Method 'Name' is not accessible`.
+- **Instance method through the type** — calling an instance method as `Type.Method()` reports `Cannot call instance method 'Name' from type context`.
+- **`this` in a static method** — a `static` method has no receiver, so `this` reports `Symbol 'this' not found in current scope`.
+- **No matching overload** — a call whose arguments do not fit any overload reports `Method 'Name' does not have an overload that accepts the supplied arguments`.
+- **Ambiguous overload** — two candidates that score equally report `The call to 'Name' is ambiguous between multiple overloads`.
+- **Misplaced finalizer forms** — `drop` with a parameter list reports `'drop' takes no parameters`, `drop -> Type` reports `'drop' declares no return type`, and a `static drop` reports `'drop' is an instance member`.
+- **Unhandled throwing call** — a call that may throw must be handled or propagated with the `try` prefix. See [Exceptions](/syntax/control-flow/exceptions).
 
 ## Remarks
 
-  **Instance versus static.** An instance method receives the receiver object as the
-  first argument on the new frame's evaluation stack (slot 0). The body accesses it through the
-  `this` keyword. A static method has no implicit receiver, so its first
-  declared parameter occupies slot 0. Static methods are invoked through the type name, while
-  instance methods are invoked through an object reference.
+**Instance and static.** An instance method binds `this` to the receiver and is called through an object or interface reference. A `static` method binds no receiver; its first declared parameter uses argument slot 0 and it is called through the type name. `this` exists only inside instance methods.
 
-  **Overloading.** Multiple methods may share the same name as long as their parameter
-  lists differ in arity or type. Constructors (`init`) may also be overloaded,
-  which is the primary way to provide several initialization patterns for a class. Overload
-  resolution is performed at compile time and prefers exact type matches.
+**Overloading.** Several methods may share a name when their parameter lists differ. The compiler scores each candidate against the argument types and picks the lowest score; if two candidates score equally, the call reports `The call to 'Name' is ambiguous between multiple overloads`. Overloading is resolved at compile time — ShardScript has no dynamic dispatch and no `virtual` or `override` modifiers.
 
-  **Generic methods.** A method can declare its own type parameters independent of any
-  enclosing type. The type arguments may be specified explicitly at the call site
-  (`obj.Method<int>(value)`) or, in many cases, inferred from the
-  argument types.
+**Generic methods.** A method may declare its own type parameters, independent of the enclosing type. Type arguments are usually inferred from the argument types, or written explicitly at the call (`c.Identity<int>(5)`). A `where` clause restricts the type parameters; see [Generic Constraints](/syntax/object-oriented/generic-constraints).
 
-  **Operator methods.** Operator overloading is implemented with a static method whose
-  name is an operator symbol. Binary operators take two parameters; unary operators take one. Only
-  a fixed set of operators can be overloaded; see the Operators reference page for the complete
-  table.
+**Expression bodies.** `func Name(...) -> ReturnType => expression;` evaluates `expression` and returns its value. If the return type is `void`, the expression is evaluated and its value discarded. An expression-bodied method is emitted exactly like a one-statement block body.
 
-  **Async methods.** Marking a method with `async` causes the
-  compiler to rewrite it into a state machine. The method must return `Task`
-  when it produces no value, or `ValueTask<T>` when it produces a value.
-  Inside an async method, `await` yields control until the awaited operation
-  completes.
+**Async methods.** `async` does not wrap the declared type — it marks the method as one whose calls produce a task. Write `async func Load() -> int`; a call evaluates to `Task<int>`. Write `async func Run() -> void`; a call evaluates to `Task`. There is no compiler-generated state machine: `await` suspends the live frame and the event loop resumes it. `await` is also valid in synchronous functions, including `Main`. `Main` itself cannot be `async`. See [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks).
 
-  **Extern methods.** An `extern` method declares a signature
-  without a body. The implementation is provided by the host runtime through a native callback.
-  Extern methods are used for interop with the standard library shards and with custom native
-  plugins.
+**Drop finalizers.** `drop { ... }` and `drop => expression;` declare a finalizer. It runs when a value the frame owns goes out of scope or its slot is rebound, and when the collector reclaims a heap-owned instance. A returned value belongs to the caller, so the returning frame does not finalize it. An unnamed droppable temporary always travels as a heap object, because no scope would finalize it in place. See [Drop and Weak](/syntax/resource-management/drop-and-weak).
 
-<Warning title="Virtual and override not yet implemented">
-ShardScript recognizes the access modifiers `public` and
-  `private`, and reserves the keywords `protected` and
-  `internal` at the lexer level. However, class inheritance with
-  `virtual`, `override`, `abstract`,
-  or `sealed` modifiers is not implemented in the current compiler. Use
-  interfaces for polymorphic dispatch today.
-</Warning>
+**Operators and extension methods.** Operators are declared with `operator` and are always `public` and `static`; see [Operator Overloading](/syntax/object-oriented/operator-overloading). A `static func` whose first parameter is the receiver can be called as an extension; see [Extension Methods](/syntax/object-oriented/extension-methods).
+
+**Interface members.** A method declared in an interface has no body and is implicitly public and virtual. A struct implements it by declaring a method with a matching signature. See [Interfaces](/syntax/object-oriented/interfaces).
 
 ## Examples
 
-  **Basic instance method.**
+Instance methods, an inferred return type, and an expression body:
 
-// instance_method.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Counter
+struct Counter
 {
     public Count: int;
-
-    public init()
-    {
-        this.Count = 0;
-    }
 
     public func Step() -> void
     {
         this.Count = this.Count + 1;
     }
 
-    public func GetCount() -> int
+    public func GetCount()
     {
         return this.Count;
     }
+
+    public func Next() => this.Count + 1;
 }
 
-public static func Main() -> void
+func Main() -> void
 {
     c: Counter = new Counter();
 
@@ -164,19 +128,17 @@ public static func Main() -> void
     c.Step();
     c.Step();
 
-    println(c.GetCount());   // 3
+    println(c.GetCount());
+    println(c.Next());
 }
 ```
 
-  **Static methods and type-level state.**
+Static methods with type-level state:
 
-// static_methods.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class IdGenerator
+struct IdGenerator
 {
     private static NextId: int;
 
@@ -193,245 +155,125 @@ public class IdGenerator
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    println(IdGenerator.Generate());   // 0
-    println(IdGenerator.Generate());   // 1
-    println(IdGenerator.Generate());   // 2
+    println(IdGenerator.Generate());
+    println(IdGenerator.Generate());
 
     IdGenerator.Reset();
-    println(IdGenerator.Generate());   // 0
+    println(IdGenerator.Generate());
 }
 ```
 
-  **Method and constructor overloading.**
+A generic method:
 
-// overloading.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Point
+struct Container
 {
-    public X: double;
-    public Y: double;
-
-    // Parameterless constructor.
-    public init()
+    public func Identity<T>(value: T) -> T
     {
-        this.X = 0.0;
-        this.Y = 0.0;
-    }
-
-    // Overloaded constructor with coordinates.
-    public init(x: double, y: double)
-    {
-        this.X = x;
-        this.Y = y;
-    }
-
-    public func Move(dx: double, dy: double) -> void
-    {
-        this.X = this.X + dx;
-        this.Y = this.Y + dy;
-    }
-
-    // Overloaded Move that accepts a single offset applied to both axes.
-    public func Move(offset: double) -> void
-    {
-        this.Move(offset, offset);
-    }
-
-    public func ToString() -> string
-    {
-        return "(" + this.X + ", " + this.Y + ")";
+        return value;
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    a: Point = new Point();
-    b: Point = new Point(3.0, 4.0);
+    c: Container = new Container();
 
-    a.Move(1.0);
-    b.Move(0.5, -0.5);
-
-    println(a.ToString());   // (1, 1)
-    println(b.ToString());   // (3.5, 3.5)
+    println(c.Identity<int>(5));
+    println(c.Identity<string>("shard"));
 }
 ```
 
-  **Generic method.**
+Async methods declare their result type, not a task type:
 
-// generic_method.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Container<T>
+struct Greeter
 {
-    public Value: T;
+    public Name: string;
 
-    // Wrap a value of a different type in a new container.
-    public func As<U>() -> Container<U>
+    public new(name: string)
     {
-        result: Container<U> = new Container<U>();
-        return result;
-    }
-}
-
-public static func Swap<T>(a: T, b: T) -> T[]
-{
-    pair: T[] = new T[2];
-    pair[0] = b;
-    pair[1] = a;
-    return pair;
-}
-
-public static func Main() -> void
-{
-    c: Container<int> = new Container<int>();
-    c.Value = 7;
-
-    wrapped: Container<string> = c.As<string>();
-    wrapped.Value = "seven";
-    println(wrapped.Value);
-
-    swapped: int[] = Swap<int>(1, 2);
-    println(swapped[0]);   // 2
-    println(swapped[1]);   // 1
-}
-```
-
-  **Operator overloading as a static method.**
-
-// operator_method.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public class Vector2
-{
-    public X: double;
-    public Y: double;
-
-    public init(x: double, y: double)
-    {
-        this.X = x;
-        this.Y = y;
+        this.Name = name;
     }
 
-    // Binary + adds two Vector2 values component-wise.
-    public static operator +(a: Vector2, b: Vector2) -> Vector2
-    {
-        return new Vector2(a.X + b.X, a.Y + b.Y);
-    }
-
-    // Unary - negates both components.
-    public static operator -(v: Vector2) -> Vector2
-    {
-        return new Vector2(-v.X, -v.Y);
-    }
-}
-
-public static func Main() -> void
-{
-    u: Vector2 = new Vector2(1.0, 2.0);
-    v: Vector2 = new Vector2(3.0, 4.0);
-
-    sum: Vector2 = u + v;
-    neg: Vector2 = -sum;
-
-    println("sum: " + sum.X + ", " + sum.Y);     // sum: 4, 6
-    println("neg: " + neg.X + ", " + neg.Y);     // neg: -4, -6
-}
-```
-
-  **Async method.**
-
-// async_method.shard
-```csharp
-using stdio;
-using async;
-
-namespace demo;
-
-public class DelayedGreeter
-{
-    public Message: string;
-
-    public init(message: string)
-    {
-        this.Message = message;
-    }
-
-    public async func GreetAfter(ms: int) -> Task
+    public async func GreetAfter(ms: int) -> void
     {
         await Task.Delay(ms);
-        println(this.Message);
+        println(this.Name);
+    }
+
+    public async func Loud() -> string
+    {
+        await Task.Delay(1);
+        return this.Name + "!";
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    greeter: DelayedGreeter = new DelayedGreeter("hello after delay");
-    task: Task = greeter.GreetAfter(50);
-    task.Wait();
+    g: Greeter = new Greeter("hello");
+
+    pending: Task = g.GreetAfter(1);
+    await pending;
+
+    shout: string = await g.Loud();
+    println(shout);
 }
 ```
 
-  **Access modifiers and common mistakes.**
+A `drop` finalizer:
 
-// access_modifiers.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Vault
+struct Res
 {
-    // Public getter, private backing storage.
-    public func Balance() -> int
+    public static Dropped: int;
+    public Id: int;
+
+    public new(id: int)
     {
-        return this._balance;
+        this.Id = id;
     }
 
-    public func Deposit(amount: int) -> void
+    public drop
     {
-        if (amount > 0)
-        {
-            this._balance = this._balance + amount;
-        }
+        Res.Dropped = Res.Dropped + 1;
     }
-
-    private _balance: int;
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    vault: Vault = new Vault();
-
-    vault.Deposit(100);
-    println(vault.Balance());   // 100
-
-    // vault._balance = 0;      // ERROR: _balance is private
+    first: Res = new Res(1);
+    println(first.Id);
+    println(Res.Dropped);
 }
 ```
-
-<Info>
-The default accessibility for methods is `private`. Mark methods that form
-  the public API of a type with `public` explicitly.
-</Info>
 
 ## See also
 
-  - [`Functions`](/syntax/functional/functions-and-delegates) — core function declaration and call syntax shared by every callable named block.
-  - [`Constructors and Initialization`](/syntax/object-oriented/constructors) — special `init` methods for object creation.
-  - [`Delegates`](/syntax/functional/functions-and-delegates) — callable value types for storing and passing functions.
+- [Functions and Delegates](/syntax/functional/functions-and-delegates) — free functions and the `func` keyword outside a type.
+- [Constructors](/syntax/object-oriented/constructors) — the `new` member used to initialize an instance.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — data members and `Name -> Type` accessors.
+- [Interfaces](/syntax/object-oriented/interfaces) — bodyless method contracts and dispatch.
+- [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints) — type parameters and `where` clauses.
+- [Extension Methods](/syntax/object-oriented/extension-methods) — `static func` members called as extensions.
+- [Operator Overloading](/syntax/object-oriented/operator-overloading) — operators as static methods.
+- [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks) — the `async` modifier end to end.
+- [Drop and Weak](/syntax/resource-management/drop-and-weak) — finalizers and weak references.
 
 ## Source
 
-  Method declarations are parsed into `MethodDeclarationSyntax` nodes in `ShardScript/ShardScript/src/parsing/SourceParser.cpp`. The syntax node definition is in `ShardScript/ShardScript/include/shard/parsing/nodes/MemberDeclarations/MethodDeclarationSyntax.hpp`.
+- Method, finalizer, and operator parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
+- Method syntax node: [`ShardScript/include/shard/parsing/nodes/members/FunctionDeclarationSyntax.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/parsing/nodes/members/FunctionDeclarationSyntax.hpp)
+- Member collection and body rules: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
+- Modifier application: [`ShardScript/src/semantic/SymbolFactory.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SymbolFactory.cpp)
+- Return-type inference: [`ShardScript/src/semantic/ExpressionBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder.cpp)
+- Async call typing: [`ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp) and [`ShardScript/src/semantic/SemanticModel.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SemanticModel.cpp)
+- Missing-return and finalizer rules: [`ShardScript/src/semantic/ControlFlowAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ControlFlowAnalyzer.cpp)
+- Method and finalizer emission: [`ShardScript/src/compilation/ByteCodeEmitter.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter.cpp) and [`ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp)

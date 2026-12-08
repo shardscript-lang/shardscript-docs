@@ -1,376 +1,301 @@
 ---
 title: Async Functions
+description: The async modifier in ShardScript v0.7.0 — unwrapped return types, the Task and Task-of-T handles callers receive, await in synchronous functions, and how a frame suspends on the libuv event loop.
 ---
 
 ## Summary
 
-  The `async` modifier turns a method into an asynchronous state machine that
-  can suspend at `await` expressions and resume later via the libuv event loop.
-  Async methods return either `Task` (for void operations) or
-  `ValueTask<T>` (for value-producing operations), giving callers explicit
-  control over waiting, fire-and-forget execution, and result retrieval.
+The `async` modifier marks a function whose body may suspend at `await`. An async function declares its **unwrapped** return type: `async func Foo() -> int` returns an `int` to its own body, while callers receive a `Task<int>`; `async func Bar() -> void` gives callers a `Task`.
+
+There is no compiler-generated state machine. `await` suspends the live call frame, and the runtime resumes it from the libuv event loop when the awaited task settles.
 
 ## Syntax
 
-  An async method is declared by placing `async` immediately before
-  `func`. The return type must be one of the two async task types from the
-  `async` namespace.
+```text
+async-function := modifiers 'async' 'func' identifier '(' parameter-list? ')' '->' type block
+```
 
-// async_signature.shard
+`async` is an ordinary declaration modifier, so it may sit anywhere in the modifier list before `func`. The declared return type is the unwrapped type the body returns.
+
 ```csharp
-// Void-returning async method.
-public static async func DoWork() -> Task
-{
-    await Task.Delay(100);
-}
+using stdio;
 
-// Value-returning async method.
-public static async func GetNumberAsync() -> ValueTask<int>
+// Callers receive Task<int>; the body returns int.
+async func Compute(x: int) -> int
 {
     await Task.Delay(10);
-    return 42;
+    return x * 2;
+}
+
+// Callers receive Task; the body returns nothing.
+async func Notify() -> void
+{
+    await Task.Delay(10);
+    println("notified");
 }
 ```
 
 | Element | Required | Description |
-| --- | --- | ---
-| `async` | Yes | Appears before func; enables await and triggers state-machine lowering. |
-| `func` | Yes | Declares a function, just like a synchronous method. |
-| modifiers | No | Access modifiers (public, internal), static, and other method modifiers are allowed. |
-| parameters | No | Parameter list is identical to synchronous methods. |
-| return type | Yes | Must be async.Task or async.ValueTask&lt;T&gt;. |
+| --- | --- | --- |
+| `async` | Yes | A modifier; enables `await` in the body and makes callers receive a task. |
+| `func` | Yes | Declares a function, exactly as for a synchronous function. |
+| modifiers | No | `public`, `private`, `static` and the other function modifiers combine with `async`. |
+| `parameters` | No | The parameter list is identical to a synchronous function's. |
+| `return type` | Yes | The unwrapped type; `void` makes callers receive `Task`, any other type `T` makes them receive `Task<T>`. |
+| `block` | Yes | The body. Braces are mandatory. |
 
 ## Parameters / Arguments
 
-  Async methods take parameters exactly as synchronous methods do. The only special consideration is
-  that any parameter whose value must survive an `await` suspension is lifted
-  into a field on the compiler-generated state-machine class.
+Parameters are declared exactly as in a synchronous function. A parameter lives in the frame that owns it, so it keeps its value across any number of `await` suspensions, and any reference it holds keeps its target alive for as long as the frame is suspended.
 
-  - `async` must appear immediately before `func`. It is not valid on constructors, destructors, or fields.
-  - The return type must be `Task` or `ValueTask<T>`. Other return types produce a compile-time error.
-  - `await` can only appear inside the body of an async method (or async lambda). Using it in a synchronous method is an error.
-  - The awaited expression must implement `IAwaitable` or  `IAwaiter`. The built-in `Task` and  `ValueTask<T>` types are self-awaiters.
-  - Parameters and locals whose lifetimes cross an `await` are hoisted into state-machine fields automatically by the compiler.
+- `async` is accepted on top-level functions, instance methods, and static methods.
+- `async` is read only from a function declaration; a constructor, a `drop` body, or a field has no async form.
+- There is no async lambda. A pipe lambda `|params| => expr` cannot be marked `async`.
+- `await` is an expression, so it may appear as a statement, in an initializer, as an argument, or inside a condition.
 
 ## Returns
 
-| Return type | Use case | Result access |
-| --- | --- | ---
-| `Task` | Async work that produces no value. | Call Task.Wait(task) or task.Wait(). |
-| `ValueTask<T>` | Async work that produces a value of type T. | Call ValueTask.Wait(task), then read task.Result. |
+| Declared return type | What the body returns | What callers receive |
+| --- | --- | --- |
+| `void` | nothing | `Task` |
+| `T` | a value of type `T` | `Task<T>` |
 
-  When an async method returns `Task`, the returned object represents only
-  completion or failure. When it returns `ValueTask<T>`, the result value
-  is stored in the task after completion and exposed through the `Result`
-  property.
+The body uses an ordinary `return` with the unwrapped type:
+
+```csharp
+async func GetCount() -> int
+{
+    await Task.Delay(1);
+    return 42;
+}
+```
+
+A caller of `GetCount` holds a `Task<int>`, which it can `await` to obtain the `int`. See [Tasks](/syntax/async/tasks) for the members of `Task` and `Task<T>`.
 
 ## Exceptions / Errors
 
-  - **Invalid async return type** — An async method that does not return `Task` or `ValueTask<T>` fails semantic analysis.
-  - **await outside async** — `await`  used in a synchronous method, property getter, or constructor is rejected.
-  - **Non-awaitable type** — Awaiting an expression whose type does not implement `IAwaitable` or `IAwaiter`  produces a compile error.
-  - **Mismatched return value** — Returning a value from a  `Task`-returning async method, or omitting the return value from a  `ValueTask<T>`-returning method, is an error.
-  - **Unhandled async exception** — An exception thrown inside an async method is captured by the task, which transitions to `FAULTED`. The exception is re-thrown when the caller invokes `Wait()` or reads  `.Result`.
-  - **Premature result access** — Reading  `ValueTask<T>.Result` before the task is completed reads the uninitialized field. Always `Wait()` first.
+- **Async entry point** — `async func Main()` is rejected with `entry point 'Main' cannot be async`. The program entry point must be synchronous; `Main` may still `await`.
+- **Awaiting a non-task** — awaiting a value that is not a `Task` or `Task<T>` raises `await target is not a Task`.
+- **Deadlock** — if a synchronous frame awaits a task that can never settle, the runtime raises `deadlock: awaited task never completed`. The same guard for child tasks reports `deadlock: async children never completed`.
+- **Unobserved child fault** — an unawaited child task that faults does not lose its exception; the fault is rethrown when the spawning frame returns, so it surfaces as an ordinary exception at that point.
+- **Faulted await** — awaiting a faulted task raises the exact exception the task stored.
 
 ## Remarks
 
-## State machine overview
+### No state machine
 
-  Before bytecode is emitted, the compiler runs a dedicated lowering pipeline on every async method.
-  The original body is rewritten into a compiler-generated class with a `MoveNext`
-  method, a `State` field, and fields for every lifted local and parameter.
+Earlier designs lowered async functions into classes with a `MoveNext` method and a state field. That machinery no longer exists. An async call creates a child `CallStackFrame`; `OpCode::AWAIT` either parks that frame or, when the awaiting frame is synchronous, pumps the event loop inline until the task settles.
 
-  - **AsyncHoistingPass** discovers await sites and decides which parameters and locals must survive suspension.
-  - **AsyncAnalysisPass** validates control flow, defers, and try/catch regions across await boundaries.
-  - **AsyncStateMachineLowering** creates the state-machine class, splits the body at each `await`, and emits a  `MoveNext` dispatcher that switches on the state field.
-  - **AsyncEmissionPass** emits the bytecode sequences for saving state, registering continuations, and resuming after completion.
+### Where suspension happens
 
-  Each `await` becomes a state transition. The compiler emits code that checks
-  `IsCompleted`, registers the state machine as the continuation via
-  `OnCompleted`, sets the next state, and returns from the current bytecode loop.
-  When the awaited operation completes, the event loop invokes `MoveNext`, which
-  jumps to the resume segment and restores the lifted locals.
+The runtime distinguishes two situations at an `await`:
 
-## Await suspension and the fast path
-
-  `await` is a unary operator with high precedence. It can appear as a
-  statement, an assignment initializer, or even inside an `if` condition. When
-  the awaited task is already completed — for example, a `ValueTask.FromResult`
-  value — the compiler bypasses suspension and continues synchronously.
+- **The awaiting frame is an async frame.** The frame is recorded as a waiter on the task, its interruption is set to awaiting, and control returns to the VM. When the task settles, the frame is made runnable again and resumes at the instruction after the `await`.
+- **The awaiting frame is synchronous.** The frame cannot be parked, so the VM runs the event loop (`pump_async_once`) until the task settles, then continues with the result. This is why `await` works in an ordinary function — including `Main`.
 
 <Info>
-`Task` and `ValueTask<T>` are self-awaiters: their
-  `GetAwaiter()` method returns `this`. This avoids
-  allocating a separate awaiter object for every await expression.
+Because a synchronous `await` pumps the loop, `await` in `Main` is the normal way to run asynchronous work to completion. The entry point itself still must not be declared `async`.
 </Info>
 
-## Calling conventions
+### Structured concurrency
 
-  Invoking an async method returns a task immediately; the body runs later as the event loop pumps.
-  The caller decides how to relate to the task:
+A child task belongs to the frame that spawned it:
 
-  - **Wait** — `Task.Wait(task)` or  `task.Wait()` cooperatively blocks the calling thread by running the event loop until the task completes. If the task faulted, the stored exception is re-thrown.
-  - **Retrieve a result** — For `ValueTask<T>`, call `ValueTask.Wait(task)` and then read `task.Result`.
-  - **Fire and forget** — `Task.Shoot(task)`  releases the caller's frame ownership so the task runs independently. The VM terminates outstanding fire-and-forget tasks at shutdown.
+- When a frame returns, it waits for the children it launched and did not await (`wait_for_children`) before the frame is torn down.
+- A child that faulted while unobserved is rethrown on frame exit.
+- When a frame unwinds because of an exception, its children are abandoned rather than awaited (`abandon_children`).
 
-## Cooperative execution and the event loop
+This means discarding an async call is not fire-and-forget: the result is still awaited automatically when the spawning frame returns. `Task` has no `Wait` and no `Shoot`; nothing has to be done to observe a child.
 
-  ShardScript async code is single-threaded and cooperative. Only one task's bytecode runs at a time;
-  suspension happens only at explicit `await` points. The event loop (backed by
-  libuv) dispatches timer and I/O callbacks on the same thread, so no locks or atomics are required
-  in user code.
+### defers and effects across a suspension
 
-<Warning>
-Long-running synchronous work inside an async method starves the event loop. Offload CPU-bound work
-  or insert yield points such as `await Task.Delay(0)` to let other tasks run.
-</Warning>
+A `defer` registered before an `await` still runs when the function eventually returns, no matter how many times the frame suspended in between. A suspended frame is a root: its locals, its `defer` entries, and everything those reach stay alive until the frame finishes.
 
-## defer and exception handling across awaits
+### The event loop is not a thread pool
 
-  `defer` statements registered before an `await` are
-  honored when the method eventually returns, even if the method suspends and resumes multiple times.
-  `try`/`catch`/`finally` regions are
-  preserved across suspensions; exceptions thrown inside awaited tasks are re-thrown at the await site
-  when the state machine resumes.
+Async execution is single-threaded and cooperative. Only one frame's bytecode runs at a time, and suspension happens only at `await`. Long synchronous work inside an async function therefore stalls every other task; the language provides no cancellation token or thread-offload primitive.
 
 ## Examples
 
-  **Basic Task and blocking wait.**
+### Awaiting an async result from Main
 
-// async_basic.shard
 ```csharp
 using stdio;
-using async;
 
-namespace demo;
-
-public class Program
+async func Compute(x: int) -> int
 {
-    public static async func DelayedHello() -> Task
-    {
-        println("before delay");
-        await Task.Delay(100);
-        println("after delay");
-    }
+    return x * 2;
+}
 
-    public static func Main() -> void
+func Main() -> void
+{
+    task: Task<int> = Compute(21);
+    println(await task);
+}
+```
+
+```text
+42
+```
+
+### An unawaited child is awaited when the frame returns
+
+```csharp
+using stdio;
+
+async func Delayed() -> void
+{
+    await Task.Delay(10);
+    println(1);
+}
+
+func Main() -> void
+{
+    Delayed();
+    println(2);
+}
+```
+
+`Main` prints `2` and then returns; the frame return awaits the child, which prints `1`.
+
+```text
+2
+1
+```
+
+### An async instance method
+
+```csharp
+using stdio;
+
+struct Counter
+{
+    public Number: int;
+
+    public async func Get() -> int
     {
-        Task.Wait(DelayedHello());
-        println("done");
+        await Task.Delay(1);
+        return this.Number;
+    }
+}
+
+func Main() -> void
+{
+    counter: Counter = new Counter();
+    counter.Number = 44;
+    println(await counter.Get());
+}
+```
+
+```text
+44
+```
+
+### await in a synchronous helper
+
+```csharp
+using stdio;
+
+async func Produce() -> int
+{
+    return 20;
+}
+
+func WaitFor(task: Task<int>) -> int
+{
+    return await task;
+}
+
+func Main() -> void
+{
+    try
+    {
+        println(WaitFor(Produce()));
+    }
+    catch error: RuntimeException
+    {
+        println(0);
     }
 }
 ```
 
-  **ValueTask and result access.**
+```text
+20
+```
 
-// async_valuetask.shard
+### An unobserved child fault is rethrown on frame exit
+
 ```csharp
 using stdio;
-using async;
 
-namespace demo;
-
-public class Program
+async func Failing() -> void
 {
-    public static async func GetNumberAsync() -> ValueTask<int>
-    {
-        await Task.Delay(10);
-        return 42;
-    }
+    await Task.Delay(5);
+    throw new RuntimeException();
+}
 
-    public static func Main() -> void
+async func FireAndForget() -> int
+{
+    Failing();
+    return 1;
+}
+
+func Main() -> void
+{
+    try
     {
-        task: ValueTask<int> = GetNumberAsync();
-        ValueTask.Wait(task);
-        result: int = task.Result + 1;
-        println(result);  // 43
+        println(await FireAndForget());
+    }
+    catch error: RuntimeException
+    {
+        println("fault propagated");
     }
 }
 ```
 
-  **Await inside loops and conditions.**
+```text
+fault propagated
+```
 
-// async_control_flow.shard
+### A `defer` survives suspension
+
 ```csharp
 using stdio;
-using async;
 
-namespace demo;
-
-public class Program
+async func Work() -> void
 {
-    public static async func GetBoolAsync() -> ValueTask<bool>
-    {
-        await Task.Delay(10);
-        return true;
-    }
+    defer println("released");
+    println("before");
+    await Task.Delay(10);
+    println("after");
+}
 
-    public static async func DoItAsync() -> Task
-    {
-        i: int = 0;
-        while (i < 4)
-        {
-            if (i % 2 == 0)
-            {
-                println("even before");
-                await Task.Delay(1);
-                println("even after");
-            }
-            else
-            {
-                println("odd before");
-                await Task.Delay(1);
-                println("odd after");
-            }
-
-            i = i + 1;
-        }
-
-        if (await GetBoolAsync())
-        {
-            println("condition true");
-        }
-
-        println("done");
-    }
-
-    public static func Main() -> void
-    {
-        Task.Wait(DoItAsync());
-    }
+func Main() -> void
+{
+    await Work();
 }
 ```
 
-  **Exception propagation and try/catch.**
-
-// async_exceptions.shard
-```csharp
-using stdio;
-using async;
-
-namespace demo;
-
-public class Program
-{
-    public static async func FaultyDelay() -> Task
-    {
-        await Task.Delay(10);
-        throw new RuntimeException();
-    }
-
-    public static async func CaughtAwait() -> Task
-    {
-        try
-        {
-            await FaultyDelay();
-            println("after await");  // never reached
-        }
-        catch (ex: RuntimeException)
-        {
-            println("caught inside async");
-        }
-    }
-
-    public static func Main() -> void
-    {
-        try
-        {
-            Task.Wait(CaughtAwait());
-        }
-        catch (ex: RuntimeException)
-        {
-            println("caught in Main");
-        }
-
-        println("done");
-    }
-}
+```text
+before
+after
+released
 ```
 
-  **Fire-and-forget with Task.Shoot.**
+## See also
 
-// async_fire_and_forget.shard
-```csharp
-using stdio;
-using async;
+- [Tasks](/syntax/async/tasks) — `Task`, `Task<T>`, `Task.Delay`, `ContinueWith`, and `TaskCompletionSource<T>`.
+- [Cooperative Multitasking](/syntax/async/cooperative-multitasking) — the single-threaded execution model behind suspension.
+- [Deferred Execution](/syntax/control-flow/deferred-execution) — `defer` and how deferred work is drained when a frame exits.
+- [Lambda Expressions](/syntax/functional/lambda-expressions) — pipe lambdas, including the continuations passed to `ContinueWith`.
+- [The Event Loop](/implementation-details/event-loop) — the libuv loop that resumes suspended frames.
+- [The Virtual Machine](/implementation-details/virtual-machine) — call frames, the eval region, and resumption.
 
-namespace demo;
+## Source
 
-public class Program
-{
-    public static async func Background() -> Task
-    {
-        println("background start");
-        await Task.Delay(100);
-        println("background end");
-    }
-
-    public static func Main() -> void
-    {
-        // Run independently; Main does not wait for completion.
-        Task.Shoot(Background());
-        println("main end");
-    }
-}
-```
-
-<Warning>
-Without `Task.Shoot`, discarding the returned task means the caller is not
-  blocked. If `Main` exits while the task is still pending, the VM halts the
-  outstanding task at shutdown. Use `Shoot` explicitly to document intent for
-  true fire-and-forget work.
-</Warning>
-
-  **Synchronously completed ValueTask.**
-
-// async_fromresult.shard
-```csharp
-using stdio;
-using async;
-
-namespace demo;
-
-public class Program
-{
-    public static func Main() -> void
-    {
-        task: ValueTask<int> = ValueTask.FromResult<int>(99);
-        println(task.IsCompleted);  // true
-        println(task.Result);       // 99
-        task.Wait();                // returns immediately
-    }
-}
-```
-
-  **defer across an await suspension.**
-
-// async_defer.shard
-```csharp
-using stdio;
-using async;
-
-namespace demo;
-
-public class Program
-{
-    public static async func DoItAsync() -> Task
-    {
-        defer println("deferred cleanup");
-        println("before");
-        await Task.Delay(10);
-        println("after");
-    }
-
-    public static func Main() -> void
-    {
-        task: Task = DoItAsync();
-        Task.Wait(task);
-    }
-}
-```
-
-<Info>
-In the defer example, the deferred action runs after the method body completes, regardless of how
-  many `await` suspensions occurred.
-</Info>
+- `async` as a declaration modifier: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
+- The entry-point rule (`entry point 'Main' cannot be async`): [`ShardScript/src/compilation/ByteCodeEmitter.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter.cpp)
+- Frame suspension and resumption at `await`: [`ShardScript/src/runtime/VirtualMachine_Async.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine_Async.cpp)
+- `AsyncRuntime` (tasks, waiters, continuations, the event loop): [`ShardScript/include/shard/runtime/AsyncRuntime.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/runtime/AsyncRuntime.hpp)
+- `OpCode::AWAIT`: [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
+- Tests: [`tests/async/basic_await.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/basic_await.shard), [`tests/async/auto_await.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/auto_await.shard), [`tests/async/non_async_await_helper.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/non_async_await_helper.shard), [`tests/async/abandoned_child.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/abandoned_child.shard)

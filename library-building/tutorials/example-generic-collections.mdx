@@ -1,314 +1,689 @@
 ---
-title: 'Example: shard.collections'
+title: "Example: A Native Generic Collection Library"
+description: Build a native ShardScript library that registers a generic growable list, derive the concrete element type from the receiver at run time, and pin the backing array while filling it.
 ---
 
-## Summary
+Generic types are registered once, as *open* declarations with type parameters. A native callback is
+never a generic instantiation, so it never receives type arguments from the engine: it reads the
+concrete element type from the values the caller passed. This tutorial builds a small native library
+that registers `GrowList<T>` — a growable array-backed list — and shows the two mistakes that break
+generic natives in v0.7: assuming a per-instantiation frame, and allocating into an unpinned array.
 
-  The `shard.collections` native library implements four generic collection types:
-  `List<T>`, `Dictionary<K,V>`,
-  `Queue<T>`, and `Stack<T>`. Its source lives in
-  `ShardScript.Framework/system/collections.shard.cpp` and demonstrates how to
-  register generic classes, structs, indexers, properties, methods, and enumerator implementations in
-  a single native library. The library registers the `collections` namespace and
-  exposes generic collection APIs that ShardScript code consumes like ordinary managed types.
+## Prerequisites
 
-## Syntax
+- A C++20 toolchain and CMake 3.30 or later.
+- A built ShardScript 0.7.0 runtime shared library, with the headers in `ShardScript/include`.
+- The `shard` interpreter on your `PATH`, or next to your build output.
+- [Your First Native C++ Library](/library-building/tutorials/your-first-shard-cpp-library), or
+  equivalent familiarity with `FuncCallState` callbacks and `SymbolBuilder`.
+- Basic knowledge of ShardScript generics: see
+  [Generics](/syntax/object-oriented/generics) and
+  [Generic constraints](/syntax/object-oriented/generic-constraints).
 
-  The library exports metadata and registration through the macros provided by
-  `<shard/ShardScriptLIB.hpp>`. The macros expand to the required
-  `extern "C"` symbols.
+## Scenario
 
-// collections.shard.cpp
+You want script code like this to work:
+
+```csharp
+using stdio;
+using growlist;
+
+func Main() -> void
+{
+    numbers: GrowList<int> = new GrowList<int>();
+    numbers.add(10);
+    numbers.add(20);
+
+    count: int = numbers.Count;
+    first: int = numbers[0];
+
+    println(count);
+    println(first);
+}
+```
+
+One registration must serve `GrowList<int>`, `GrowList<string>` and every other instantiation. The
+library therefore registers a single generic struct with one type parameter `T`, a private backing
+array, a private size field, a `Count` property, an indexer, and methods that operate on elements of
+whatever type the caller's receiver actually is.
+
+| Member | Signature | Purpose |
+| --- | --- | --- |
+| `GrowList<T>` (constructor) | `new()` | Empty list with no backing storage. |
+| `GrowList<T>` (constructor) | `new(capacity: int)` | Pre-allocates room for `capacity` elements. |
+| Field | `items: T[]` (private) | Backing array; `nil` until the first `add`. |
+| Field | `size: int` (private) | Number of live elements. |
+| Property | `Count -> int { get; }` | Element count. The name is fixed by the engine. |
+| Indexer | `this[index: int] -> T { get; set; }` | Reads or replaces one element. |
+| Method | `add(item: T) -> void` | Appends, growing the backing array if needed. |
+| Method | `clear() -> void` | Empties the list, keeping the backing array. |
+| Method | `to_array() -> T[]` | Copies the live elements into a new array. |
+
+The library is named `shard.growlist` and registers into the script namespace `growlist`.
+
+## Step-by-Step Instructions
+
+### 1. Create the project layout
+
+Make a directory next to your ShardScript checkout. Nothing in this project is coupled to the engine
+build; it only needs the engine's headers, the engine's import library, and two vendored third-party
+include directories that the engine headers pull in.
+
+| Path | Purpose |
+| --- | --- |
+| `growlist/CMakeLists.txt` | Build script for the shared library. |
+| `growlist/cmake/FindShardScript.cmake` | Locates the engine includes and libraries. |
+| `growlist/include/growlist/GrowList.hpp` | Registration declaration. |
+| `growlist/src/GrowListLib.cpp` | Library metadata and entry point. |
+| `growlist/src/GrowList.cpp` | Type registration and callbacks. |
+| `growlist/app.shard` | ShardScript program that exercises the library. |
+
+```bash
+mkdir -p growlist/src growlist/include/growlist growlist/cmake
+```
+
+### 2. Declare the library and its entry point
+
+`src/GrowListLib.cpp` holds the two `extern "C"` exports and nothing else. Registration is delegated
+to a function in its own translation unit, which keeps one type per file — the layout the rest of the
+framework libraries follow.
+
 ```cpp
+// src/GrowListLib.cpp
 #include <ShardScript.hpp>
+
+#include <growlist/GrowList.hpp>
 
 using namespace shard;
 
 SHARDLIB_GETMETADATA
 {
-    lib.Name        = L"shard.collections";
-    lib.Description = L"Standard collections";
-    lib.Version     = L"0.3.0";
+	lib.Name = L"shard.growlist";
+	lib.Description = L"Growable generic list example for ShardScript";
+	lib.Version = L"1.0.0";
 }
 
 SHARDLIB_ENTRYPOINT
 {
-    SymbolBuilder<NamespaceSymbol> collectionsNs(context, L"collections");
-
-    // Register List<T>, Dictionary<K,V>, Queue<T>, Stack<T>,
-    // supporting structs, and enumerators here.
+	shard::growlist::register_growlist(context);
 }
 ```
 
-  Each collection is registered as a generic class with type parameters and fields. The following
-  table lists the public surface area that `shard.collections` exposes to
-  ShardScript.
+Two things about the metadata: the name is the library's identity (what dependency expressions are
+matched against), and the version has all three components. A two-part spelling such as `1.0` does
+not parse, and a module whose metadata cannot be read is skipped with a warning — the first symptom
+of that is a "namespace not found" error in the script.
 
-| Type | Members | Description |
-| --- | --- | ---
-| `List<T>` | Add(item), ElementAt(index), RemoveAt(index), Clear, Length, [index] | Growable array-backed list. |
-| `Dictionary<K,V>` | Add(key, value), Remove(key), ContainsKey(key), Clear, Count, Keys, Values, [key] | Open-addressed hash table. |
-| `Queue<T>` | Enqueue(item), Dequeue(), Peek(), Clear, Count, Contains(item) | Circular array-backed FIFO queue. |
-| `Stack<T>` | Push(item), Pop(), Peek(), Clear, Count, Contains(item) | Array-backed LIFO stack. |
-| `KeyValuePair<K,V>` | Key, Value | Value type returned by Dictionary enumerator. |
+`include/growlist/GrowList.hpp` is a single declaration:
 
-## Parameters / Arguments
-
-  The generic arguments are resolved at runtime from `context.Frame->TypeArguments`
-  in the same order in which the type parameters were registered.
-
-| Type parameter | Registered as | Runtime index |
-| --- | --- | ---
-| `T in List<T>` | listClass.AddTypeParameter(L"T") | context.Frame-&gt;TypeArguments[0] |
-| `K in Dictionary<K,V>` | dictClass.AddTypeParameter(L"K") | context.Frame-&gt;TypeArguments[0] |
-| `V in Dictionary<K,V>` | dictClass.AddTypeParameter(L"V") | context.Frame-&gt;TypeArguments[1] |
-| `T in Queue<T>` | queueClass.AddTypeParameter(L"T") | context.Frame-&gt;TypeArguments[0] |
-| `T in Stack<T>` | stackClass.AddTypeParameter(L"T") | context.Frame-&gt;TypeArguments[0] |
-
-  Instance callbacks receive `context.Args[0]` as `this`.
-  Additional arguments follow in order. For example, `List.Add(item)` maps to
-  `context.Args[1]`.
-
-## Returns
-
-  Callbacks return values through the garbage collector. The library uses the following patterns:
-
-  - Integer counts and lengths are returned with  `context.Collector.FromValue(static_cast<std::int64_t>(value))`.
-  - Boolean results are returned with `context.Collector.FromValue(found)`.
-  - Element lookups return the existing `ObjectInstance*` borrowed from the underlying array.
-  - Void methods return `nullptr`.
-  - Enumerators are allocated with  `context.Collector.AllocateGeneric(rawEnumeratorClass, std::vector<TypeSymbol*>{ ... })`.
-
-## Exceptions / Errors
-
-  The library throws `std::runtime_error` for expected failure cases. The
-  ShardScript runtime converts these into managed exceptions.
-
-| Operation | Error condition | Message |
-| --- | --- | ---
-| List.ElementAt / indexer getter / indexer setter / RemoveAt | `index < 0 or index >= Length` | index is out of bounds |
-| Dictionary indexer getter | key not found | key not found in dictionary |
-| Dictionary.Add | key already present | dictionary already contains the given key |
-| Queue.Dequeue / Queue.Peek | queue empty | queue is empty |
-| Stack.Pop / Stack.Peek | stack empty | stack is empty |
-
-## Remarks
-
-<Info title="Native library shape">
-A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see `native-library-overview.mdx`.
-</Info>
-
-  **Generic registration.** Each collection class is registered with type parameters and
-  stores the raw `ClassSymbol*` and `TypeParameterSymbol*`
-  pointers in static variables. At runtime the concrete element type is read from the frame's type
-  arguments and used to allocate arrays and generic instances.
-
-// collections.shard.cpp (excerpt)
 ```cpp
-static ClassSymbol* listClass_raw = nullptr;
-static TypeParameterSymbol* list_typeParam_T = nullptr;
-static FieldSymbol* list_arrayField = nullptr;
+// include/growlist/GrowList.hpp
+#pragma once
+#include <ShardScript.hpp>
 
-// In SHARDLIB_ENTRYPOINT:
-SymbolBuilder<ClassSymbol> listClass = collectionsNs.AddClass(L"List");
-TypeParameterSymbol* listClass_typeParam_T = listClass.AddTypeParameter(L"T");
-
-listClass_raw = listClass.Get();
-list_typeParam_T = listClass_typeParam_T;
-
-list_arrayField = listClass
-    .AddField(L"_array", listClass.GetFactory().Array(listClass_typeParam_T), LINK_INSTANCE, ACS_PRIVATE)
-    .Get();
-```
-
-  **Storage strategies.** The four collections use different backing layouts:
-
-  - `List<T>` stores a single private `_array` field. Adding an element allocates a new array one element larger and copies the old contents across.
-  - `Dictionary<K,V>` stores parallel arrays for keys, values, hashes, and bucket states. It uses open addressing with linear probing, lazy deletion markers, and a load factor threshold of 75% before resizing.
-  - `Queue<T>` stores an array plus `_head`,  `_tail`, and `_size` fields. When the array fills, it compacts the elements to the front and doubles capacity.
-  - `Stack<T>` stores an array and a `_size` field. Growth follows the same doubling pattern as the queue.
-
-  **Hashing and equality.** The dictionary does not rely on managed
-  `GetHashCode` or `Equals` methods. Instead it uses the
-  native helpers `GetObjectHash` and `ObjectsEqual`.
-  Primitive types such as `int`, `double`,
-  `bool`, `char`, and `string` are
-  compared by value. Reference types fall back to pointer identity.
-
-<Info title="String hashing implementation">
-The dictionary computes the string hash with the DJB2 algorithm over the wide-character buffer
-  returned by `AsString()`. This keeps lookups fast and avoids allocating
-  managed hash-code objects.
-</Info>
-
-  **Enumerators.** Each collection exposes a nested value-type enumerator struct that
-  implements the `IEnumerator<T>` trait. The enumerator stores a
-  reference to the source collection and an index. `MoveNext` advances the
-  index and reports whether another element exists; `Current` returns the
-  element at the stored index.
-
-// collections.shard.cpp (excerpt)
-```cpp
-static ObjectInstance* shard_list_GetEnumerator(const CallState& context) noexcept(false)
+namespace shard::growlist
 {
-    ObjectInstance* listInstance = context.Args[0];
-    TypeSymbol* concreteT = context.Frame->TypeArguments[0];
-    ObjectInstance* arrayInstance = listInstance->GetField(list_arrayField->SlotIndex);
-    const ArrayTypeSymbol* arrayType = static_cast<const ArrayTypeSymbol*>(arrayInstance->getInfo());
-
-    ObjectInstance* enumerator = context.Collector.AllocateGeneric(
-        listEnumeratorClass_raw,
-        std::vector<TypeSymbol*>{ concreteT });
-
-    enumerator->SetField(listEnumerator_sourceField->SlotIndex, arrayInstance);
-    enumerator->SetField(listEnumerator_indexField->SlotIndex,
-        context.Collector.FromValue(static_cast<std::int64_t>(-1)));
-    enumerator->SetField(listEnumerator_lengthField->SlotIndex,
-        context.Collector.FromValue(static_cast<std::int64_t>(arrayType->Length)));
-
-    return enumerator;
+	void register_growlist(CompilationContext& context);
 }
 ```
 
-  **Capacity growth.** All array-backed collections start with zero capacity, allocate
-  four slots on the first insertion, and double whenever the load threshold is reached. Because
-  `List<T>` allocates exactly one larger array per insertion, it does
-  not need an explicit growth policy; the queue, stack, and dictionary pre-allocate and resize in
-  exponential steps.
+### 3. Register the generic struct
 
-  **Cross-library build placement.** The file can be compiled as one of many source files
-  in a shared-library target. It is not tied to a single-file CMake glob. A standalone project that
-  copies the same patterns only needs to include the ShardScript headers and link the runtime shared
-  library.
+Create `src/GrowList.cpp`. Slot numbers are a local `enum` so callbacks never repeat magic indices,
+and the struct pointer is cached in a file static for the callbacks that need to name the type again.
 
-## Examples
+```cpp
+// src/GrowList.cpp
+#include <ShardScript.hpp>
+#include <shard/libframework/ScopedPin.hpp>
 
-  **Example 1: List&lt;T&gt;**
+#include <growlist/GrowList.hpp>
 
-// list_demo.shard
+using namespace shard;
+
+namespace shard::growlist
+{
+	namespace
+	{
+		enum GrowListSlot : std::uint32_t
+		{
+			ItemsSlot = 0,
+			SizeSlot = 1
+		};
+
+		constexpr std::int64_t DefaultCapacity = 4;
+
+		StructSymbol* growListStruct = nullptr;
+	}
+
+	void register_growlist(CompilationContext& context)
+	{
+		SymbolTable& table = context.get_semantic_model().get_table();
+		NamespaceSymbol* growlistNamespace = table.get_root_namespace()->lookup_or_create(L"growlist", table);
+
+		StructSymbol* intType = table.get_integer_primitive();
+		StructSymbol* voidType = table.get_void_primitive();
+
+		SymbolBuilder<StructSymbol> builder(table, L"GrowList", growlistNamespace);
+		TypeParameterSymbol* elementParameter = builder.add_type_parameter(L"T").get();
+		growListStruct = builder.get();
+
+		builder.add_field(L"items", table.find_or_create_array_type(elementParameter), LINK_INSTANCE, ACS_PRIVATE);
+		builder.add_field(L"size", intType, LINK_INSTANCE, ACS_PRIVATE);
+
+		// remaining members are registered below
+	}
+}
+```
+
+Points worth keeping in mind before the members are added:
+
+- **`add_type_parameter` returns a `TypeParameterSymbol*`, not a concrete type.** It is what field,
+  parameter and return positions use anywhere `T` belongs.
+- **The array field type is `table.find_or_create_array_type(elementParameter)`**, the `T[]` shape.
+- **Do not call `declare_global()`.** Keeping the type inside `growlist` is what makes `using growlist;`
+  meaningful; a global declaration pollutes every script in the compilation and invites collisions
+  with other libraries. Older framework libraries still carry those calls.
+
+### 4. Read the concrete element type from the receiver
+
+This is the part that has no v0.6 equivalent. The engine resolves a call to a native generic member to
+the **open declaration**, so `state.get_frame()->get_method()` inside a callback carries *type
+parameters*, never type arguments. The concrete type is a property of the value, not of the frame.
+
+Ask the receiver for its concrete shape and take the generic arguments from it:
+
+```cpp
+// src/GrowList.cpp (inside the anonymous namespace)
+StructSymbol* element_type_of(ObjectInstance self)
+{
+	const TypeShape* shape = self.get_concrete_shape();
+	if (shape == nullptr)
+	{
+		return nullptr;
+	}
+
+	const gmt::vector<StructSymbol*>& arguments = shape->get_generic_arguments();
+	if (arguments.empty())
+	{
+		return nullptr;
+	}
+
+	return arguments[0];
+}
+
+ObjectInstance list_items(ObjectInstance self)
+{
+	return self.get_field(ItemsSlot);
+}
+
+std::int64_t list_size(ObjectInstance self)
+{
+	return self.get_field(SizeSlot).as_integer();
+}
+
+void list_set_size(ObjectInstance self, std::int64_t value)
+{
+	self.get_field(SizeSlot).write_integer(value);
+}
+```
+
+`get_concrete_shape()` works for stack-placed and heap instances alike, which is why it is preferred
+over the older helper that walked the interface type. The one case it cannot answer is a receiver that
+was never specialized at all; the guard turns that into an exception later rather than into a null
+dereference now.
+
+<Warning>
+Do not try to recover `T` from `state.get_frame()->get_method()` and do not look for a per-instantiation
+callback. A native handler is registered once, for the open declaration. Everything concrete comes from
+the arguments — here, `state.get_argument(0)`. For elements reached through a field or a parameter
+declared as `T[]`, the array's element shape is the other source of truth.
+</Warning>
+
+### 5. Grow the backing array safely
+
+`add` is where a generic collection is most likely to be wrong. Growing allocates a new array, and
+filling a value-element array allocates one cell per element, so the new array is reachable only from
+a local until the receiver's field takes it. Pin it first — **before** the next allocation, not after
+filling.
+
+<Info>
+The collector is a deferred reference counter over a non-moving slab; it does not scan C++ locals.
+The only things that keep an object alive across an allocation are a stack pin, a frame slot, a counted
+field, or a `Heaped` holder. Without a pin, a stress run reconciles the array away while the loop is
+still filling it — and AddressSanitizer will not report it, because the reclaimed block stays mapped
+inside the slab.
+</Info>
+
+```cpp
+// src/GrowList.cpp (inside the anonymous namespace)
+void list_ensure_capacity(FuncCallState& state, ObjectInstance self, StructSymbol* elementType, std::int64_t needed)
+{
+	ArrayView items = state.field(ItemsSlot).elements();
+	std::int64_t capacity = items.length();
+
+	if (capacity >= needed)
+	{
+		return;
+	}
+
+	std::int64_t grown = capacity == 0 ? DefaultCapacity : capacity * 2;
+	if (grown < needed)
+	{
+		grown = needed;
+	}
+
+	ObjectInstance newItems = state.allocate_array(elementType, grown);
+	ScopedPin pinned(state.get_vm().get_collector(), newItems);
+
+	ArrayView target = state.array(newItems);
+	std::int64_t size = list_size(self);
+
+	for (std::int64_t index = 0; index < size; ++index)
+	{
+		target.set_at(index, items.at(index));
+	}
+
+	state.store_field(ItemsSlot, newItems);
+}
+
+void growlist_add(FuncCallState& state)
+{
+	ObjectInstance self = state.get_argument(0);
+	ObjectInstance item = state.get_argument(1);
+
+	StructSymbol* elementType = element_type_of(self);
+	if (elementType == nullptr)
+	{
+		state.throw_runtime(L"GrowList requires a concrete element type.");
+		return;
+	}
+
+	std::int64_t size = list_size(self);
+	list_ensure_capacity(state, self, elementType, size + 1);
+
+	state.field(ItemsSlot).elements().set_at(size, item);
+	list_set_size(self, size + 1);
+}
+```
+
+Four rules are folded into those three functions:
+
+- **`state.field(slot)` is the safe way to touch the receiver's own slots.** `read_as<T>()` and
+  `write_as<T>()` cover scalars; `elements()` returns an `ArrayView` over a reference field.
+- **`state.store_field(slot, value)` is a counted store.** It takes the reference the field needs and
+  returns a `Bounded<ObjectInstance>` claim; a raw field write would leave the reference uncounted.
+- **`ScopedPin` is strictly LIFO and lasts one scope.** For a loop that builds several objects, use
+  `PinBatch` and add each one as it is created.
+- **`state.throw_runtime(...)` is always followed by `return;`.** Raising a fault does not stop the
+  C++ function.
+
+### 6. Register the members with their escape contracts
+
+Now finish `register_growlist`. Constructors are chained on the struct builder; accessors are
+configured on their own builder, which is why `add_getter(...)` returns a different object than
+`add_property(...)`.
+
+```cpp
+	void register_growlist(CompilationContext& context)
+	{
+		SymbolTable& table = context.get_semantic_model().get_table();
+		NamespaceSymbol* growlistNamespace = table.get_root_namespace()->lookup_or_create(L"growlist", table);
+
+		StructSymbol* intType = table.get_integer_primitive();
+		StructSymbol* voidType = table.get_void_primitive();
+
+		SymbolBuilder<StructSymbol> builder(table, L"GrowList", growlistNamespace);
+		TypeParameterSymbol* elementParameter = builder.add_type_parameter(L"T").get();
+		growListStruct = builder.get();
+
+		builder.add_field(L"items", table.find_or_create_array_type(elementParameter), LINK_INSTANCE, ACS_PRIVATE);
+		builder.add_field(L"size", intType, LINK_INSTANCE, ACS_PRIVATE);
+
+		builder.add_constructor(ACS_PUBLIC)
+			.set_instance_escape(ESC_BORROW)
+			.set_callback(&growlist_ctor_default);
+
+		builder.add_constructor(ACS_PUBLIC)
+			.add_parameter(L"capacity", intType, ESC_BORROW)
+			.set_instance_escape(ESC_BORROW)
+			.set_callback(&growlist_ctor_capacity);
+
+		// Count is an engine-fixed name: it is what the indexed for-in fast path looks for.
+		builder.add_property(L"Count", intType, LINK_INSTANCE, ACS_PUBLIC)
+			.add_getter(ACS_PUBLIC)
+			.set_instance_escape(ESC_BORROW)
+			.set_callback(&growlist_get_count);
+
+		SymbolBuilder<IndexatorSymbol> indexator = builder.add_indexator(elementParameter, LINK_INSTANCE, ACS_PUBLIC);
+		indexator.add_parameter(L"index", intType, ESC_BORROW);
+
+		indexator.add_getter(ACS_PUBLIC)
+			.set_instance_escape(ESC_BORROW)
+			.set_callback(&growlist_index_get);
+
+		indexator.add_setter(ACS_PUBLIC)
+			.set_instance_escape(ESC_BORROW)
+			.set_callback(&growlist_index_set);
+
+		builder.add_method(L"add", voidType, LINK_INSTANCE, ACS_PUBLIC)
+			.add_parameter(L"item", elementParameter, ESC_BOUNDED)
+			.set_instance_escape(ESC_BORROW)
+			.set_mutates_instance(true)
+			.set_callback(&growlist_add);
+
+		builder.add_method(L"clear", voidType, LINK_INSTANCE, ACS_PUBLIC)
+			.set_instance_escape(ESC_BORROW)
+			.set_mutates_instance(true)
+			.set_callback(&growlist_clear);
+
+		builder.add_method(L"to_array", table.find_or_create_array_type(elementParameter), LINK_INSTANCE, ACS_PUBLIC)
+			.set_instance_escape(ESC_BORROW)
+			.set_callback(&growlist_to_array);
+	}
+```
+
+Two registration details are easy to get wrong and produce failures that only appear at run time:
+
+- **Call `add_parameter` on an indexator before `add_getter` / `add_setter`.** The accessors snapshot
+  the indexator's parameters when they are created, so a parameter added afterwards is invisible.
+- **Name the escape contract on every parameter and receiver.** `add_parameter` defaults to
+  `ESC_GLOBAL`, which forces the caller to heap-allocate the argument on every call. Here the element
+  stored into the receiver takes `ESC_BOUNDED`, while the index and the capacity are plain scalars and
+  take `ESC_BORROW`. The receiver is `ESC_BORROW` on every member because no member hands the receiver
+  to anyone else.
+
+The remaining callbacks are short. The indexer validates its index; `clear` releases the elements and
+resets the size but keeps the backing array, matching the way a list is normally reused.
+
+```cpp
+// src/GrowList.cpp (inside the anonymous namespace)
+bool list_validate_index(FuncCallState& state, std::int64_t index, std::int64_t size)
+{
+	if (index < 0 || index >= size)
+	{
+		state.throw_argument_out_of_range(L"Index was out of range.");
+		return false;
+	}
+
+	return true;
+}
+
+void growlist_ctor_default(FuncCallState& state)
+{
+	ObjectInstance self = state.get_argument(0);
+
+	state.field(ItemsSlot).write(ObjectInstance::null());
+	list_set_size(self, 0);
+}
+
+void growlist_ctor_capacity(FuncCallState& state)
+{
+	ObjectInstance self = state.get_argument(0);
+	std::int64_t capacity = state.get_integer_argument(1);
+
+	if (capacity < 0)
+	{
+		state.throw_argument_out_of_range(L"capacity must be non-negative.");
+		return;
+	}
+
+	StructSymbol* elementType = element_type_of(self);
+	if (capacity > 0 && elementType != nullptr)
+	{
+		state.store_field(ItemsSlot, state.allocate_array(elementType, capacity));
+	}
+	else
+	{
+		state.field(ItemsSlot).write(ObjectInstance::null());
+	}
+
+	list_set_size(self, 0);
+}
+
+void growlist_get_count(FuncCallState& state)
+{
+	state.set_return_integer(list_size(state.get_argument(0)));
+}
+
+void growlist_index_get(FuncCallState& state)
+{
+	ObjectInstance self = state.get_argument(0);
+	std::int64_t index = state.get_integer_argument(1);
+	std::int64_t size = list_size(self);
+
+	if (!list_validate_index(state, index, size))
+	{
+		return;
+	}
+
+	state.set_return(state.field(ItemsSlot).elements().at(index));
+}
+
+void growlist_index_set(FuncCallState& state)
+{
+	ObjectInstance self = state.get_argument(0);
+	std::int64_t index = state.get_integer_argument(1);
+	ObjectInstance value = state.get_argument(2);
+	std::int64_t size = list_size(self);
+
+	if (!list_validate_index(state, index, size))
+	{
+		return;
+	}
+
+	state.field(ItemsSlot).elements().set_at(index, value);
+}
+
+void growlist_clear(FuncCallState& state)
+{
+	ObjectInstance self = state.get_argument(0);
+	ArrayView items = state.field(ItemsSlot).elements();
+	std::int64_t size = list_size(self);
+
+	for (std::int64_t index = 0; index < size; ++index)
+	{
+		items.clear_at(index);
+	}
+
+	list_set_size(self, 0);
+}
+
+void growlist_to_array(FuncCallState& state)
+{
+	ObjectInstance self = state.get_argument(0);
+	StructSymbol* elementType = element_type_of(self);
+	std::int64_t size = list_size(self);
+
+	if (elementType == nullptr)
+	{
+		state.throw_runtime(L"GrowList requires a concrete element type.");
+		return;
+	}
+
+	ObjectInstance result = state.allocate_array(elementType, size);
+	ScopedPin pinned(state.get_vm().get_collector(), result);
+
+	ArrayView source = state.field(ItemsSlot).elements();
+	ArrayView destination = state.array(result);
+
+	for (std::int64_t index = 0; index < size; ++index)
+	{
+		destination.set_at(index, source.at(index));
+	}
+
+	state.set_return(result);
+}
+```
+
+Constructors return nothing: a native constructor handler fills the receiver it was handed in
+argument 0 and returns. `state.get_argument(0)` is the receiver for constructors, accessors,
+indexators and instance methods alike; a static method has no receiver slot at all, so its first
+registered parameter is argument 0.
+
+### 7. Build the shared library
+
+An out-of-tree library locates the engine through a small finder module, copied from
+[Library build setup](/library-building/how-to/library-build-setup). The finder validates that
+`ShardScript.hpp` and the engine library exist and exposes `SHARDSCRIPT_INCLUDE`,
+`SHARDSCRIPT_THIRD_PARTY` and `SHARDSCRIPT_LIBRARIES`.
+
+```cmake
+# CMakeLists.txt
+cmake_minimum_required(VERSION 3.30)
+project("growlist.shard" VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+include(cmake/FindShardScript.cmake)
+
+add_library(growlist SHARED
+	src/GrowListLib.cpp
+	src/GrowList.cpp
+)
+
+target_include_directories(growlist PRIVATE
+	"${CMAKE_CURRENT_SOURCE_DIR}/include"
+	"${SHARDSCRIPT_INCLUDE}"
+	"${SHARDSCRIPT_THIRD_PARTY}/mimalloc/include"
+	"${SHARDSCRIPT_THIRD_PARTY}/string-intern/include"
+)
+
+target_link_libraries(growlist PRIVATE "${SHARDSCRIPT_LIBRARIES}")
+```
+
+The two vendored include directories are not optional: the engine headers pull in mimalloc and the
+string interner. Do not vendor a second copy of either library — the DLL must import the ones the
+engine exports.
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSHARDSCRIPT_ROOT=../ShardScript
+cmake --build build --parallel
+```
+
+The result is `build/growlist.dll` on Windows, `build/libgrowlist.so` on Linux, or
+`build/libgrowlist.dylib` on macOS.
+
+### 8. Call the library from ShardScript
+
+The interpreter loads every library passed with `-l` in one batch, so the order of the flags does not
+matter. Write `app.shard`:
+
 ```csharp
 using stdio;
-using collections;
+using growlist;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    numbers: List<int> = new List<int>();
-    numbers.Add(10);
-    numbers.Add(20);
-    numbers.Add(30);
+    numbers: GrowList<int> = new GrowList<int>();
+    numbers.add(10);
+    numbers.add(20);
+    numbers.add(30);
 
-    println("Length: " + numbers.Length);
-    println("First: " + numbers[0]);
+    println(numbers.Count);
+    println(numbers[0]);
 
     numbers[1] = 99;
-    println("Updated second: " + numbers.ElementAt(1));
+    println(numbers[1]);
 
-    numbers.RemoveAt(0);
-    println("After remove, Length: " + numbers.Length);
-}
-```
-
-  **Example 2: Dictionary&lt;K,V&gt;**
-
-// dictionary_demo.shard
-```csharp
-using stdio;
-using collections;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    scores: Dictionary<string, int> = new Dictionary<string, int>();
-    scores.Add("alice", 95);
-    scores.Add("bob", 87);
-    scores["alice"] = 98;
-
-    if (scores.ContainsKey("bob"))
-    {
-        println("bob: " + scores["bob"]);
-    }
-
-    scores.Remove("bob");
-    println("Count: " + scores.Count);
-}
-```
-
-  **Example 3: Queue&lt;T&gt; and Stack&lt;T&gt;**
-
-// queue_stack_demo.shard
-```csharp
-using stdio;
-using collections;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    queue: Queue<string> = new Queue<string>();
-    queue.Enqueue("first");
-    queue.Enqueue("second");
-    println("Dequeue: " + queue.Dequeue());
-    println("Peek: " + queue.Peek());
-    println("Queue count: " + queue.Count);
-
-    stack: Stack<int> = new Stack<int>();
-    stack.Push(1);
-    stack.Push(2);
-    stack.Push(3);
-    println("Pop: " + stack.Pop());
-    println("Stack count: " + stack.Count);
-}
-```
-
-  **Example 4: Iterating with foreach**
-
-// foreach_demo.shard
-```csharp
-using stdio;
-using collections;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    list: List<int> = new List<int>();
-    list.Add(2);
-    list.Add(4);
-    list.Add(6);
-
-    foreach (value: int in list)
+    for value in numbers
     {
         println(value);
     }
 
-    dict: Dictionary<string, int> = new Dictionary<string, int>();
-    dict.Add("x", 1);
-    dict.Add("y", 2);
-
-    foreach (pair: KeyValuePair<string, int> in dict)
+    copy: int[] = numbers.to_array();
+    for value in copy
     {
-        println(pair.Key + " = " + pair.Value);
+        println(value);
     }
+
+    words: GrowList<string> = new GrowList<string>();
+    words.add("alpha");
+    words.add("beta");
+    println(words[1]);
 }
 ```
 
-<Tip title="Verification hint">
-Run these programs with the `shard` interpreter and ensure the
-  `shard.collections` shared library is loaded. The enumerators implement the
-  managed `IEnumerable<T>` / `IEnumerator<T>`
-  traits, so `foreach` resolves without extra host code.
-</Tip>
+Two details of the script side are worth noticing:
 
-## See also
+- **`for value in numbers` needs no interface.** A type with a `Count` property and an `int` indexer
+  is iterated structurally. That is why the property keeps the engine-fixed PascalCase name `Count`
+  while the library's own methods are `snake_case`.
+- **`GrowList<int>` and `GrowList<string>` are two instantiations of one declaration.** Their
+  elements live in arrays of different element shapes, which is exactly why `element_type_of` reads the
+  shape instead of caching one type at registration.
 
-  - [`library-building/generic-types-and-type-parameters`](/library-building/how-to/generic-types-and-type-parameters) — registering generic types.
-  - [`library-building/example-math-library`](/library-building/tutorials/example-math-library) — a simple stateless native library example.
-  - [`library-building/design-best-practices`](/library-building/concepts/design-best-practices) — design guidelines for native libraries.
+### 9. Run it, then run it under GC stress
 
-## Source
+```bash
+# Windows
+shard app.shard -l build/growlist.dll
 
-  The example implementation lives in `ShardScript.Framework/system/collections.shard.cpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript.Framework/system/collections.shard.cpp`.
+# Linux / macOS
+shard app.shard -l build/libgrowlist.so
+```
+
+Then run the same program with `--gc-stress`, which reconciles the collector before every allocation
+and exposes missing pins:
+
+```bash
+# Windows
+shard app.shard -l build/growlist.dll --gc-stress
+
+# Linux / macOS
+shard app.shard -l build/libgrowlist.so --gc-stress
+```
+
+Under `--gc-stress` the two runs must print identical output. AddressSanitizer is not a substitute:
+the collector reclaims blocks inside its own slab, so stale memory stays mapped and the bug shows up
+as a wrong element value rather than an invalid access. The framework's own pattern is to run every
+library test twice and diff the output.
+
+## Expected Output
+
+```text
+3
+10
+99
+10
+99
+30
+10
+99
+30
+beta
+```
+
+The first three lines are `Count`, the element at index 0, and the element at index 1 after the
+write. The next three are the structural `for` loop over the live elements, then the copy produced by
+`to_array()`, then the final line read from the `GrowList<string>` instantiation.
+
+Two failures are worth recognising:
+
+- **`Namespace 'growlist' was not found`** — the library was not loaded. An explicit `-l` path that
+  does not exist is a hard error; a file that is not a ShardScript library is only a warning, so a
+  mistyped path can look silent.
+- **Wrong elements at run time, right elements without `--gc-stress`** — a missing `ScopedPin`, or a
+  field written without a counted store.
+
+## What's next?
+
+- Register the interfaces this type could implement, and mark every interface member virtual. Start
+  at [Interface symbol builder](/library-building/reference/interface-symbol-builder) and
+  [Native library overview](/library-building/concepts/native-library-overview).
+- Extend the element type resolution to a generic *method* rather than a generic type: the same
+  rule applies, and the details are in
+  [Generic types and type parameters](/library-building/how-to/generic-types-and-type-parameters)
+  and [Reflection-style lookups](/library-building/how-to/reflection-style-lookups).
+- Move from `ScopedPin` to `PinBatch` and `Heaped` in the loops that build several objects, and check
+  your choices against [Sink and escape contracts](/library-building/reference/sink-and-escape-contracts)
+  and [Garbage collection rules](/library-building/concepts/garbage-collection-rules).
+- Read [Working with arrays](/library-building/how-to/working-with-arrays) and
+  [Array and field views](/library-building/reference/array-and-field-views) for the full `ArrayView`
+  and `FieldView` surface.
+- The framework's own `shard.collections` library registers `List<T>` plus the delegates
+  `Predicate<T>`, `Action<T>` and `Comparison<T>`, and nothing else — there is no `Dictionary`,
+  `Queue` or `Stack` in the language. Its members still use the older PascalCase spelling (`Add`,
+  `Count`) and leading-underscore fields. Like the rest of `ShardScript.Framework`, it is not
+  documented yet.

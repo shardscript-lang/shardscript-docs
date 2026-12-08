@@ -1,409 +1,261 @@
 ---
 title: Generic Types
+description: Generic structs, interfaces, delegates, and functions in ShardScript v0.7.0 — type parameters, instantiation, inference, nullable generics, and compile-time monomorphization.
 ---
 
 ## Summary
 
-  Generic types and methods let classes, structs, methods, delegates, and extension
-  methods operate on a placeholder type `T` instead of a fixed
-  concrete type. The compiler substitutes the placeholder with the requested type
-  arguments at compile time, and the runtime creates a distinct layout for every
-  concrete instantiation.
+A generic declaration introduces one or more type parameters (placeholders such as `T`) that the declaration uses in place of a concrete type. ShardScript lets `struct`, `interface`, `delegate`, and `func` declarations be generic. Type parameters are substituted with the type arguments supplied at each use site, and the compiler emits a separate compiled body for every concrete instantiation. There is no `class`; the concrete type is always a `struct`.
 
 ## Syntax
 
-  Generic declarations introduce one or more type parameters inside angle brackets.
-  The same syntax is used for classes, methods, delegates, and extension methods.
+Type parameters are written inside angle brackets directly after the declared name. For types, an optional `where` clause follows the type-parameter list, and any interface list follows the `where` clause:
+
+```csharp
+struct Name<T>
+{
+    // members may use T
+}
+
+interface IName<T>
+{
+    // contracts may use T
+}
+
+delegate Name<T, U>(value: T) -> U;
+
+func Name<T>(value: T) -> T
+{
+    return value;
+}
+```
 
 | Construct | Syntax |
-| --- | ---
-| **Generic class** | `{'public class Name<T> { ... }'}` |
-| **Generic method** | `{'public func Name<T>(p: T) -> T { ... }'}` |
-| **Static generic method** | `{'public static func Name<T>(p: T) -> T { ... }'}` |
-| **Generic delegate** | `{'public delegate Name<T, U>(value: T) -> U;'}` |
-| **Generic extension method** | `{'public static func Name<T>(this: T) -> T { ... }'}` |
-| **Type application** | &#123;`{'Name<int>'}`&#125; or &#123;`{'obj.Method<int>()'}`&#125; |
-
-  Multiple type parameters are separated by commas. Nested generic types are written by
-  applying type arguments to a type argument, for example
-  `Container<Container<int>>`.
+| --- | --- |
+| Generic struct | `public struct Name<T> { ... }` |
+| Generic interface | `public interface IName<T> { ... }` |
+| Generic delegate | `public delegate Name<T, U>(value: T) -> U;` |
+| Generic function or method | `public func Name<T>(value: T) -> T { ... }` |
+| Static generic method | `public static func Name<T>(value: T) -> T { ... }` |
+| Constrained type | `public struct Name<T> where T : IHashable { ... }` |
+| Type application | `Name<int>` |
+| Constructed instance | `new Name<int>(argument)` |
+| Explicit method type arguments | `receiver.Method<int>(argument)` |
 
 ## Parameters / Arguments
 
-  Type parameters are declared on the type or method and are scoped to that declaration.
-  Type arguments are the concrete types supplied when the generic is used.
-
-  - **Type parameter** — A placeholder identifier such as `T`, `K`, or  `V`. It can appear in field types, parameter types, return types, and local variable types inside the declaration.
-  - **Type argument** — A concrete type supplied inside angle brackets, for example `int`,  `string`, or `List<double>`. The argument count must exactly match the parameter count.
-  - **Inference candidate** — For method calls, the compiler can infer type arguments from the types of the supplied value arguments. Inference is not available for class instantiations; you must write the type arguments explicitly.
+- **Type parameter** — A placeholder identifier such as `T`, `K`, or `V`. It is scoped to the declaration that introduces it and may appear in field types, parameter types, return types, and local variable types inside that declaration.
+- **Type argument** — A concrete type supplied in angle brackets, for example `int`, `string`, or `Box<float>`. The argument count must match the parameter count exactly.
+- **Instantiation** — A concrete type such as `Box<int>` produced by substituting every type parameter. Instantiations may be used anywhere a type is expected, including as type arguments to another generic (`Box<Box<int>>`).
 
 ## Returns
 
-  A generic method or property returns the type that results from substituting the type
-  arguments into the return-type expression. For example, a method declared as
-  `func Make<T>(v: T) -> Container<T>` returns
-  `Container<int>` when called with `T = int`.
+A generic function or method returns the type produced by substituting its type arguments into the declared return type. A function declared as `func Wrap<T>(value: T) -> Box<T>` returns `Box<int>` when `T` is `int`. A generic type used without arguments is not a value type: you must supply arguments to construct or name an instance, as in `new Box<int>(value)`.
 
 ## Exceptions / Errors
 
-  - **Wrong number of type arguments** — Supplying `Container<int, string>` for a single-parameter class produces a compile error.
-  - **Cannot infer type arguments** — If the arguments do not provide enough information to determine every type parameter, the compiler reports an inference failure and you must supply the type arguments explicitly.
-  - **Type mismatch in inferred call** — When inference succeeds, every use of the type parameter must be consistent. Passing an `int` to a parameter of type `T` and a `string` to another parameter of type `T` fails because `T` cannot be both.
-  - **Generic entry point** — A class that contains the program entry point `Main` must not itself have type parameters.
-  - **Invalid operation on type parameter** — Because type parameters are unconstrained, you cannot perform arithmetic, equality tests, or member access on a value of type `T` unless the concrete type argument happens to support it and the compiler can prove it.
+- **Wrong number of type arguments** — Supplying a different number of arguments than the declaration takes is a compile error.
+- **Type parameter not found** — A `where` clause that names an identifier which is not a declared type parameter of the same declaration is rejected.
+- **Inference failure** — If a call cannot determine every type parameter from its value arguments, you must supply the type arguments explicitly.
+- **Inconsistent inference** — A single type parameter must resolve to one type. Passing an `int` for one parameter of type `T` and a `string` for another fails because `T` cannot be both.
+- **Generic instantiation limit exceeded** — Recursively expanding generic types (for example, a generic type that instantiates itself with a growing argument) eventually report `generic instantiation limit exceeded`. The compiler caps the number of instantiations at 256.
+- **Lambdas using type-parameter typed signatures or captures** — A lambda whose parameter or return types, or whose captured variables, still mention an unresolved type parameter inside a generic context is unsupported and is rejected with `lambdas using type-parameter typed signatures or captures`.
+- **Capturing instance members** — A lambda that captures `this` or an instance member is rejected with `capturing instance members`.
+- **Generic operators** — Operators cannot declare type parameters (`Operators cannot declare generic type parameters`).
 
 ## Remarks
 
-  **Reified layouts versus shared bytecode.** ShardScript generics are a
-  hybrid. Every distinct instantiation such as `Container<int>`
-  and `Container<string>` receives its own
-  `TypeShape` and field layout at runtime, so value types are stored
-  inline and reference types are stored as pointers. The bytecode for the generic method
-  bodies, however, is emitted once per declaration. At runtime the VM passes the concrete
-  type arguments in the call frame or derives them from the receiver object’s shape, then
-  uses them for allocation and method dispatch. This gives the memory characteristics of
-  reified generics while keeping the compiled image compact.
+**Monomorphization.** Generics in ShardScript are compiled ahead of time: for every distinct instantiation used by the program, the compiler creates a concrete specialization and emits its own body. A `Box<int>` and a `Box<string>` therefore each receive their own field layout and their own compiled code, with the type parameter fully substituted. Recursive instantiations that never terminate are stopped by the compile-time instantiation limit rather than at run time.
 
-  **Type inference.** When you call a generic method without supplying type
-  arguments, the compiler compares the declared parameter types against the arguments you
-  passed and solves for the type parameters. Inference works for single arguments, multiple
-  arguments, generic return types, array types, and nested generic types. If the compiler
-  cannot determine every parameter, or if the solution would be inconsistent, you must
-  provide the type arguments explicitly.
+**Open declarations versus instantiations.** Within the body of a generic declaration, a value of type `T` is of unresolved (open) type. Member lookup on such a value only resolves through a `where` clause constraint — see [Generic Constraints](/syntax/object-oriented/generic-constraints). Once the declaration is instantiated, the type is concrete and ordinary member access applies.
 
-  **Generic methods on non-generic classes.** A plain class can declare a
-  generic method. The method’s own type parameters are independent of any type parameters
-  on the containing class. This is the typical pattern for factory helpers and generic
-  extension methods.
+**Generic interfaces.** An interface may declare type parameters, and member contracts may use them. A struct implements a generic interface by naming a construction in its base list, for example `struct Counter : IProducer<int>`. Calls through the interface are then dispatched by the same interface vtable slot mechanism used for non-generic interfaces.
 
-  **Generic extension methods.** Extension methods can introduce their own
-  type parameters. The first parameter is the receiver and may itself be generic. The call
-  syntax uses the receiver value followed by the method name and type arguments, for example
-  `value.Identity<int>()`.
+**Nullable generics.** A type parameter may be used inside a nullable type. Declaring `public Item: T?` makes the field nullable for every instantiation, and `Box<int?>` is a valid instantiation whose field is `int?`. Nullable generics follow the ordinary rules of [nullability](/syntax/fundamentals/nullability): `??`, lifted operators, and flow-sensitive narrowing all apply. A parameter of type `T?` accepts `nil` or `null`, so a generic function such as `func Or<T>(value: T?, fallback: T) -> T` can fall back with `value ?? fallback`.
 
-  **Generic delegates.** A delegate type may declare type parameters and use
-  them in its parameter list and return type. Lambda expressions and named functions that
-  match the instantiated signature can be assigned to the delegate.
+**Capture restriction.** Because capture boxes are synthesized once for the open body of a generic declaration and cannot be duplicated per instantiation, a lambda written inside a generic context may not have a signature or captures that mention a type parameter, and it may not capture instance members. Use a concrete (non-generic) helper or pass values as explicit arguments instead.
 
-  **Nested generic types.** You can use an already-generic type as a type
-  argument to another generic type. The compiler resolves the nesting left to right, and
-  the runtime builds a separate shape for the fully constructed type.
+**Generic delegates and functions.** Delegate types and functions may both be generic. A delegate's type parameters appear in its parameter list and return type; a function's type parameters are independent of any type parameters on the enclosing type when there is one. Type parameters on a function are inferred from the value arguments at the call site when they are not written explicitly.
 
-<Info title="Generic constraints are supported">
-ShardScript supports `where` clauses that restrict a type
-  parameter to an interface, class, or struct type. See
-  `Generic Constraints` for the syntax, examples, and
-  limitations.
-</Info>
+**Extension-style functions.** A generic function whose first parameter is the receiver can be called with receiver syntax: given `func Identity<T>(value: T) -> T`, the call `value.Identity<int>()` and the call `Identity<int>(value)` are both valid.
 
 ## Examples
 
-  **Generic class with a single type parameter.**
+**A generic struct with a constructor.**
 
-// generic_container.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Container<T>
+struct Box<T>
 {
-    public Value: T;
+    public Item: T;
 
-    public func Set(v: T) -> void
+    public new(value: T)
     {
-        // Store the caller-supplied value in the generic field.
-        this.Value = v;
+        this.Item = value;
     }
 
     public func Get() -> T
     {
-        return this.Value;
+        return this.Item;
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    c: Container<int> = new Container<int>();
-    c.Set(42);
-    println(c.Get());        // 42
+    numbers: Box<int> = new Box<int>(42);
+    println(numbers.Get());
 
-    d: Container<string> = new Container<string>();
-    d.Set("hello");
-    println(d.Get());        // hello
+    words: Box<string> = new Box<string>("hello");
+    println(words.Get());
 }
 ```
 
-  **Multiple type parameters.**
+**Type inference and nested type application.**
 
-// generic_pair.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Pair<K, V>
+struct Box<T>
 {
-    public Key: K;
-    public Value: V;
-}
+    public Item: T;
 
-public static func Main() -> void
-{
-    p: Pair<int, string> = new Pair<int, string>();
-    p.Key = 1;
-    p.Value = "one";
-
-    println(p.Key);          // 1
-    println(p.Value);        // one
-}
-```
-
-  **Generic method on a non-generic class.**
-
-// generic_factory.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public class Factory
-{
-    public static func Make<T>(v: T) -> Container<T>
+    public new(value: T)
     {
-        c: Container<T> = new Container<T>();
-        c.Value = v;
-        return c;
-    }
-}
-
-public class Container<T>
-{
-    public Value: T;
-}
-
-public static func Main() -> void
-{
-    // Type inference: T is int because the argument is int.
-    a: Container<int> = Factory.Make(42);
-    println(a.Value);        // 42
-
-    // Explicit type arguments are also allowed.
-    b: Container<string> = Factory.Make<string>("hi");
-    println(b.Value);        // hi
-}
-```
-
-  **Generic instance method inside a generic class.**
-
-// generic_class_method.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public class Container<T>
-{
-    public Value: T;
-
-    public func Set(v: T) -> void
-    {
-        this.Value = v;
+        this.Item = value;
     }
 
     public func Get() -> T
     {
-        return this.Value;
-    }
-
-    // U is independent of the class type parameter T.
-    public func As<U>() -> Container<U>
-    {
-        result: Container<U> = new Container<U>();
-        return result;
+        return this.Item;
     }
 }
 
-public static func Main() -> void
+func First<T>(source: T[]) -> T
 {
-    c: Container<int> = new Container<int>();
-    c.Set(42);
-    println(c.Get());        // 42
-
-    e: Container<string> = c.As<string>();
-    e.Set("converted");
-    println(e.Get());        // converted
-}
-```
-
-  **Nested generic types.**
-
-// generic_nested.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public class Container<T>
-{
-    public Value: T;
-}
-
-public static func Main() -> void
-{
-    // The outer container stores another Container<int>.
-    outer: Container<Container<int>> = new Container<Container<int>>();
-    inner: Container<int> = new Container<int>();
-    inner.Value = 99;
-    outer.Value = inner;
-
-    println(outer.Value.Value);   // 99
-}
-```
-
-  **Generic extension method.**
-
-// generic_extension.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Identity<T>(x: T) -> T
-{
-    return x;
-}
-
-public static func Duplicate<T>(x: T) -> List<T>
-{
-    result: List<T> = new List<T>();
-    result.Add(x);
-    result.Add(x);
-    return result;
-}
-
-public class List<T>
-{
-    private count: int;
-
-    public func Add(item: T) -> void
-    {
-        this.count = this.count + 1;
-    }
-
-    public func GetCount() -> int
-    {
-        return this.count;
-    }
-}
-
-public static func Main() -> void
-{
-    a: int = 5;
-    b: int = a.Identity<int>();
-    println(b);              // 5
-
-    c: List<int> = a.Duplicate<int>();
-    println(c.GetCount());   // 2
-}
-```
-
-  **Generic delegate.**
-
-// generic_delegate.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public delegate Transform<T, U>(value: T) -> U;
-
-public static func Make<T, U>(action: Transform<T, U>) -> Transform<T, U>
-{
-    return action;
-}
-
-public static func Main() -> void
-{
-    addTen: Transform<int, int> = Make<int, int>(lambda (a: int) -> int
-    {
-        return a + 10;
-    });
-
-    println(addTen(5));      // 15
-}
-```
-
-  **Type inference with arrays and nested generics.**
-
-// generic_inference.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func First<T>(source: T[]) -> T
-{
-    // The caller is expected to pass a non-empty array.
     return source[0];
 }
 
-public static func MakeContainer<T>(v: T) -> Container<T>
+func Wrap<T>(value: T) -> Box<T>
 {
-    c: Container<T> = new Container<T>();
-    c.Value = v;
-    return c;
+    return new Box<T>(value);
 }
 
-public class Container<T>
+func Main() -> void
 {
-    public Value: T;
-}
+    values: int[] = [10, 20, 30];
 
-public static func Main() -> void
-{
-    nums: int[] = [10, 20, 30];
+    first: int = First(values);
+    println(first);
 
-    // T is inferred as int from the int[] argument.
-    first: int = First(nums);
-    println(first);          // 10
+    inferred: Box<string> = Wrap("boxed");
+    println(inferred.Get());
 
-    // T is inferred as string from the string argument.
-    wrapped: Container<string> = MakeContainer("boxed");
-    println(wrapped.Value);  // boxed
+    explicit: Box<float> = Wrap<float>(1.5);
+    println(explicit.Get());
+
+    nested: Box<Box<int>> = new Box<Box<int>>(new Box<int>(99));
+    println(nested.Get().Get());
 }
 ```
 
-  **Common mistakes.**
+**A generic interface and a struct that implements it.**
 
-// generic_mistakes.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Container<T>
+interface IProducer<T>
 {
-    public Value: T;
+    func Produce() -> T;
 }
 
-public static func Swap<T>(a: T, b: T) -> void
+struct Counter : IProducer<int>
 {
-    // The body is intentionally empty; the signature is what matters here.
+    public Value: int;
+
+    public new(start: int)
+    {
+        this.Value = start;
+    }
+
+    public func Produce() -> int
+    {
+        this.Value = this.Value + 1;
+        return this.Value;
+    }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    // Correct: both arguments have the same inferred type.
-    Swap(1, 2);
-
-    // ERROR: T cannot be both int and string.
-    // Swap(1, "two");
-
-    // ERROR: Container has one type parameter, not two.
-    // c: Container<int, string> = new Container<int, string>();
-
-    // Correct: nested generic types need matching arity at every level.
-    outer: Container<Container<int>> = new Container<Container<int>>();
+    producer: IProducer<int> = new Counter(0);
+    println(producer.Produce());
+    println(producer.Produce());
 }
 ```
+
+**Nullable generics.**
+
+```csharp
+using stdio;
+
+struct Maybe<T>
+{
+    public Item: T?;
+}
+
+func Or<T>(value: T?, fallback: T) -> T
+{
+    return value ?? fallback;
+}
+
+func Main() -> void
+{
+    present: Maybe<int> = new Maybe<int>();
+    present.Item = 5;
+    println(present.Item ?? 0);
+
+    absent: Maybe<string> = new Maybe<string>();
+    absent.Item = null;
+    println(absent.Item ?? "none");
+
+    boxed: Maybe<int?> = new Maybe<int?>();
+    boxed.Item = null;
+    println(boxed.Item != null);
+
+    println(Or<int>(null, 7));
+}
+```
+
+**A generic delegate.**
+
+```csharp
+using stdio;
+
+delegate Transform<T, U>(value: T) -> U;
+
+func Apply<T, U>(source: T, transform: Transform<T, U>) -> U
+{
+    return transform(source);
+}
+
+func Main() -> void
+{
+    twice: Transform<int, int> = |value| => value * 2;
+    println(Apply<int, int>(21, twice));
+}
+```
+
+## See also
+
+- [Generic Constraints](/syntax/object-oriented/generic-constraints) — Restricting a type parameter with a `where` clause.
+- [Structs](/syntax/object-oriented/structs) — The only user-defined type that can declare type parameters.
+- [Interfaces](/syntax/object-oriented/interfaces) — Contracts, including `IHashable` and `IComparable<T>`.
+- [Nullability](/syntax/fundamentals/nullability) — `T?`, `??`, and flow-sensitive narrowing.
+- [Functions and Delegates](/syntax/functional/functions-and-delegates) — Generic delegate and function declarations.
+
+## Source
+
+- Parser: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/parsing/SourceParser.cpp) (`read_generic_type_parameters`, `read_struct_declaration`, `read_function_declaration`)
+- Type-parameter and constraint binding: [`ShardScript/src/semantic/TypeBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/semantic/TypeBinder.cpp)
+- Instantiation and monomorphization: [`ShardScript/src/compilation/ByteCodeEmitter.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/compilation/ByteCodeEmitter.cpp)
+- Lambda capture checks: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp)

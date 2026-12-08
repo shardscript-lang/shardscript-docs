@@ -1,258 +1,228 @@
 ---
 title: Object Lifetime
+description: How long a ShardScript v0.7.0 value stays alive — reference semantics for structs, inline primitive scalars, compiler-chosen placement, roots, deferred reference counting, and deterministic release.
 ---
 
 ## Summary
 
-  **Object lifetime** describes how long a ShardScript value remains usable and what keeps it alive.
-  Value types live as long as their container, while reference types are kept alive by roots such as local
-  variables, fields, array elements, closure captures, and async state machines. Understanding lifetime lets
-  you predict when memory is reclaimed and when you need explicit cleanup.
+**Object lifetime** is how long a value stays usable and what keeps it alive. In ShardScript v0.7.0 every user `struct` has **reference semantics**: a variable holds a reference to one object, and copying the variable copies the reference. Only the primitive scalars are stored inline as plain values.
+
+The compiler's placement pass decides where an object's bytes live for a given use, and the runtime decides when those bytes go away. Nothing in script code has to allocate or free memory by hand.
 
 ## What problem it solves
 
-  In languages with manual memory management it is easy to free an object too early or forget to free it at
-  all. ShardScript avoids both problems with automatic reference counting and deterministic disposal, but
-  those mechanisms only behave predictably when you know what counts as a live reference. Misunderstanding
-  lifetime leads to surprises such as holding memory longer than intended, leaking objects through static
-  fields, or letting native handles outlive the managed wrappers that own them.
+Automatic memory management removes both classic errors — freeing too early and never freeing — but only if you can predict what counts as a live reference. Two v0.7 details make that prediction concrete:
+
+- Assignment of a `struct` does **not** copy the object. If you expect value-copy semantics, aliasing will surprise you.
+- A **cycle of strong references is never collected**. The collector is deferred reference counting, which reclaims an object only once its count reaches zero, and a cycle keeps its own members above zero forever.
+
+Knowing the roots, the placement rules, and the cycle rule is what makes memory behaviour predictable and what tells you when an explicit `drop` finalizer, a `weak` field, or a `defer` is needed.
 
 ## How it works
 
-  **Value types.** `int`, `double`,
-  `bool`, `char`, `byte`,
-  `nint`, and user-defined `struct` values are stored inline
-  inside their owner. A local value type lives until the enclosing method returns; a value-type field lives as
-  long as the object that contains it; a value-type array element lives as long as the array. Assignment copies
-  the whole value, so there is only one lifetime to reason about.
+### Reference semantics
 
-  **Reference types.** Classes, arrays, strings, and delegates are allocated on the GC heap.
-  A variable of reference type does not contain the object; it contains a reference to it. Assigning the
-  variable to another variable copies the reference, not the object, so two variables can keep the same object
-  alive. The object is collected only when every reference to it disappears.
+`struct` is the only user-defined type kind — there is no `class`, and a `struct` cannot inherit, only implement interfaces. Every `struct` instance is an object with identity. Assignment and argument passing copy the **reference**, so two names can denote one object:
 
-  **Roots.** An object stays alive while a chain of references reaches it from a root. The main
-  roots in ShardScript are:
-
-  - **Local variables and temporaries** — held on the evaluation stack for the duration of the method, constructor, property accessor, or lambda body.
-  - **Static fields** — stored in the garbage collector and released only at process shutdown.
-  - **Instance fields and array elements** — kept alive by the object or array that contains them.
-  - **Closure captures** — variables captured by a lambda or delegate are moved into a hidden object that the delegate keeps alive.
-  - **Async state machines** — a suspended `async`  method keeps its frame, locals, and active resource defers alive until it completes, faults, or is cancelled.
-
-  **Reference counting.** The runtime increments an object's counter whenever it is stored in a
-  field, array element, local variable, or argument slot, and decrements it when that storage is overwritten
-  or released. When the counter reaches zero the object is terminated immediately. Cycles are reclaimed during
-  termination because the cascade of decrements detaches the whole graph from every root.
-
-  **Deterministic cleanup.** The garbage collector reclaims managed memory, but it does not invoke
-  script-level finalizers and it knows nothing about OS handles, sockets, or third-party contexts. For those
-  resources a type implements `IDisposable` and is used with the resource-defer form
-  `defer name: Type = expression;`. Disposal runs when the enclosing scope exits, even
-  if an exception is thrown or the method returns early.
-
-  **Native handles.** A managed object can store an opaque native pointer in an
-  `nint` field. The GC tracks the wrapper object, not the pointer, so the native resource
-  must be released by the wrapper's `Dispose()` method or by explicit native cleanup.
-
-## Key ideas
-
-  - **Containers own values.** A value type's lifetime is bounded by the local, field, or array that holds it.
-  - **References share objects.** Assigning a reference-type variable creates another path to the same heap object; mutations are visible through every reference.
-  - **Roots keep objects alive.** If any root can reach an object, the object is not collected.
-  - **Static fields are long-lived roots.** Objects stored in static fields survive until the runtime shuts down; clear static fields when they are no longer needed.
-  - **Closures and async frames are hidden roots.** A captured variable or a suspended async method can keep an object alive longer than its lexical scope suggests.
-  - **Dispose is for unmanaged resources.** Use  `IDisposable` and `defer` when an object owns something the GC cannot release.
-  - **Native pointers do not keep themselves alive.** A wrapper object must be kept alive explicitly when its native handle is used across an async boundary.
-
-## When to use / When not to use
-
-| Use | Avoid |
-| --- | ---
-| Rely on automatic collection for ordinary managed objects, arrays, and strings. | Do not rely on collection for deterministic release of file handles, sockets, or native memory. |
-| Use `defer` with `IDisposable` for resources that need immediate cleanup. | Do not implement `IDisposable` on types that only hold other managed objects with no unmanaged resources. |
-| Use static fields for long-lived shared state, such as caches or service singletons. | Do not store temporary objects in static fields; they will leak until shutdown. |
-| Use closures and async methods freely; the runtime keeps captured objects alive automatically. | Do not capture large objects in a long-lived delegate or async continuation if they are no longer needed. |
-
-## Examples
-
-  **Value types are independent copies.**
-
-// lifetime_value_types.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public struct Point
+struct Point
 {
     public X: int;
     public Y: int;
 }
 
-public static func Main() -> void
+func Bump(point: Point) -> void
+{
+    point.X = point.X + 1;
+}
+
+func Main() -> void
 {
     a: Point = new Point();
     a.X = 1;
 
-    b: Point = a; // Copies the whole value.
+    b: Point = a;
     b.X = 2;
 
-    println(a.X); // 1
-    println(b.X); // 2
+    println(a.X);
+    println(b.X);
+
+    Bump(a);
+    println(a.X);
 }
 ```
 
-  **Reference types share identity.**
+```text
+2
+2
+3
+```
 
-// lifetime_reference_types.shard
+`string`, arrays, and delegates are reference types for the same reason: the variable holds a reference, not the payload.
+
+### Inline primitive scalars
+
+The primitive scalars — `bool`, `int`, `float`, `char`, `byte`, and `nint` — are stored directly in their slot. Assigning one copies the value, and the two variables are independent:
+
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Counter
+func Main() -> void
 {
-    public Value: int;
-}
+    a: int = 1;
+    b: int = a;
+    b = 2;
 
-public static func Main() -> void
-{
-    c: Counter = new Counter();
-    c.Value = 1;
-
-    d: Counter = c; // Copies the reference, not the object.
-    d.Value = 2;
-
-    println(c.Value); // 2
-    println(d.Value); // 2
+    println(a);
+    println(b);
 }
 ```
 
-  **Static fields extend lifetime to shutdown.**
-
-// lifetime_static_fields.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public class Buffer
-{
-    public Data: int[];
-}
-
-public static class Globals
-{
-    public static Shared: Buffer;
-}
-
-public static func Main() -> void
-{
-    local: Buffer = new Buffer();
-    local.Data = new int[4];
-
-    Globals.Shared = new Buffer();
-    Globals.Shared.Data = new int[8];
-
-    // 'local' is collected when Main returns.
-    // 'Globals.Shared' remains alive until the runtime terminates.
-}
+```text
+1
+2
 ```
 
-  **Closure capture keeps variables alive.**
+There is no heap object, no reference count, and no lifetime to reason about beyond the slot itself.
 
-// lifetime_closure_capture.shard
+### Placement is a compiler decision
+
+Before bytecode is emitted, the `PlacementAnalyzer` pass gives every local and allocation site a verdict:
+
+| Verdict | Where the payload lives | Who releases it |
+| --- | --- | --- |
+| `Stack` | a slot in the declaring frame | the frame, when its scope ends or the slot is rebound |
+| `ReturnSlot` | the caller's buffer, written by the callee | travels to the caller with the returned value |
+| `Heap` | the collector's heap | the collector, when it reclaims the object |
+
+Placement is transparent: the same source has the same semantics whichever verdict applies. It only changes when the release happens, and whether the object is counted by the collector at all. A value that never escapes its frame is frame-owned and is not refcounted; a value stored into a long-lived object or returned to a caller that keeps it is heap-owned.
+
+See [The Compiler Pipeline](/implementation-details/compiler-pipeline) for where the pragmatic phase sits.
+
+### Roots
+
+An object stays alive while a chain of references reaches it from a root:
+
+- **Frame slots** — locals and temporaries of a running frame, including a frame suspended at `await`.
+- **Instance fields and array elements** — kept alive by the object or array that holds them.
+- **Closure captures** — a lambda captures by value into a capture box, and the delegate keeps that box alive.
+- **Static fields** — released only when the runtime shuts down.
+- **Weak slots** — an observation only; a `weak` field does not keep its target alive.
+
+### Deferred reference counting
+
+A heap object carries a 16-byte `ObjectHeader` holding a 24-bit reference count plus status flags. Only heap-to-heap pointers count: stack and evaluation-region slots are marked `STACK_PINNED` and are not refcounted, and there is no small-integer cache because primitives are inline. Counting is **deferred** — the collector records zero-count and young objects and settles them in a `reconcile` pass that marks roots, sweeps the pending tables, clears dead `weak` slots, and runs finalizers. An object can therefore outlive its last reference for a little while.
+
+<Warning>
+A strong reference cycle leaks. If two objects reference each other and nothing else references either one, neither count ever reaches zero, so neither is finalized nor freed. Make the back-edge `weak` when the relationship is not an ownership relationship — see [drop and weak](/syntax/resource-management/drop-and-weak).
+</Warning>
+
+### Deterministic release
+
+Collection is not immediate, so a type that owns a resource outside the managed heap needs a deterministic release point:
+
+- A `drop` finalizer declares what release means. A frame-owned value runs it at scope exit or when its slot is rebound; a heap-owned value runs it when the collector reclaims the object.
+- `defer name: Type = expression;` forces the release at the end of the enclosing scope, including through a `return` or an exception. It prefers `drop` when the type declares one and falls back to `IDisposable.Dispose`; a `defer` of an `IDisposable?` is allowed as well.
+
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Logger
+struct Ticket : IDisposable
 {
-    public Prefix: string;
-}
+    public Id: int;
 
-public static func Main() -> void
-{
-    logger: Logger = new Logger();
-    logger.Prefix = "app";
-
-    // 'logger' is captured by the delegate, so it stays alive
-    // even after Main would otherwise release the local variable.
-    action: delegate void() = lambda () -> void
+    public new(id: int)
     {
-        println(logger.Prefix + ": action");
-    };
+        this.Id = id;
+    }
 
-    action();
+    public func Dispose() -> void
+    {
+        println("released " + this.Id);
+    }
+}
+
+func Main() -> void
+{
+    defer ticket: Ticket = new Ticket(1);
+    println("using " + ticket.Id);
 }
 ```
 
-  **Async methods keep frames alive across suspension.**
+```text
+using 1
+released 1
+```
 
-// lifetime_async_frame.shard
+See [Deferred Execution](/syntax/control-flow/deferred-execution) for the full statement forms.
+
+### Suspended frames and async children
+
+A frame that is suspended at `await` is still a root: its locals, its deferred work, and everything those reach stay alive until the frame finishes. A reference passed into an async function survives any number of suspensions:
+
 ```csharp
 using stdio;
-using async;
 
-namespace demo;
-
-public class Session
+struct Session
 {
     public Id: int;
 }
 
-public class Program
+async func Report(session: Session) -> int
 {
-    public static async func WorkAsync() -> Task
-    {
-        session: Session = new Session();
-        session.Id = 42;
+    await Task.Delay(10);
+    return session.Id;
+}
 
-        println("before await: " + session.Id);
-        await Task.Delay(10);
-        println("after await: " + session.Id);
+func Main() -> void
+{
+    session: Session = new Session();
+    session.Id = 42;
 
-        // 'session' is released when the async method completes.
-    }
-
-    public static func Main() -> void
-    {
-        Task.Wait(WorkAsync());
-    }
+    println(await Report(session));
 }
 ```
 
-  **Deterministic disposal with `IDisposable`.**
-
-// lifetime_dispose.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public class Resource : IDisposable
-{
-    public func Dispose() -> void
-    {
-        println("resource released");
-    }
-}
-
-public static func Main() -> void
-{
-    defer r: Resource = new Resource();
-    println("using resource");
-
-    // Dispose runs here before Main returns.
-}
+```text
+42
 ```
+
+Async calls are structurally scoped: a child task belongs to the frame that spawned it, is awaited automatically when that frame returns, and is abandoned if the frame unwinds with an exception. A spawned task therefore cannot outlive its spawning frame unnoticed. See [Async Functions](/syntax/async/async-functions).
+
+### Native handles
+
+A managed wrapper can hold an opaque native pointer in an `nint` field. The collector tracks the wrapper object, not the resource behind the pointer, so the wrapper's `drop` body or `Dispose` must release the native side. See [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime).
+
+## Key ideas
+
+- **All user `struct`s are references.** `b = a` makes `b` denote the same object; only primitive scalars copy on assignment.
+- **Placement, not the language, decides storage.** `Stack`, `ReturnSlot`, and `Heap` are compiler verdicts; script semantics never change with them.
+- **Roots keep objects alive.** Frame slots, fields, array elements, capture boxes, static fields, and suspended frames are roots; `weak` fields are not.
+- **Counting is deferred.** An object can be unreachable for a short while before the collector settles it; do not depend on release timing for ordinary managed memory.
+- **Strong cycles leak.** Break every non-ownership back-edge with `weak`.
+- **Release is explicit when it matters.** Use `drop` to define release and `defer` to choose the moment; use them for resources the collector cannot see.
+
+## When to use / When not to use
+
+| Use | Avoid |
+| --- | --- |
+| Rely on automatic collection for ordinary data, arrays, and strings. | Do not depend on immediate release of collector-owned memory. |
+| Use `defer` and `IDisposable` for handles, sockets, and native buffers. | Do not implement `IDisposable` on a type that only holds other managed objects. |
+| Use `weak` for back-edges in a parent/child or listener graph. | Do not leave a strong cycle in place and expect the collector to break it. |
+| Use static fields for long-lived shared state. | Do not park temporary objects in static fields; they live until shutdown. |
+| Treat a `struct` parameter as a borrow of the caller's object. | Do not assume a `struct` argument is a copy. |
 
 ## Related articles
 
-  - `syntax/resource-management/garbage-collection` — the reference-counting collector that implements automatic object lifetime.
-  - `common-language-features/defer-and-idisposable` — the `defer`  statement and `IDisposable` pattern for deterministic cleanup.
-  - `language-overview/type-system` — value types, reference types, and how they are stored.
-  - `library-building/native-handles-and-object-lifetime` — pinning managed wrappers and releasing native handles across async boundaries.
-  - `library-building/garbage-collection-rules` — the native-library callback lifetime contract.
+- [drop and weak](/syntax/resource-management/drop-and-weak) — the finalizer, `weak` fields, and how placement picks the release path.
+- [Garbage Collection](/syntax/resource-management/garbage-collection) — the deferred reference-counting collector in detail.
+- [Deferred Execution](/syntax/control-flow/deferred-execution) — `defer` in its statement and resource forms.
+- [Structs](/syntax/object-oriented/structs) — the only user-defined type kind, and why it has reference semantics.
+- [Primitive Types](/syntax/fundamentals/primitive-types) — the inline scalar types.
+- [Nullability](/syntax/fundamentals/nullability) — `T?`, `nil`, and narrowing a cleared weak or nullable field.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — instance fields, the `weak` modifier, and static fields.
+- [Async Functions](/syntax/async/async-functions) — suspended frames, structured concurrency, and child lifetimes.
+- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime) — pinning wrappers and releasing native handles.
+- [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules) — the callback lifetime contract for native libraries.

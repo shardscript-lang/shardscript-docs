@@ -1,558 +1,263 @@
 ---
 title: Compiler Pipeline
+description: The ordered stages ShardScript runs to compile source text into an ApplicationDomain — lexing, parsing, five semantic passes, four pragmatic steps, and bytecode emission.
 ---
 
 ## Summary
 
-  The ShardScript compiler transforms source text into a ready-to-run `ApplicationDomain`
-  through a fixed sequence of stages: lexing, parsing, semantic analysis, async lowering, layout, and
-  bytecode emission. Every compile-time error is reported before the program ever reaches the virtual
-  machine.
+The ShardScript compiler turns source text into a ready-to-run `ApplicationDomain` through a fixed
+sequence of stages owned by a `CompilationContext`:
 
-## What problem it solves
+1. `LexicalAnalyzer` — source text to a token stream in a `LexicalBuffer`.
+2. `SourceParser` — tokens to a `SyntaxTree` of `TranslationUnitSyntax` units.
+3. `SemanticAnalyzer` — five ordered passes that resolve names, types, control flow, and nullability.
+4. `PragmaticAnalyzer` — four ordered steps that settle vtables, retention, placement, and frame layout.
+5. `ByteCodeEmitter` — per-method bytecode and string literals written into a `VirtualProgramImage`.
 
-  A scripting language must balance fast iteration with early error detection. By compiling source ahead of
-  execution, ShardScript catches lexical, syntactic, and type errors before the host runs the program, while
-  still keeping the compiler lightweight enough to embed inside an application.
+Every lexical, syntactic, and semantic diagnostic is reported before the virtual machine executes
+anything.
 
-## How it works
+## Syntax
 
-  The `CompilationContext` owns each stage and threads a
-  `SemanticModel` — the resolved symbol and type information — through them. The final
-  product is an `ApplicationDomain`: a ready-to-run bundle handed to the host.
+`CompilationContext` exposes one call per stage. The stages must be driven in order, and `compile()`
+requires an image that `emit_program()` already produced.
 
-// pipeline.txt
-```text
-Source text
-   |
-   v
-1. Lexer            -- tokens
-2. Parser           -- AST  (SyntaxTree)
-3. Semantic model   -- symbols, scopes, bound types   <-- all errors caught here
-4. Async lowering   -- async methods become state machines
-5. Layout           -- field/slot offsets assigned
-6. Emission         -- per-method bytecode + string pool
-   |
-   v
-ApplicationDomain  =  Program image  +  VirtualMachine  +  EventLoop  +  GarbageCollector
-   |
-   v
-7. VM::Run()        -- executes the entry point
+```cpp
+#include <shard/CompilationContext.hpp>
+
+shard::CompilationContext context;
+context.parse_file("hello.shard");            // LexicalAnalyzer -> SourceParser
+bool analyzed = context.analyze_tree();       // SemanticAnalyzer -> PragmaticAnalyzer
+bool emitted = context.emit_program();        // ByteCodeEmitter -> VirtualProgramImage
+
+shard::gmt::unique_ptr<shard::ApplicationDomain> domain = context.compile();
+domain->get_virtual_machine().run();
 ```
 
-  **Lexer.** The `LexicalAnalyzer` turns source text into a stream of tokens
-  in a `LexicalBuffer`, recognising hexadecimal, binary, and decimal prefixes, backtick
-  digit separators, and SI-style size suffixes.
+The same context compiles an in-memory source without touching the filesystem:
 
-  **Parser.** The `SourceParser` is a hand-written recursive-descent parser
-  that consumes the token stream and builds a `SyntaxTree` of
-  `CompilationUnit` nodes — at this stage purely syntactic structure, with no meaning
-  yet attached.
+```cpp
+context.parse_source(L"<repl>", L"func Main() -> void { }");
+```
 
-  **Semantic model.** The semantic analyzer (`Semanter.Analyze`) walks the
-  syntax tree in four ordered passes:
+## Parameters / Arguments
+
+Each stage is reached through one `CompilationContext` method.
+
+| Method | Arguments | Effect |
+| --- | --- | --- |
+| `parse_file` | `std::filesystem::path path` | Reads the file, runs `LexicalAnalyzer`, then `SourceParser`, and appends a translation unit to the tree. |
+| `parse_source` | `gmt::wstring name`, `gmt::wstring source` | Lexes and parses an in-memory source, using `name` for diagnostics and stack traces. |
+| `add_lib` | `std::filesystem::path` or `gmt::SharedLibrary` | Loads a native library and runs its `ShardLib_EntryPoint`, which registers symbols into the semantic model. |
+| `add_libraries` | `gmt::vector<std::filesystem::path>` | Reads every library's `ShardLib_GetMetadata`, resolves and topologically sorts the dependency graph, then loads each library in order. |
+| `analyze_tree` | none | Runs `SemanticAnalyzer`, then `PragmaticAnalyzer`. |
+| `emit_program` | none | Runs `ByteCodeEmitter` into a fresh `VirtualProgramImage`. |
+| `compile` | none | Wraps the emitted image into an `ApplicationDomain`. |
+
+`analyze_tree()` runs `PragmaticAnalyzer` whether or not the semantic passes succeeded, so callers
+must check `get_diagnostics().has_errors()` rather than assume a clean model.
+
+## Returns
+
+| Method | Returns | Meaning |
+| --- | --- | --- |
+| `analyze_tree` | `bool` | `true` when the semantic and pragmatic passes produced no errors. |
+| `emit_program` | `bool` | `true` when emission produced no errors. |
+| `compile` | `gmt::unique_ptr<ApplicationDomain>` | An image plus its `VirtualMachine`. `ApplicationDomain::get_virtual_machine()` returns the VM, and `run()` starts the entry point. |
+| `get_syntax_tree` | `SyntaxTree&` | The parsed units, after `parse_file` or `parse_source`. |
+| `get_semantic_model` | `SemanticModel&` | The symbol table and bound types. |
+| `get_pragmatic_model` | `PragmaticModel&` | Placement verdicts, shapes, frame layouts, and vtables. |
+| `get_program` | `VirtualProgramImage&` | The emitted image, valid only after `emit_program`. |
+| `get_diagnostics` | `DiagnosticsContext&` | The diagnostics collected by every stage. |
+
+## Exceptions / Errors
+
+Diagnostics are collected in the `DiagnosticsContext`, not thrown. `analyze_tree` and `emit_program`
+return `false` when the context holds errors, and `DiagnosticsContext::has_errors()` reports the same
+state.
+
+- **Front-end errors** are reported by the lexer and parser as they read. The parser is
+  recursive-descent with depth and progress guards, so malformed input fails with a diagnostic rather
+  than hanging.
+- **Semantic errors** include type mismatches, illegal inheritance (only `interface` bases are
+  allowed), non-nullable `null` assignment, and missing returns.
+- **Effect errors** are compile-time errors, not warnings: a call to a member that may throw, and is
+  neither wrapped in `try` nor guarded by a matching `catch`, fails to compile.
+- **`compile()` throws** `std::logic_error` when called before `emit_program()`.
+- **Library loading throws** `std::runtime_error` when a library does not export `ShardLib_EntryPoint`;
+  unresolved dependencies and dependency cycles are reported as diagnostics instead.
+
+## Remarks
+
+### Front end
+
+`LexicalAnalyzer` reads through a `SourceProvider` (`FileReader` for files, `StringStreamReader` for
+in-memory sources, `LexicalBuffer` for reprocessing a token range). It recognizes `0x`, `0b`, and `0d`
+radix prefixes, backtick digit separators inside numeric literals, and binary size suffixes `kB`, `mB`,
+`gB`, `tB`, and `pB` (each a power of two). `SourceParser` is a hand-written recursive-descent parser
+that builds the `SyntaxTree`.
+
+### SemanticAnalyzer
+
+`SemanticAnalyzer::analyze` runs five passes in order:
 
 | Pass | Component | Responsibility |
-| --- | --- | ---
-| 1. Declarations | DeclarationCollector | Register every declared type, method, field, parameter, and lambda into the SymbolTable, including lambdas nested inside chained member-access and invocation expressions. |
-| 2. Type binding | TypeBinder | Resolve type references (generics, base interfaces) to TypeSymbols. |
-| 3. Expression binding | ExpressionBinder | Bind each expression to its symbol and type; resolve overloads and member access. |
-| 4. Validation | SemanticValidator | Enforce the type rules and emit compile-time diagnostics. |
-| 5. Flow analysis | FlowAnalyzer | Verify definite assignment, reachable returns, valid break/continue contexts, and side-effect/mutation summaries. |
-
-  **Lambda discovery.** `DeclarationCollector` creates an anonymous
-  `MethodSymbol` for every `lambda` expression and records it in the
-  `SymbolTable`. It deliberately does not visit the lambda body; the parameter
-  scope and statement binding are left for `ExpressionBinder`. To ensure lambdas
-  inside fluent chains such as `obj.Foo(lambda {}).Bar()` are discovered,
-  `DeclarationCollector` traverses the `PreviousExpression` receiver
-  chains of member-access and invocation nodes before descending into argument lists.
-
-  **Closure lowering.** When `ExpressionBinder` visits a lambda that
-  references outer locals, parameters, or `this`, it creates a compiler-generated
-  closure class (`<Parent>k__ClosureBox__N`) with one field per captured value. The
-  lambda body is repointed at an instance `Invoke` method on that class, with the
-  closure object passed as synthetic `this`. Captured variable reads are rewritten to
-  member accesses against the closure instance. The emitter then allocates the closure
-  object, copies the current values of the captured locals into its fields, and creates
-  the delegate bound to the instance method. At runtime, invoking the delegate pushes
-  the closure object as `this` for the lambda body.
-
-  **Async lowering.** Before bytecode is emitted, `async` methods are
-  rewritten into compiler-generated state machines so that `await` can suspend and
-  resume without threads.
-
-  **Layout and emission.** `LayoutGenerator` assigns concrete offsets, and
-  the emitter produces a flat `ExecutableByteCode` stream plus a shared string pool.
-  The result is wrapped into a `ProgramVirtualImage` together with a fresh VM, event
-  loop, and garbage collector.
-
-## Key ideas
-
-  - **Errors are caught before execution.** Lexical, syntax, and type errors are all reported before stage 7 begins.
-  - **The semantic model is the source of truth.** All later stages read symbol and type information from the model rather than re-resolving names.
-  - **Async is lowered, not interpreted.** State machines are generated once at compile time, making suspension and resumption efficient at runtime.
-
-## When to use / When not to use
-
-| Use | Avoid |
-| --- | ---
-| Study the pipeline when debugging compilation errors or embedding the compiler. | Do not rely on undocumented stage ordering in external tools; the pipeline may evolve. |
-
-## Definite assignment and flow analysis
-
-  After type binding and validation, the compiler runs a flow-analysis pass that verifies every local
-  variable is assigned before it is read, every non-void method can return a value on every
-  execution path, and control-flow statements appear in valid lexical contexts. Violations are
-  reported as compile-time errors before bytecode is emitted.
-
-  There is no dedicated syntax for flow analysis; it is applied automatically to every method body,
-  constructor, property accessor, and lambda expression. The constructs the pass inspects use the
-  ordinary ShardScript statement and expression grammar.
-
-// flow_analysis_syntax.shard
-```csharp
-// Variable declaration without an initializer.
-name: Type;
-
-// Variable declaration with an initializer.
-name: Type = expression;
-
-// Simple assignment to a local variable.
-name = expression;
-
-// Function, accessor, or lambda with a non-void return type.
-func Name() -> Type
-{
-    return expression;
-}
-```
-
-  The pass operates on the body of every executable member. It tracks the set of local variables and
-  parameters that have been assigned, and it propagates control-flow state through statements.
-
-| Tracked entity | Initial state | Notes |
-| --- | --- | ---
-| Local variables | Unassigned | Declared with `name: Type;` and no initializer. |
-| Parameters | Assigned | Method, constructor, accessor, lambda, and catch-clause parameters are treated as assigned. |
-| Catch clause variables | Assigned | The exception variable declared in `catch (ex: Type)` is marked assigned. |
-| Control-flow state | Normal | One of Normal, Returns, Breaks, Continues, or Throws. |
-
-  A successful analysis emits no diagnostic; a failed analysis emits one or more compile-time errors
-  that prevent bytecode emission.
-
-  - **Use of unassigned local variable.** Reading a local variable before it has been assigned produces `Use of unassigned local variable 'name'`.
-  - **Unreachable code.** Statements that follow a terminal statement such as `return`, `throw`, an always-returning branch, or an always-throwing branch produce  `Unreachable code detected`.
-  - **Missing return value.** A non-void method, operator, accessor, or lambda whose body can reach the end without returning produces  `Method must return a value` or, when the return type is known,  `Method must return a value of type 'TypeName'`.
-  - **Break outside loop or switch.** A  `break` statement that is not lexically inside a loop or  `switch` produces `Break statement must be inside a loop or switch`.
-  - **Continue outside loop.** A  `continue` statement that is not lexically inside a loop produces  `Continue statement must be inside a loop`.
-
-  **Simple assignment tracking.** The analyzer marks a local variable assigned when it
-  sees a plain assignment expression such as `x = value;`. Compound assignment
-  operators are not tracked as definite assignments.
-
-  **Branch handling.** For `if` / `unless`
-  / `else` chains, the analyzer walks each branch in source order. Because
-  assignments are tracked with a single set, a variable assigned in any reachable branch is treated
-  as assigned after the conditional construct.
-
-  **Loops and switches.** The analyzer saves the assignment set before entering a loop
-  or `switch` and restores it afterward. Assignments made inside a loop body
-  or switch case are therefore not visible after the construct exits, which conservatively catches
-  variables that are only assigned on some iterations or cases.
-
-  **Try / catch.** Throws inside a `try` block are assumed to be
-  caught by the following `catch` clauses. The flow state of the
-  `try` block (with throws removed) is merged with the combined state of all
-  catch blocks.
-
-  **Break and continue.** Inside a loop or switch, `break` and
-  `continue` are consumed by the enclosing construct and do not propagate to
-  the caller. After the construct, the analyzer assumes Normal flow because the loop may execute
-  zero times.
-
-  **Async methods.** The missing-return check is skipped for async methods because the
-  state-machine rewrite changes how control reaches the caller.
-
-<Info>
-The analyzer intentionally does not perform full symbolic execution. It catches obvious mistakes
-  with a fast, single-pass walk, but it may not flag every theoretically unsafe program. Write
-  defensive code and initialize variables at the point of declaration when possible.
-</Info>
-
-  **Unassigned local variable.**
-
-// unassigned_variable.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    value: int;
-
-    // ERROR: Use of unassigned local variable 'value'
-    println(value);
-}
-```
-
-  **Assignment inside a loop is not visible after the loop.**
-
-// loop_assignment_not_visible.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    value: int;
-
-    while (true)
-    {
-        value = 42;
-        break;
-    }
-
-    // ERROR: Use of unassigned local variable 'value'
-    println(value);
-}
-```
-
-  **Missing return on one path.**
-
-// missing_return.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Sign(value: int) -> int
-{
-    if (value > 0)
-    {
-        return 1;
-    }
-
-    // ERROR: Method must return a value of type 'int'
-}
-```
-
-  **All paths return a value.**
-
-// all_paths_return.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Sign(value: int) -> int
-{
-    if (value > 0)
-    {
-        return 1;
-    }
-    else
-    {
-        return -1;
-    }
-}
-```
-
-  **Unreachable code after return.**
-
-// unreachable_code.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    println("before");
-    return;
-
-    // ERROR: Unreachable code detected
-    println("after");
-}
-```
-
-  **Break and continue in valid contexts.**
-
-// valid_break_continue.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    counter: int = 0;
-
-    while (counter < 10)
-    {
-        counter = counter + 1;
-
-        if (counter == 5)
-        {
-            continue;
-        }
-
-        if (counter == 8)
-        {
-            break;
-        }
-    }
-
-    println("done");
-}
-```
-
-  **Break outside a loop or switch.**
-
-// break_outside_loop.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    // ERROR: Break statement must be inside a loop or switch
-    break;
-}
-```
-
-## Side-effect and mutation analysis
-
-  The same flow-analysis pass also performs a conservative side-effect scan over every method,
-  constructor, property accessor, operator, and lambda body. It records whether the member:
-
-| Effect | Meaning |
-| --- | --- |
-| `MayThrow` | Contains an uncaught `throw` or calls something that may throw outside a `try/catch` guard. |
-| `ThrownTypes` | A set of `TypeSymbol*` values recording the specific exception types that may escape the member uncaught. |
-| `MutatesInstance` | Writes an instance field, property, or indexer of `this`. |
-| `MutatesStatic` | Writes a static field or property of the enclosing type. |
-| `MutatesArguments` | Writes through a `by-ref` or `out` parameter (reserved for future use). |
-| `HasUnknownSideEffects` | Calls a delegate, virtual/interface target, or unannotated external method. |
-
-  The analyzer builds an intra-module call graph while scanning bodies. When a member calls another
-  member, the callee's effects are merged into the caller unless the call is guarded by a
-  `catch` clause, in which case only mutations propagate and the throw effect is suppressed.
-  A fixpoint propagation step (`PropagateEffects`) then cascades effects backward through the
-  call graph until the summaries stabilize.
-
-  After propagation, the compiler emits a warning for every call site where the callee's
-  `ThrownTypes` are not fully covered by the active `try/catch` filters:
+| --- | --- | --- |
+| 1 | `DeclarationCollector` | Registers every declared type, function, field, parameter, and lambda into the `SymbolTable`. |
+| 2 | `TypeBinder` | Resolves type references, generic parameters, constraints, and interface bases to symbols. |
+| 3 | `ExpressionBinder` | Binds each expression to its symbol and type, and resolves overloads and member access. |
+| 4 | `ControlFlowAnalyzer` | Checks definite assignment, reachable returns, valid `break`/`continue` contexts, and effect summaries; reports effect diagnostics. |
+| 5 | `NullableFlowAnalyzer` | Tracks null state through locals, parameters, and member paths, and reports nullability diagnostics. |
+
+<Note>
+Pass 5 runs only when passes 1 through 4 leave the diagnostics context free of errors. A program with
+an unresolved type never reaches nullability analysis.
+</Note>
+
+### Closure lowering
+
+Lambdas are pipe lambdas (`|params| => expr` or `|params| { ... }`). Lowering is split across two
+stages, and there is no separate synthesized class name:
+
+- `DeclarationCollector::visit_lambda_expression` emits a private `struct` named `CaptureBox` with a
+  single instance method `Invoke`, and **does** visit the lambda body inside that method's scope.
+- `PlacementAnalyzer::record_capture` adds one field per captured symbol to the box, in capture order,
+  and records that order in `PragmaticModel::m_lambdaCaptures`. The analyzer's placement verdict then
+  decides whether the box is stack-placed or heap-allocated.
+- `ByteCodeEmitter` fills the box's fields at creation time, using `LOAD_SLOT_ADDR` for a stack-placed
+  box. Capture is shallow and by value: primitives are copied, while reference-shaped values share the
+  referenced object.
+
+The emitter rejects two shapes outright, with the diagnostics
+`lambdas using type-parameter typed signatures or captures` and `capturing instance members`.
+
+### Effect analysis and `try`
+
+`ControlFlowAnalyzer` attaches a `MethodEffectSummary` to every `MethodSymbol`, `ConstructorSymbol`,
+`AccessorSymbol`, and `OperatorSymbol`. A summary records `mayThrow`, `mutatesInstance`,
+`mutatesStatic`, `mutatesArguments`, and `hasUnknownSideEffects`, plus the specific `thrownTypes`
+(and `asyncThrownTypes`) and the field sets a member may or definitely assigns.
+
+Effects propagate backward through an intra-module call graph to a fixpoint. For each call site, a
+callee's unhandled thrown types produce one of these errors:
 
 ```text
-Call to 'MethodName' may throw 'RuntimeException'
+Call to 'Boom' may throw 'RuntimeException'
+Call to 'Boom' may throw an exception
+Await on 'Fetch' may throw 'RuntimeException'
 ```
 
-  If the callee may throw but its specific type set is empty or unknown, the analyzer falls back to:
+An unknown callee (a delegate or an unresolved target) is reported as `Call may throw an exception`.
+The prefix `try` operator on a call marks the edge as try-wrapped, so the exception is inherited by the
+caller instead of being reported, and a `catch` clause whose filter type the thrown type is assignable
+to suppresses the report at that call site.
 
-```text
-Call to 'MethodName' may throw an exception
+Native libraries pre-populate these summaries through the `SymbolBuilder` setters, for example
+`set_may_throw()`, `set_throws_type(StructSymbol*)`, `set_mutates_instance()`,
+`set_instance_escape(EscapeContract)`, and `promise_pure_function()`.
+
+### PragmaticAnalyzer
+
+`PragmaticAnalyzer::analyze` runs four steps in order and fills a `PragmaticModel`:
+
+1. **Interface vtable slots** — `reserve_interface_slot` assigns every virtual member of every
+   interface a stable slot, which the emitter encodes and each type's `TypeShape` vtable resolves.
+2. **`SinkAnalyzer`** — infers each method's retention summary. A `SinkSummary` says what a call site
+   may retain, which in turn allows values to be stack-placed.
+3. **`PlacementAnalyzer`** — computes a `PlacementVerdict` for each local and allocation site on the
+   monotone lattice: `Stack`, `ReturnSlot` (a return-buffer/NRVO case), or `Heap`. It also records the
+   lambda captures each closure box needs.
+4. **`LayoutGenerator`** — consumes the verdicts and produces one `FrameLayout` per analyzed body.
+   This is the first step that forces lazy `TypeShape` size evaluation.
+
+### Emission
+
+`ByteCodeEmitter` walks the tree again and writes bytecode per method into the `VirtualProgramImage`
+text section, registering string literals in the image's literal table. Generic methods are
+monomorphized: each `(open method, concrete type arguments)` pair gets its own emitted body. The
+emitter also picks the entry point: a method named `Main` with `LINK_STATIC` linkage, zero parameters,
+and no `async` modifier.
+
+## Examples
+
+Compiling and running a file from a host:
+
+```cpp
+#include <shard/CompilationContext.hpp>
+#include <shard/ApplicationDomain.hpp>
+#include <shard/runtime/VirtualMachine.hpp>
+
+shard::CompilationContext context;
+context.parse_file("hello.shard");
+
+if (!context.analyze_tree() || !context.emit_program())
+{
+    return 1;
+}
+
+shard::gmt::unique_ptr<shard::ApplicationDomain> domain = context.compile();
+domain->get_virtual_machine().run();
 ```
 
-  A call is considered guarded when the enclosing `try/catch` declares a filter type
-  to which the thrown type is assignable — an exact match, a base class, or an implemented interface
-  such as `IThrowable`. Only the exception types that are not caught at the call site
-  propagate to the caller and appear in its warning.
+The effect rules reject an unguarded throwing call at compile time:
 
-  **Effect summaries are attached to symbols.** Every `MethodSymbol`,
-  `ConstructorSymbol`, `AccessorSymbol`, and
-  `OperatorSymbol` carries a `MethodEffectSummary` in its
-  `EffectSummary` field. Native libraries can pre-populate these bits through the
-  `SymbolBuilder` fluent setters (`SetMayThrow`,
-  `SetMutatesInstance`, and so on) when registering symbols from C++. For native code
-  that throws a specific managed type, use `SetThrowsType(TypeSymbol*)` on methods and
-  accessors; it sets `MayThrow` and adds the type to `ThrownTypes` so
-  the flow analyzer can produce precise call-site warnings.
-
-<Info>
-The side-effect scan is conservative: it may flag calls as potentially throwing even when the
-  runtime path in a specific program cannot throw, and it may report mutations for any write to a
-  field or indexer regardless of whether the value actually changes. The goal is to catch
-  observable side effects early, not to prove their absence.
-</Info>
-
-  **Warning for an unguarded call to a throwing helper.**
-
-// throw_warning.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Helper
+func Boom() -> int
 {
-    public func Thrower() -> void
-    {
-        throw new RuntimeException();
-    }
+    throw new RuntimeException();
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    helper: Helper = new Helper();
-
-    // WARNING: Call to 'Thrower' may throw 'RuntimeException'
-    helper.Thrower();
-
-    println("done");
+    // ERROR: Call to 'Boom' may throw 'RuntimeException'
+    println(Boom());
 }
 ```
 
-  **No warning when the call is guarded by the exact type.**
+Propagate the exception explicitly with `try`, or catch it with a parentheseless `catch`:
 
-// throw_guarded.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-public class Helper
+func Boom() -> int
 {
-    public func Thrower() -> void
-    {
-        throw new RuntimeException();
-    }
+    throw new RuntimeException();
 }
 
-public static func Main() -> void
+func Propagate() -> int
 {
-    helper: Helper = new Helper();
+    // 'try' lets the RuntimeException unwind to the caller of Propagate
+    return try Boom();
+}
 
+func Main() -> void
+{
     try
     {
-        helper.Thrower();   // OK: RuntimeException is caught below
+        println(Propagate());
     }
-    catch (e: RuntimeException)
+    catch error: RuntimeException
     {
-    }
-
-    println("done");
-}
-```
-
-  **No warning when the call is guarded by a base type or interface.**
-
-// throw_guarded_base.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public class Helper
-{
-    public func Thrower() -> void
-    {
-        throw new RuntimeException();
-    }
-}
-
-public static func Main() -> void
-{
-    helper: Helper = new Helper();
-
-    try
-    {
-        helper.Thrower();   // OK: IThrowable catches every throwable
-    }
-    catch (e: IThrowable)
-    {
-    }
-
-    println("done");
-}
-```
-
-  **Partial warning when only some thrown types are caught.**
-
-// throw_partial.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public class NetworkException : RuntimeException
-{
-}
-
-public class TimeoutException : NetworkException
-{
-}
-
-public class Helper
-{
-    public func Thrower() -> void
-    {
-        if (true)
-        {
-            throw new TimeoutException();
-        }
-        else
-        {
-            throw new RuntimeException();
-        }
-    }
-}
-
-public static func Main() -> void
-{
-    helper: Helper = new Helper();
-
-    try
-    {
-        // WARNING: Call to 'Thrower' may throw 'RuntimeException'
-        helper.Thrower();
-    }
-    catch (e: TimeoutException)
-    {
+        println("caught RuntimeException");
     }
 }
 ```
 
-  **Mutation tracking through the call graph.**
+## See also
 
-// mutation_propagation.shard
-```csharp
-using stdio;
+- [Bytecode and OpCodes](/implementation-details/bytecode) — the output of the emission stage.
+- [Virtual Machine Internals](/implementation-details/virtual-machine) — how the emitted image runs.
+- [Exceptions](/syntax/control-flow/exceptions) — the `try <expr>` prefix and parentheseless `catch`.
+- [Closures](/syntax/functional/closures) — capture boxes and shallow capture semantics.
+- [Garbage Collection](/syntax/resource-management/garbage-collection) — placement, `Stack` versus `Heap`, and deferred reference counting.
 
-namespace demo;
+## Source
 
-public class Counter
-{
-    public Value: int;
-
-    public func Inc() -> void
-    {
-        this.Value += 1;
-    }
-
-    public func Bump() -> void
-    {
-        this.Inc();
-    }
-}
-
-public static func Main() -> void
-{
-    c: Counter = new Counter();
-    c.Bump();
-
-    // Bump is recorded as mutating instance state because it calls Inc,
-    // which writes this.Value.
-    println(c.Value);   // 1
-}
-```
-
-## Related articles
-
-  - `Bytecode and OpCodes` — the output of the emission stage.
-  - `Virtual Machine Internals` — how the compiled image is executed.
-  - `Event Loop and libuv` — how async work is scheduled after compilation.
-  - `Runtime Architecture` — the high-level view of compiler, VM, and event loop.
+- `ShardScript/src/CompilationContext.cpp` — stage orchestration: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/CompilationContext.cpp)
+- `ShardScript/src/semantic/SemanticAnalyzer.cpp` — the five semantic passes: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SemanticAnalyzer.cpp)
+- `ShardScript/src/semantic/ControlFlowAnalyzer.cpp` — flow and effect analysis: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ControlFlowAnalyzer.cpp)
+- `ShardScript/src/pragmatic/PragmaticAnalyzer.cpp` — the four pragmatic steps: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PragmaticAnalyzer.cpp)
+- `ShardScript/src/pragmatic/PlacementAnalyzer.cpp` — capture fields and placement verdicts: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PlacementAnalyzer.cpp)
+- `ShardScript/src/semantic/DeclarationCollector.cpp` — `CaptureBox` synthesis: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)

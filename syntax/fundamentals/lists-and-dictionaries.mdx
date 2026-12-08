@@ -1,309 +1,365 @@
 ---
-title: Lists and Dictionaries
+title: Sequences, Iteration, and Indexing
+description: The language-level sequence model behind for-in — arrays, lazy ranges, and the IEnumerable<T> and IIndexable<T> contracts.
 ---
 
-The `shard.collections` shard provides two generic container types:
-  `List<T>` (a growable, ordered sequence) and
-  `Dictionary<K, V>` (a hash map from keys to values). Both live in the
-  `collections` namespace, require `using collections;`,
-  and support indexers, explicit mutation, and `foreach` enumeration.
+`for ident in expr { }` is the only iteration statement in ShardScript. An expression is iterable when it is an array, a lazy integer range, a type that declares `IEnumerable<T>`, or a type that structurally provides `Count` and an integer indexer. This page documents those four sequence shapes, the element type the loop variable receives, and how the compiler lowers each one.
+
+<Info>
+The standard library's collection types are not documented yet. This page stays at the language level: the iteration contracts, the built-in array and range sequence types, and how you make your own `struct` iterable. None of the sequence types named here requires a `using` directive; the examples add `using stdio;` only for `println`.
+</Info>
 
 ## Summary
 
-  `List<T>` stores elements in insertion order and exposes a zero-based
-  integer indexer, an `Add` method, a `RemoveAt` method,
-  and a `Length` property. `Dictionary<K, V>` maps
-  keys to values using a hash table and exposes a key-based indexer, `Add`,
-  `ContainsKey`, `Remove`, and a `Count`
-  property. Both types implement the enumerable contract used by `foreach`.
+ShardScript has no `foreach` keyword and no C-style `for` loop. A `for-in` statement binds one identifier to each element produced by its range expression, then runs a braced block. The compiler resolves the range expression against four contracts in a fixed order — array, range, `IEnumerable<T>`, then the structural indexable contract — and emits a different loop shape for each.
+
+The element type of the loop variable is inferred from the range expression; the header has no place to write a type annotation. Consequently, `for value in expr { }` binds `value` to the element type the range expression reports, and a range expression that matches none of the four contracts is a compile-time error.
 
 ## Syntax
 
-// collections_syntax.shard
+The statement grammar is:
+
+```text
+for-statement   := 'for' identifier 'in' expression block
+block           := '{' statement* '}'
+```
+
+Ranges are binary expressions built from two operators:
+
+```text
+half-open-range := integer '..' integer
+inclusive-range := integer '..&' integer
+```
+
+Both operators require `int` operands. The half-open form `lower..upper` produces the integers from `lower` up to, but not including, `upper`. The inclusive form `lower..&upper` includes `upper`. The result is a lazy range sequence, not an array. Its built-in type is named `RangeEnumerable` internally, but the compiler does not expose that name for use in declarations; you obtain ranges only through the syntax.
+
+The compiler predefines three interfaces in the root namespace. Their shape — not a declaration to repeat in your own code — defines what `for-in` recognises:
+
 ```csharp
-using collections;
-
-// Construction
-list: List<int> = new List<int>();
-listWithRoom: List<int> = new List<int>(16);
-scores: Dictionary<string, int> = new Dictionary<string, int>();
-
-// List operations
-list.Add(10);
-first: int = list[0];
-list[0] = 99;
-list.RemoveAt(0);
-remaining: int = list.Length;
-
-// Dictionary operations
-scores.Add("alice", 30);
-score: int = scores["alice"];
-scores["alice"] = 31;
-hasKey: bool = scores.ContainsKey("alice");
-wasRemoved: bool = scores.Remove("alice");
-total: int = scores.Count;
-
-// Enumeration
-foreach (item in list)
+public interface IEnumerator<T>
 {
-    // item has type T
+    func MoveNext() -> bool;
+
+    Current -> T
+    {
+        get;
+    }
 }
 
-foreach (pair in scores)
+public interface IEnumerable<T>
 {
-    name: string = pair.Key;
-    value: int = pair.Value;
+    func GetEnumerator() -> IEnumerator<T>;
+}
+
+public interface IIndexable<T>
+{
+    Count -> int
+    {
+        get;
+    }
+
+    Item[index: int] -> T
+    {
+        get;
+    }
+}
+```
+
+A `struct` participates in the `IEnumerable<T>` path by listing the interface in its declaration and providing `GetEnumerator` plus an enumerator type that implements `IEnumerator<E>`:
+
+```csharp
+struct Counter : IEnumerable<int>
+{
+    public From: int;
+    public To: int;
+
+    public new(from: int, to: int)
+    {
+        this.From = from;
+        this.To = to;
+    }
+
+    public func GetEnumerator() -> IEnumerator<int>
+    {
+        enumerator: CounterEnumerator = new CounterEnumerator();
+        enumerator.Index = this.From - 1;
+        enumerator.To = this.To;
+        return enumerator;
+    }
+}
+```
+
+The enumerator is a second `struct` that implements `IEnumerator<int>`:
+
+```csharp
+struct CounterEnumerator : IEnumerator<int>
+{
+    public Index: int;
+    public To: int;
+
+    public func MoveNext() -> bool
+    {
+        this.Index = this.Index + 1;
+        return this.Index < this.To;
+    }
+
+    public Current -> int
+    {
+        get
+        {
+            return this.Index;
+        }
+    }
+}
+```
+
+With the enumerable in place, the same header consumes any of the four range kinds:
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    items: int[] = [1, 2, 3];
+
+    for value in items
+    {
+        println(value);
+    }
+
+    for i in 0..&4
+    {
+        println(i);
+    }
 }
 ```
 
 ## Parameters / Arguments
 
-  The constructors and members shown in the following tables are the public surface of each type.
-  Generic arguments must be concrete ShardScript types such as `int`,
-  `string`, or a user-defined class.
+A `for-in` header takes exactly two inputs: the loop identifier and the range expression. The compiler accepts the range expression only when its type matches one of the following shapes, tested in the order listed.
 
-  **List&lt;T&gt; members**
+| Range kind | Accepted type | Element type bound to the loop variable |
+| --- | --- | --- |
+| Array | `T[]` | `T` |
+| Range | Lazy range produced by `a..b` or `a..&b` (internal `RangeEnumerable`) | `int` |
+| Enumerable | Any type that lists `IEnumerable<E>` among its base types | `E`, substituted into the declared interface |
+| Indexable | Any type with a `Count -> int` property and an indexer taking one `int` | The indexer's return type |
 
-| Member | Parameters | Returns | Description |
-| --- | --- | --- | ---
-| `new List<T>()` | none | List&lt;T&gt; | Creates an empty list with a default backing array. |
-| `new List<T>(capacity)` | capacity: int | List&lt;T&gt; | Creates a list whose backing array is pre-sized to capacity (clamped to 0 if negative). |
-| `Add(item)` | item: T | void | Appends the item to the end of the list. |
-| `ElementAt(index)` | index: int | T | Returns the element at the given index. |
-| `[index]` | index: int | T | Indexer get/set for the element at the given index. |
-| `RemoveAt(index)` | index: int | void | Removes the element at the given index and shifts later elements down. |
-| `Clear()` | none | void | Removes every element from the list. |
-| `Length` | none | int | Property that returns the current number of stored elements. |
+The enumerable path is nominal: the type must list `IEnumerable<E>` among its base types. Merely having `GetEnumerator`, `MoveNext`, and `Current` is not enough. The indexable path is structural: the type does not have to declare `IIndexable<T>`, only expose a property named exactly `Count` and an indexer with one `int` parameter.
 
-  **Dictionary&lt;K, V&gt; members**
+For the inline contracts, the member signatures are:
 
-| Member | Parameters | Returns | Description |
-| --- | --- | --- | ---
-| `new Dictionary<K, V>()` | none | Dictionary&lt;K, V&gt; | Creates an empty hash table. |
-| `Add(key, value)` | key: K, value: V | void | Inserts a new key/value pair. |
-| `[key]` | key: K | V | Indexer get/set. Get throws if the key is missing; set inserts or updates. |
-| `ContainsKey(key)` | key: K | bool | Returns true when the key is present. |
-| `Remove(key)` | key: K | bool | Removes the key/value pair if present and returns true; otherwise returns false. |
-| `Clear()` | none | void | Removes every entry from the dictionary. |
-| `Count` | none | int | Property that returns the number of stored key/value pairs. |
-| `Keys` | none | K[] | Property that returns a fresh array containing every key. |
-| `Values` | none | V[] | Property that returns a fresh array containing every value. |
+| Member | Signature | Role |
+| --- | --- | --- |
+| `IEnumerable<T>.GetEnumerator` | `func GetEnumerator() -> IEnumerator<T>` | Produces the enumerator once, before the first iteration. |
+| `IEnumerator<T>.MoveNext` | `func MoveNext() -> bool` | Advances the cursor; returning `false` ends the loop. |
+| `IEnumerator<T>.Current` | `Current -> T` (getter) | Reads the element at the current cursor position. |
+| `Count` | `Count -> int` (getter) | Bounds an index-driven loop. |
+| Indexer | one `int` parameter, getter returning the element type | Reads the element at a zero-based index. |
+
+The name of the indexer is not part of the contract; only its parameter list and return type matter. The name `Count` is part of the contract, because the compiler matches it by name.
 
 ## Returns
 
-| Operation | Return value |
-| --- | ---
-| `List<T>.Add` | void — the list is mutated in place. |
-| `List<T>.ElementAt` | T — the element stored at the requested index. |
-| `List<T>.Length` | int — the number of elements currently stored. |
-| `Dictionary<K, V>.Add` | void — the dictionary is mutated in place. |
-| `Dictionary<K, V>.ContainsKey` | bool — true when the key exists. |
-| `Dictionary<K, V>.Remove` | bool — true if an entry was actually removed. |
-| `Dictionary<K, V>.Count` | int — the number of key/value pairs stored. |
-| `Dictionary<K, V>.Keys` | K[] — a newly allocated array snapshot of all keys. |
-| `Dictionary<K, V>.Values` | V[] — a newly allocated array snapshot of all values. |
+A `for-in` statement produces no value; control continues after the closing brace. The loop variable is declared by the header, re-bound on every iteration, and discarded when the loop ends.
+
+| Expression | Type of the result |
+| --- | --- |
+| `a..b` / `a..&b` | The internal lazy range type (`RangeEnumerable`); it cannot be written as a declaration type |
+| `array[index]` | The array's element type |
+| `enumerable.GetEnumerator()` | The declared `IEnumerator<E>` |
+| `enumerator.Current` | `E` |
+| `indexable.Count` | `int` |
+| `indexable[index]` | The indexer's return type |
+
+Ranges are values, but their type is an internal compiler sequence type that you cannot name in a declaration. A range expression cannot be assigned to `int[]`, because it never materialises an array; the compiler reports `Type mismatch: expected 'int[]' but got 'RangeEnumerable'`. Use a collection literal such as `[0, 1, 2, 3]` when you need actual storage.
 
 ## Exceptions / Errors
 
-  - **List index out of bounds** —  `list[index]` (get or set), `ElementAt(index)`, and  `RemoveAt(index)` throw when `index` is negative or greater than or equal to `list.Length`.
-  - **Dictionary key already exists** —  `dict.Add(key, value)` throws if `key` is already in the dictionary. Use the indexer set syntax to insert-or-update instead.
-  - **Dictionary key not found** —  `dict[key]` (get) throws when the key is absent. Prefer  `ContainsKey` or `Remove` to guard against missing keys.
-  - **Missing namespace import** — Forgetting  `using collections;` produces a compile-time error because the compiler cannot resolve `List` or `Dictionary`.
+- **Non-iterable range expression** — the semantic pass reports `'for-in' expression must be an array, a range, an IEnumerable or an indexable collection` when the range expression matches none of the four shapes.
+- **Non-integer range bounds** — `a..b` reports `Range bounds must be integers` when either operand is not `int`.
+- **Incomplete enumerable implementation** — a `struct` that declares `IEnumerable<E>` without `GetEnumerator` reports `Type 'X' does not implement member 'GetEnumerator' of interface 'IEnumerable'`. The enumerator type is checked separately: omitting `MoveNext` or `Current` reports `Type 'X' does not implement member 'MoveNext' of interface 'IEnumerator'` (or `'Current'`).
+- **Missing members on an indexable** — the structural path requires a property named exactly `Count` and an indexer with a single `int` parameter. A type with `Length` instead of `Count`, or with an indexer taking two parameters, does not satisfy the contract and falls through to the non-iterable error.
+- **Parentheses around the header** — `for (x in items) { }` does not parse. After `for` the parser expects an identifier directly.
+- **Runtime index errors are not loop errors** — `for-in` never reads outside `[0, Count)` or `[0, Length)`. Direct indexing such as `items[i]` outside that range raises a runtime `RuntimeException` whose message names `IndexOutOfRangeException`.
 
 ## Remarks
 
-  `List<T>` stores its elements in a private backing array. In the
-  current implementation, every call to `Add` allocates a brand-new array one
-  element larger and copies every existing element into it. Appends are therefore
-  `O(n)` rather than amortized `O(1)`, so very large
-  lists should be built with care. `RemoveAt` is also
-  `O(n)` because it shifts all later elements down. The capacity constructor
-  only avoids the first few reallocations; it does not change the copy-on-add behavior.
+**One statement, four lowerings.** The emitter classifies the range expression once, before the loop head, and emits a different body for each kind. The order is fixed and matches the semantic pass: an array indexes, a range advances a cursor, an `IEnumerable<T>` drives `MoveNext`, and only a type that fits none of those indexes itself.
 
-  `Dictionary<K, V>` is implemented as an open-addressing hash table with
-  linear probing. The internal table doubles in size once the load factor exceeds 0.75, and removed
-  slots are marked as tombstones so that probe chains remain intact. Enumeration yields entries in
-  internal slot order, which is not guaranteed to match insertion order. The `Keys`
-  and `Values` properties allocate a new array on every access, so cache the
-  result if it is needed repeatedly.
+- **Array.** The loop keeps an integer index, compares it against the array length read with `ARRAYLENGTH`, and loads each element with `LOADARRAYELEMENT` into the loop slot.
+- **Range.** The range cursor lives inline in the call frame, because it never escapes the loop. The loop head increments the private `_current` field and compares it against `_to`, which mirrors the `MoveNext` semantics that the runtime uses for the same type. A half-open range stores `upper` in `_to`; an inclusive range stores `upper + 1`. A `_current` that starts at `lower - 1` is why a descending range such as `3..0` runs the body zero times.
+- **Enumerable.** The compiler calls `GetEnumerator` once and keeps the resulting enumerator in a local slot. Each iteration calls `MoveNext`, tests the boolean, then reads `Current`. When the range expression has a concrete type, the compiler resolves that type's `MoveNext` and `Current` implementations once, before the loop; when the range is interface-typed, such as a parameter of type `IEnumerable<int>`, every call dispatches through the vtable instead.
+- **Indexable.** The loop keeps an integer index, compares it against the `Count` getter, and reads each element through the indexer getter. Both members are resolved once from the range type. When the range expression is a constructor call, the compiler can construct the collection directly into the loop's frame slot rather than on the heap.
 
-  Both types implement the enumerable contract used by `foreach`. A
-  `List<T>` enumeration yields elements of type `T`.
-  A `Dictionary<K, V>` enumeration yields
-  `KeyValuePair<K, V>` instances whose public fields are
-  `Key` and `Value`.
+**Indexing is zero-based and checked at runtime.** An array's `Length` is its element count, so valid indices are `0` through `Length - 1`. The structural indexable contract uses the same convention: `Count` bounds the loop, and the indexer receives indices in `0` through `Count - 1`. Neither arrays nor indexers wrap negative indices or clamp an out-of-range read; an invalid access raises a `RuntimeException` whose message names `IndexOutOfRangeException`.
 
-<Info>
-Key hashing and equality are supported for primitives (`int`,
-  `char`, `bool`, `double`, and
-  `string`) by value. For other reference types, the dictionary falls back to
-  identity-based hashing and equality, which means two different object instances are never equal
-  even if their fields match.
-</Info>
+**Ranges are lazy.** The internal range type exposes `MoveNext() -> bool` and `Current -> int`, but it has no `Length` property, no indexer, and does not implement `IEnumerable<T>`. It exists to feed `for-in`; converting it to storage requires building an array explicitly. A range expression nested inside a collection literal is an element of that literal, not a spread — `[1..5]` is a one-element array holding the range `1..5`, not a five-element `int[]`.
+
+**Arrays do not implement `IEnumerable<T>`.** The runtime gives an array exactly one member, `Length`. Arrays still iterate because the array path is a dedicated lowering, not a fallback through the enumerable interface. This is why an array can be the range of a `for-in` but cannot be assigned to an `IEnumerable<T>` variable.
+
+**Interface-typed ranges cost one dispatch per call.** Passing a concrete type that implements `IEnumerable<int>` to a function that takes `IEnumerable<int>` keeps the loop legal, but the loop then calls `MoveNext` and `Current` through the interface rather than the concrete type. The same applies to a declared interface-typed local. Use a concrete type when the loop is hot and the concrete type is known.
+
+**The loop variable is a binding, not a cursor.** It is stored into a frame local on each iteration; writing to it does not write back into the sequence. To mutate elements in place, index the array or indexable directly.
+
+**`break` and `continue` are owned by the loop statement.** Both jump to the loop boundary the compiler emitted, drain the loop body's `defer` blocks, and are unaffected by which of the four lowerings the compiler chose. See [Loops](/syntax/control-flow/loops) for the statement-level details.
 
 ## Examples
 
-  **Basic List usage**
+### Iterating a range
 
-// list_basic.shard
 ```csharp
 using stdio;
-using collections;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    list: List<string> = new List<string>();
-
-    // Add appends items in order.
-    list.Add("alpha");
-    list.Add("beta");
-    list.Add("gamma");
-
-    println(list.Length);   // 3
-    println(list[0]);       // alpha
-    println(list[2]);       // gamma
-
-    // Replace an element through the indexer.
-    list[1] = "BETA";
-    println(list[1]);       // BETA
-
-    // Remove the first element; later elements shift down.
-    list.RemoveAt(0);
-    println(list.Length);   // 2
-    println(list[0]);       // BETA
-
-    // foreach visits elements from index 0 upward.
-    foreach (word in list)
+    for i in 0..4
     {
-        println(word);      // BETA, then gamma
+        println(i);
+    }
+
+    for j in 0..&4
+    {
+        println(j);
+    }
+
+    for k in 3..0
+    {
+        println(k);
     }
 }
 ```
 
-  **Basic Dictionary usage**
+The first loop prints `0`, `1`, `2`, and `3`. The second prints `0` through `4`. The third runs zero times, because a range never descends.
 
-// dictionary_basic.shard
+### Implementing `IEnumerable<T>` on a struct
+
 ```csharp
 using stdio;
-using collections;
 
-namespace demo;
-
-public static func Main() -> void
+struct Counter : IEnumerable<int>
 {
-    ages: Dictionary<string, int> = new Dictionary<string, int>();
+    public From: int;
+    public To: int;
 
-    ages.Add("alice", 30);
-    ages.Add("bob", 25);
-    ages.Add("carol", 27);
-
-    println(ages.Count);            // 3
-    println(ages["alice"]);         // 30
-
-    // Indexer set updates an existing value.
-    ages["bob"] = 26;
-    println(ages["bob"]);           // 26
-
-    // ContainsKey tests presence without throwing.
-    println(ages.ContainsKey("bob"));   // true
-    println(ages.ContainsKey("dave"));  // false
-
-    // Remove reports whether the key existed.
-    removed: bool = ages.Remove("carol");
-    println(removed);               // true
-    println(ages.Count);            // 2
-
-    // foreach yields KeyValuePair<string, int> in internal slot order.
-    foreach (pair in ages)
+    public new(from: int, to: int)
     {
-        println(pair.Key + " = " + pair.Value);
+        this.From = from;
+        this.To = to;
+    }
+
+    public func GetEnumerator() -> IEnumerator<int>
+    {
+        enumerator: CounterEnumerator = new CounterEnumerator();
+        enumerator.Index = this.From - 1;
+        enumerator.To = this.To;
+        return enumerator;
     }
 }
-```
 
-  **Edge cases and exception handling**
-
-// collections_edge_cases.shard
-```csharp
-using stdio;
-using collections;
-
-namespace demo;
-
-public static func Main() -> void
+struct CounterEnumerator : IEnumerator<int>
 {
-    list: List<int> = new List<int>();
-    list.Add(10);
+    public Index: int;
+    public To: int;
 
-    // Negative indices are always rejected.
-    try
+    public func MoveNext() -> bool
     {
-        value: int = list[-1];
+        this.Index = this.Index + 1;
+        return this.Index < this.To;
+    }
+
+    public Current -> int
+    {
+        get
+        {
+            return this.Index;
+        }
+    }
+}
+
+func Total(sequence: IEnumerable<int>) -> int
+{
+    total: int = 0;
+    for value in sequence
+    {
+        total = total + value;
+    }
+
+    return total;
+}
+
+func Main() -> void
+{
+    counter: Counter = new Counter(1, 4);
+    for value in counter
+    {
         println(value);
     }
-    catch (ex: RuntimeException)
-    {
-        println("caught: negative list index");
-    }
 
-    dict: Dictionary<int, string> = new Dictionary<int, string>();
-    dict.Add(1, "one");
-
-    // Duplicate keys are rejected by Add.
-    try
-    {
-        dict.Add(1, "ONE");
-    }
-    catch (ex: RuntimeException)
-    {
-        println("caught: duplicate key");
-    }
-
-    // Missing keys are rejected by the indexer getter.
-    try
-    {
-        missing: string = dict[42];
-        println(missing);
-    }
-    catch (ex: RuntimeException)
-    {
-        println("caught: missing key");
-    }
-
-    // Remove returns false without throwing when the key is absent.
-    removed: bool = dict.Remove(99);
-    println(removed);   // false
+    println(Total(counter));
 }
 ```
 
-  **Capacity preallocation**
+`Total` exercises the interface-typed path: the parameter is `IEnumerable<int>`, so the loop dispatches `MoveNext` and `Current` through the interface. The loop over the concrete `counter` resolves the same members against `CounterEnumerator` once.
 
-// list_capacity.shard
+### Satisfying the structural indexable contract
+
 ```csharp
 using stdio;
-using collections;
 
-namespace demo;
-
-public static func Main() -> void
+struct Trio
 {
-    // Pre-size the backing array to reduce the number of reallocations.
-    list: List<int> = new List<int>(100);
+    private Values: int[];
 
-    // The capacity constructor does not affect Length; the list starts empty.
-    println(list.Length);   // 0
+    public new(first: int, second: int, third: int)
+    {
+        this.Values = [first, second, third];
+    }
 
-    list.Add(1);
-    list.Add(2);
-    println(list.Length);   // 2
+    public Count -> int
+    {
+        get
+        {
+            return this.Values.Length;
+        }
+    }
+
+    public Item[index: int] -> int
+    {
+        get
+        {
+            return this.Values[index];
+        }
+    }
+}
+
+func Main() -> void
+{
+    trio: Trio = new Trio(10, 20, 30);
+
+    for value in trio
+    {
+        println(value);
+    }
 }
 ```
 
-  **Common mistakes**
+`Trio` never declares `IIndexable<int>`. It qualifies because it exposes a property named `Count` returning `int` and an indexer whose single parameter is `int`.
 
-  - **Using Count on a List** —  `List<T>` exposes `Length`, not  `Count`. The opposite is true for dictionaries: they expose  `Count`, not `Length`.
-  - **Mutating while enumerating** — Adding or removing elements from a list after creating an enumerator does not update that enumerator; the loop may see stale data or skip elements. Clear the collection only after the loop completes.
-  - **Treating Dictionary order as meaningful** — The order produced by `foreach` reflects the internal hash-table layout, not the order in which keys were inserted.
-  - **Forgetting the using directive** — Both types live in the `collections` namespace. Without  `using collections;` the compiler reports an unresolved type error.
+## See also
+
+- [Arrays](/syntax/fundamentals/arrays) — the fixed-size `T[]` sequence and its `Length` property.
+- [Loops](/syntax/control-flow/loops) — `while`, `until`, `break`, `continue`, and the `for-in` statement.
+- [Interfaces](/syntax/object-oriented/interfaces) — declaring and implementing interface contracts.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — declaring the `Count` property a structural sequence needs.
+- [Generics](/syntax/object-oriented/generics) — generic type parameters such as `IEnumerable<T>`.
+- [Structs](/syntax/object-oriented/structs) — the only user-defined type that can implement interfaces.
+
+## Source
+
+- `ShardScript/src/semantic/components/Enumerables.cpp` — `Array.Length`, `RangeEnumerable`, and `IIndexable<T>`: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Enumerables.cpp)
+- `ShardScript/src/semantic/components/Interfaces.cpp` — `IEnumerable<T>` and `IEnumerator<T>`: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Interfaces.cpp)
+- `ShardScript/src/semantic/SemanticModel.cpp` — `resolve_enumerable` and `resolve_indexable`: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SemanticModel.cpp)
+- `ShardScript/src/semantic/ExpressionBinder.cpp` — `for-in` element-type resolution: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder.cpp)
+- `ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp` — `visit_for_in_statement` and the four lowerings: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp)
+- `ShardScript/tests/semantic/for_in_enumerable.shard` — an executable test of all four paths: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/for_in_enumerable.shard)

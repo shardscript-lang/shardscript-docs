@@ -1,399 +1,314 @@
 ---
 title: Runtime Architecture
+description: How a ShardScript program is compiled to bytecode, and how the compiler, stack virtual machine, and libuv event loop cooperate at run time.
 ---
 
-ShardScript is a **compiled** scripting language: source text is never interpreted
-  directly. It is transformed, ahead of execution, into a compact bytecode that runs on a custom
-  stack-based virtual machine, with concurrency provided by a single-threaded event loop built on
-  **libuv**. This article traces a program from source to running instruction and
-  explains the three engines behind it: the **compiler**, the
-  **virtual machine**, and the **event loop**.
+## Summary
+
+ShardScript is **compiled**, never interpreted from source: the text is transformed ahead of time
+into a compact bytecode that runs on a custom stack-based virtual machine. Memory is managed by a
+non-moving slab allocator with **deferred reference counting**, and concurrency is provided by a
+**single-threaded event loop** built on libuv. Three engines cooperate — the compiler, the virtual
+machine, and the event loop — and this article explains how they fit together. Each engine has its
+own deep dive in the Implementation Details section.
 
 <Info title="Deep dives">
 This page is an overview. For expanded coverage of each engine, see
-  `Compiler Pipeline`, `Bytecode and OpCodes`,
-  `Virtual Machine Internals`, and `Event Loop and libuv`.
+[Compiler Pipeline](/implementation-details/compiler-pipeline),
+[Bytecode and OpCodes](/implementation-details/bytecode),
+[Virtual Machine Internals](/implementation-details/virtual-machine), and
+[Event Loop and libuv](/implementation-details/event-loop).
 </Info>
 
-## The Pipeline at a Glance
+## What problem it solves
 
-  Every ShardScript program passes through the same fixed sequence. The
-  `CompilationContext` owns each stage and threads a
-  `SemanticModel` — the resolved symbol and type information — through them.
-  The final product is an `ApplicationDomain`: a ready-to-run bundle handed to
-  the host.
+A host that embeds a scripting language usually has to trade something away. A tree-walking
+interpreter is simple to build but pays for parsing on every run and exposes type errors only when
+the offending line executes. A full language runtime that compiles to native code or runs on a JIT
+delivers speed but is heavy to embed, hard to sandbox, and slow to start.
 
-// pipeline.txt
+ShardScript targets the middle. It pays the compilation cost **once, ahead of time** and runs a
+small bytecode image, so a program that compiles is guaranteed to be well-typed before it touches
+the machine. That contract shapes the runtime in three ways:
+
+- **Compilation is where correctness is decided.** Name resolution, type checking, nullability, and
+  exception-effect checking all finish before the virtual machine runs a single instruction.
+- **Concurrency must not cost an OS thread per task.** All asynchronous work is multiplexed onto one
+  event loop, so thousands of pending timers or sockets share one thread.
+- **Memory must be cheap to hand to native libraries.** A non-moving collector keeps object
+  addresses stable, which is what makes it safe for a C++ library to hold a pointer to a live
+  object across calls.
+
+## How it works
+
+### From source to program image
+
+Every program passes through the same fixed pipeline. `CompilationContext` owns the stages and
+threads three pieces of state through them: a `DiagnosticsContext` that collects every error, a
+`SemanticModel` (resolved symbols and types), and a `PragmaticModel` (placement, shapes, and
+frame layouts).
+
 ```text
 Source text
-   |
-   v
-1. Lexer            -- tokens
-2. Parser           -- AST  (SyntaxTree)
-3. Semantic model   -- symbols, scopes, bound types   <-- all errors caught here
-4. Async lowering   -- async methods become state machines
-5. Layout           -- field/slot offsets assigned
-6. Emission         -- per-method bytecode + string pool
-   |
-   v
-ApplicationDomain  =  Program image  +  VirtualMachine  +  EventLoop  +  GarbageCollector
-   |
-   v
-7. VM::Run()        -- executes the entry point
+    |
+    v
+1. LexicalAnalyzer        -> tokens
+2. SourceParser           -> SyntaxTree of TranslationUnitSyntax nodes
+3. SemanticAnalyzer       -> SemanticModel (5 passes)
+4. PragmaticAnalyzer      -> PragmaticModel
+5. ByteCodeEmitter        -> VirtualProgramImage
+    |
+    v
+ApplicationDomain  =  VirtualProgramImage  +  VirtualMachine  +  EventLoop  +  GarbageCollector
+    |
+    v
+VirtualMachine::run()     -> executes the entry point
 ```
 
-  Stages 1–6 are the compiler; stage 7 is the runtime. Lexical, syntax, and *type* errors are
-  all reported before stage 7 begins — a program that contains them never reaches the VM.
+The API mirrors this sequence: `parse_file` or `parse_source`, then `analyze_tree`, then
+`emit_program`, then `compile`, which returns a ready-to-run `ApplicationDomain`. The host runs it
+with `domain->get_virtual_machine().run()`.
 
-## Lexing, Parsing, and the Semantic Model
+The **lexer** (`LexicalAnalyzer`) turns text into a token stream, recognising the richer literal
+forms: hexadecimal, binary, and decimal base prefixes (`0x`, `0b`, `0d`), backtick digit separators,
+and binary volume suffixes where `kB`, `mB`, `gB`, `tB`, and `pB` mean `1 << 10` through `1 << 50`.
+The **parser** (`SourceParser`) is a hand-written recursive-descent parser that builds a `SyntaxTree`
+of `TranslationUnitSyntax` nodes — pure structure, with no meaning attached yet.
 
-  The **lexer** (`LexicalAnalyzer`) turns source text into a
-  stream of tokens in a `LexicalBuffer`, recognising the language&apos;s
-  richer literal forms — hexadecimal, binary, and decimal prefixes (`0x`,
-  `0b`, `0d`), backtick digit separators, and SI-style
-  size suffixes. The **parser** (`SourceParser`) is a hand-written
-  recursive-descent parser that consumes the token stream and builds a
-  `SyntaxTree` of `CompilationUnit` nodes — at this stage
-  purely syntactic structure, with no meaning yet attached.
+### The five semantic passes
 
-<h3 className="font-space text-lg font-semibold text-text-primary mb-3 mt-6">The semantic model</h3>
-
-  The semantic analyzer (`Semanter.Analyze`) walks the syntax tree in four
-  ordered passes, each building on the last:
+`SemanticAnalyzer::analyze` runs five ordered passes, each building on the last:
 
 | Pass | Component | Responsibility |
-| --- | --- | ---
-| 1. Declarations | DeclarationCollector | Register every declared type, method, field, and parameter into the SymbolTable. |
-| 2. Type binding | TypeBinder | Resolve type references (generics, base interfaces) to TypeSymbols. |
-| 3. Expression binding | ExpressionBinder | Bind each expression to its symbol and type; resolve overloads and member access. |
-| 4. Validation | SemanticValidator | Enforce the type rules and emit compile-time diagnostics. |
+| --- | --- | --- |
+| 1. Declarations | `DeclarationCollector` | Register every declared type, method, field, and parameter into the symbol table. |
+| 2. Type binding | `TypeBinder` | Resolve type references, generics, and implemented interfaces to symbols. |
+| 3. Expression binding | `ExpressionBinder` | Bind each expression to its symbol and type; resolve overloads and member access. |
+| 4. Effects | `ControlFlowAnalyzer` | Check control flow and exception effects; an unhandled throwing call is a **compile error**. |
+| 5. Nullability | `NullableFlowAnalyzer` | Flow-sensitive null narrowing over locals, parameters, and member paths. |
 
-  The output is a fully resolved semantic model: a `SymbolTable` of typed
-  symbols, a scope tree, and the `TypeShapes` that describe each type&apos;s
-  physical layout. Any type error, unknown name, or invalid operation becomes a compile-time
-  diagnostic here and halts compilation.
+The output is a fully resolved `SemanticModel`: a typed symbol table, a scope tree, and the
+assigned types of every expression. Any type error, unknown name, or invalid operation becomes a
+compile-time diagnostic and halts compilation. If the earlier passes report errors, the nullability
+pass is skipped.
 
-## Async Lowering
+### The pragmatic phase
 
-  Before bytecode is emitted, `async` methods are rewritten. Each is turned
-  into a compiler-generated state machine so that `await` can suspend and
-  resume without threads.
+A second analyzer, `PragmaticAnalyzer`, runs after semantic analysis and settles everything the
+runtime needs to read instead of recomputing. It has four steps:
 
-<Info title="State machines">
-A dedicated pass (`AsyncStateMachineLowering`) hoists each async method&apos;s
-  locals into fields on a generated class and rebuilds the body as a
-  `MoveNext` method that switches on an integer `State`
-  field. Each `await` becomes a state transition: record the current state,
-  register a continuation, and return.
-</Info>
+1. **Interface slots.** Every virtual member of every interface (including host-provided ones, which
+   appear only in the root namespace) is assigned a stable vtable slot. The emitter encodes the slot
+   and each type's shape carries the resolved implementation.
+2. **`SinkAnalyzer`.** Infers, per method, how its receivers, parameters, and result may be retained,
+   producing a `SinkSummary` that call sites substitute.
+3. **`PlacementAnalyzer`.** Decides where each local and each construction site lives on a monotone
+   lattice: `Stack` (the frame's own locals region), `ReturnSlot` (the caller's return buffer, a form
+   of return-value optimization), or `Heap` (allocated by the collector). Non-escaping objects are
+   stack-placed or return-slot-placed transparently.
+4. **`LayoutGenerator`.** Produces the `PragmaticModel`: a `FrameLayout` per method (slot counts,
+   shapes, locals-region bytes, maximum eval depth) and a `TypeShape` per instantiated type (payload
+   layout and vtable). Native libraries state a raw C layout through
+   `PragmaticModel::declare_native_layout`.
 
-## Bytecode Emission and the Instruction Set
+### Bytecode and the instruction set
 
-  `LayoutGenerator` assigns concrete offsets — where each field lives in an
-  instance, and which slot index each local occupies. The emitter (
-  `AbstractEmiter`) then walks the syntax tree again and, for every method,
-  emits a flat `ExecutableByteCode` stream plus a shared string pool. Async
-  state machines get their `MoveNext` bodies emitted by the companion
-  `AsyncEmissionPass`. The assembled
-  `ProgramVirtualImage` — type shapes, per-method bytecode, and the string pool
-  — is wrapped, together with a fresh `VirtualMachine`,
-  `EventLoop`, and `GarbageCollector`, into the
-  `ApplicationDomain`.
+`ByteCodeEmitter` walks the syntax tree once more and, using the `PragmaticModel`, emits the
+`VirtualProgramImage`: a data section, a text section, an entry point, and an indexed table of string
+literals. Each literal is interned once at run time and reused.
 
-  Each opcode is a 16-bit `OpCode` followed by zero or more inline operands:
-  an immediate literal, a local slot index, a jump offset, an index into the string pool, or a
-  reference to a resolved symbol (a `TypeSymbol`,
-  `MethodSymbol`, `FieldSymbol`, or
-  `ConstructorSymbol`). The full set groups naturally:
+An instruction is a 16-bit `OpCode` followed by zero or more inline operands. Operands are immediate
+values, 16-bit slot indices, 8-byte absolute byte offsets for jumps, an index into the string-literal
+table, or a resolved symbol pointer. The instruction groups are:
 
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Constants & locals</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['LOADCONST_INTEGER64', 'LOADCONST_STRING', 'LOAD_VARIABLE', 'STORE_VARIABLE'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Stack control</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['POPSTACK', 'POPSTACK_N', 'CREATE_DUPLICATE', 'NOP', 'HALT'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Arithmetic</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['MATH_ADDITION', 'MATH_MULTIPLICATION', 'MATH_POWER', 'MATH_LEFTSHIFT'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Comparison & logic</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['COMPARE_EQUAL', 'COMPARE_LESS', 'LOGICAL_AND', 'LOGICAL_NOT'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Control flow</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['JUMP', 'JUMP_TRUE', 'JUMP_FALSE', 'RETURN', 'THROW'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Calls</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['CALLMETHODSYMBOL', 'CALLGENERICMETHOD', 'CALLDELEGATE', 'CALLINTERFACE'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Objects & fields</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['NEWOBJECT', 'NEWDELEGATE', 'LOADFIELD', 'STOREFIELD', 'LOADSTATICFIELD'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Arrays & ranges</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['NEWARRAY', 'LOADARRAYELEMENT', 'STOREARRAYELEMENT', 'CREATERANGE'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Types</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['ISINSTANCE', 'CAST', 'CASTINTERFACE', 'CASTPRIMITIVE'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">Exceptions</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['ENTER_TRY', 'LEAVE_TRY', 'RETHROW', 'END_CATCH'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
-  <div className="bg-[#252538] border border-[#3A3A50] rounded-card p-4">
-    <p className="text-sm font-medium text-text-primary mb-2">defer</p>
-    <div className="flex flex-wrap gap-1.5">
-      {['DEFER', 'DEFER_BREAK', 'DEFER_DRAIN'].map((op) => (
-        <code key={op} className="text-xs font-jetbrains text-[#7A8AB5] bg-[rgba(100,110,160,0.15)] rounded px-1.5 py-0.5">{op}</code>
-      ))}
-    </div>
-  </div>
+| Group | Opcodes |
+| --- | --- |
+| Constants | `LOADCONST_NULL`, `LOADCONST_BOOLEAN`, `LOADCONST_INTEGER8`, `LOADCONST_INTEGER64`, `LOADCONST_NATIVE_INTEGER`, `LOADCONST_RATIONAL64`, `LOADCONST_CHAR`, `LOADCONST_STRING` |
+| Locals and args | `LOAD_LOCAL`, `STORE_LOCAL`, `LOAD_ARG`, `STORE_ARG`, `LOAD_SLOT_ADDR`, `DUP`, `POP` |
+| Arithmetic | `MATH_ADDITION`, `MATH_SUBTRACT`, `MATH_MULTIPLY`, `MATH_DIVISION`, `MATH_MODULO`, `MATH_POWER`, `MATH_NEGATIVE`, `MATH_SHL`, `MATH_SHR`, `MATH_OR`, `MATH_AND` |
+| Comparison and logic | `COMPARE_EQUAL`, `COMPARE_NOTEQUAL`, `COMPARE_LESS`, `COMPARE_LESS_OR_EQUAL`, `COMPARE_GREATER`, `COMPARE_GREATER_OR_EQUAL`, `LOGICAL_NOT`, `LOGICAL_AND`, `LOGICAL_OR` |
+| Control flow | `JUMP`, `JUMP_TRUE`, `JUMP_FALSE`, `JUMP_NULL`, `JUMP_TABLE`, `RETURN`, `THROW`, `NOP`, `HALT` |
+| Calls | `CALLMETHODSYMBOL`, `CALLDELEGATE`, `CALL_METHOD_INTO`, `RETURN_PLACED` |
+| Objects and fields | `ALLOC_HEAP`, `NEWDELEGATE`, `LOADFIELD`, `STOREFIELD`, `SET_FIELD_SCALAR`, `INIT_FIELD_PTR`, `SET_FIELD_NULL`, `SET_FIELD_PTR`, `LOADSTATICFIELD`, `STORESTATICFIELD`, `LOADENUMFIELD`, `FINALIZE` |
+| Types and casts | `ISINSTANCE`, `CAST`, `CAST_AS`, `CASTPRIMITIVE`, `LOAD_TYPEARGUMENT` |
+| Arrays and ranges | `NEWARRAY`, `NEWARRAY_DYNAMIC`, `LOADARRAYELEMENT`, `STOREARRAYELEMENT`, `ARRAYLENGTH`, `CREATERANGE` |
+| Exceptions and defer | `ENTER_TRY`, `LEAVE_TRY`, `RETHROW`, `END_CATCH`, `LOAD_CURRENT_EXCEPTION`, `STORE_CURRENT_EXCEPTION`, `DEFER`, `DEFER_BREAK`, `DEFER_DRAIN` |
+| Nullability | `IS_NOT_NULL`, `ASSERT_NONNULL` |
+| Async | `AWAIT` |
 
-## Bytecode in the Wild
+`CALLMETHODSYMBOL` carries three operands: the method symbol, a vtable slot (or a sentinel meaning a
+statically bound call), and a caller slot for the return storage (or a sentinel for void). Interface
+dispatch is therefore the same opcode as a static call, distinguished only by the slot. The
+specialized field writes (`SET_FIELD_SCALAR`, `INIT_FIELD_PTR`, `SET_FIELD_NULL`, `SET_FIELD_PTR`)
+exist so the dispatcher runs the exact reference-counting write barrier the emitter proved necessary,
+instead of the generic probe `STOREFIELD` would repeat.
 
-  The interpreter&apos;s `-d` (`--decompiled`) flag runs
-  the disassembler (`ProgramDisassembler`) and prints each method&apos;s
-  bytecode with friendly mnemonics. This tiny program:
+The interpreter's `-d` / `--decompiled` flag runs the disassembler, which prints each method's
+bytecode with friendly mnemonics (`ldc.i8`, `ldstr`, `jmpf`, `call`, `alloc_heap`, `finalize`,
+`await`, and so on), string literals as `literal[N]`, field slots as `slot_N`, and calls with their
+return slot as `[ret N]`.
 
-// if_else.shard
+### Frames and the evaluation stack
+
+Execution is performed by the `VirtualMachine`, a stack machine. Before bytecode was emitted, the
+emitter names a single entry point: the unique `Main` that is statically linked, takes no parameters,
+and is not `async`. `run()` invokes it.
+
+Every active call is a `CallStackFrame` carved from a `FrameBlockPool` — free lists of frame blocks,
+one per size class, so a call and its locals come from recycled storage rather than the heap. A frame
+holds:
+
+- **Evaluation stack** — a flat, fixed-stride byte region. The region reserves one 16-byte
+  `ObjectHeader` per entry, so an entry's header *is* the header of the value it holds. Entries are
+  frame storage, tagged `STACK_PINNED`, and are never reference counted.
+- **Locals and arguments** — slot-indexed regions following the `FrameLayout` the pragmatic phase
+  produced.
+- **Return storage** — the return shape, the destination entry the caller provided, and a return-slot
+  handle for the frame's own result.
+- **Exception-handler records** — each records a handler offset and the stack depths to restore.
+- **Defer stack** — the deferred expressions registered in scope.
+- **Async state** — a byte pointer to any hoisted suspension state, an awaited-state pointer, a
+  pending-children counter, and a runnable flag.
+
+The fetch–decode–execute loop lives in `execute_frame`, which decodes an opcode into a
+`ByteCodeDecoder` and dispatches it through `process_code` — one large `switch` over the `OpCode`
+enum. Calls push a new frame and transfer arguments; `RETURN` pops it, leaving the return value on
+the caller's evaluation stack or copying it into the caller-provided buffer. `CALL_METHOD_INTO` and
+`RETURN_PLACED` are the tail-call form that writes the result straight into a caller slot.
+
+### Memory: deferred reference counting
+
+Primitive values are stored inline; only reference-shaped objects are allocated, and every one
+begins with a 16-byte `ObjectHeader`. The header carries a type-shape pointer, a 24-bit reference
+count, and flag bits including `YOUNG`, `LISTED_IN_ZCT`, `FINALIZED`, `MARKED`, `ENTRY_TAG`, and
+`STACK_PINNED`, followed by the payload size.
+
+Object storage comes from a non-moving `SlabAllocator` backed by mimalloc and organised as size
+classes, so reclamation never moves an object — an address handed to native code stays valid for the
+object's whole life. Reference counting is **deferred**: releasing a reference recycles the object
+on the spot only when nothing still reaches it; otherwise the pointer is queued in the collector's
+zero count table (`m_zeroCountTable`). A pass calls `reconcile()`, which scans the frame slots of
+every active frame as roots, decides which queued entries are truly unreachable, sweeps them, clears
+the slots that pointed at reclaimed targets (`m_weakSlots`), and runs `drop` finalizers. Objects born
+since the last pass sit in `m_youngTable` and get one full pass of grace before they become candidates.
+
+Two consequences are worth stating plainly:
+
+- **Frame-resident value slots and eval entries are `STACK_PINNED` and never counted.** The write
+  barriers the emitter chooses (`SET_FIELD_PTR` and friends) only bump counts for heap-to-heap
+  pointers.
+- **Strong reference cycles leak.** The collector is reference counting, not tracing; a cycle keeps
+  its members alive. Break a cycle with a `weak` field. See
+  [Garbage Collection](/syntax/resource-management/garbage-collection) and
+  [drop and weak](/syntax/resource-management/drop-and-weak).
+
+### Concurrency: the libuv event loop
+
+Concurrency is cooperative and single-threaded. A single `EventLoop` — a thin wrapper around a libuv
+`uv_loop_t`, hidden behind a PIMPL so `uv.h` never leaks into the public headers — multiplexes all
+in-flight asynchronous work. `AsyncRuntime` owns this loop together with the task table, a runnable
+queue of suspended frames, a queue of pending continuations, and the native async resources libraries
+hand over. `VirtualMachine::pump_async_once` drains them in order: runnable frames first, then
+pending continuations, then one loop iteration.
+
+`Task.Delay(ms)` is the canonical path. It calls `AsyncRuntime::delay`, which schedules a one-shot
+timer on the loop through `EventLoop::schedule_timer`; when the timer fires it completes the task's
+state, which makes any frame waiting on it runnable.
+
+Awaiting has no compiler-generated state machine. An `async func` declares its **unwrapped** result
+type — `async func Double(x: int) -> int` gives callers a `Task<int>` — and the callers receive that
+task. When an async frame reaches `await`, the `AWAIT` opcode suspends the live `CallStackFrame`
+directly: the frame is set aside with its locals intact and control returns to the loop. A synchronous
+frame that reaches `await` (including `Main`) instead pumps the loop with `wait_for_task` until the
+task settles.
+
+Unawaited child tasks follow **structured concurrency**. When an async frame returns, the runtime
+awaits any children it started (`wait_for_children`); an unobserved fault is rethrown on frame exit,
+and children are abandoned when the frame unwinds with an exception (`abandon_children`).
+
 ```csharp
 using stdio;
 
-namespace test;
-
-public class Program
+async func Double(value: int) -> int
 {
-    public static func Main() -> void
-    {
-        if (false)
-            println("if branch");
-        else
-            println("else branch");
+    return value * 2;
+}
 
-        println("after");
-    }
+func Main() -> void
+{
+    task: Task<int> = Double(21);
+    int result = await task;
+    println(result);
 }
 ```
 
-compiles to:
+`Main` is synchronous, so `await` pumps the loop until `Double` completes and hands back the `int` it
+returned, not the `Task<int>`.
 
-// disassembly.txt
-```text
-; ============================================================
-;  DISASSEMBLY: test.Program.Main
-; ============================================================
-;  Access:      public static
-;  Return:      Void
-;  Parameters:  ()
-;  Locals:      0
-; ============================================================
+## Key ideas
 
-; Offset    Opcode      Arguments
-; --------  -----------  -----------------------------------------
-SS_0000:   ldc.bool    false          ; push the condition
-SS_0003:   jmpf        SS_003F        ; if false -> skip the then-branch
-SS_000D:   ldstr       pool[0]        ; "if branch"
-SS_0017:   call        stdio.println
-SS_0021:   jmp         SS_003F        ; else-branch fallthrough
-SS_002B:   ldstr       pool[10]       ; "else branch"
-SS_0035:   call        stdio.println
-SS_003F:   ldstr       pool[20]       ; "after"
-SS_0049:   call        stdio.println
-```
+- **Compile once, run bytecode.** Lexing, parsing, semantic analysis, the pragmatic phase, and
+  emission all finish before the machine runs; a program with a type error never reaches the VM.
+- **Correctness is settled at compile time.** Unhandled throwing calls are compile errors; exception
+  effects and nullability are checked by dedicated passes.
+- **Placement is decided statically.** The pragmatic phase proves where objects live, so most
+  non-escaping objects never touch the heap.
+- **The machine is a stack machine with frame storage.** Operands live in a fixed-stride eval region;
+  locals sit in slot-indexed regions; frames are recycled from a pool.
+- **Memory is non-moving deferred reference counting.** Object addresses are stable, reclamation is
+  scheduled rather than immediate, and strong cycles leak by design.
+- **One thread runs everything.** Timers and I/O are multiplexed by libuv; async frames suspend.
 
-  Read it left to right: a boolean is pushed, `jmpf` conditionally skips to
-  the merge point `SS_003F`, the chosen branch loads a string from the pool
-  and calls `println`, and execution reconverges for the trailing statement.
-  Every ShardScript construct ultimately lowers to sequences like this.
+## When to use / When not to use
 
-## The Stack Virtual Machine
+Read this page and the Implementation Details deep dives when you need the runtime's behaviour to be
+predictable:
 
-  Execution is performed by the `VirtualMachine`, a classic stack machine:
-  arithmetic and calls consume their operands from the top of an evaluation stack and push their
-  results back. Locals live in a separate, slot-indexed area, not on the operand stack.
+- You are **hosting** ShardScript and want to know what `compile()` returns and what `run()` does.
+- You are writing or sizing a **native library** and need to know that heap objects do not move, that
+  references into them are counted, and that frame slots are pinned. See
+  [Native Library Overview](/library-building/concepts/native-library-overview) and
+  [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules).
+- You are designing **asynchronous** code and need to know that `await` suspends a frame rather than
+  blocking a thread, and that unawaited children are awaited on frame exit.
 
-<h3 className="font-space text-lg font-semibold text-text-primary mb-3 mt-6">The dispatch loop</h3>
+You do not need this page to write ordinary script logic: the
+[Syntax](/syntax/fundamentals/variables-and-types) section covers the language itself, and
+[Hello World](/getting-started/hello-world) gets a first program running without any of these
+details.
 
-  Each method owns its bytecode stream. To run a method, the VM creates a decoder over that stream
-  and loops:
-
-```text
-while not end of bytecode stream:
-    opcode <- decode next opcode (and its operands)
-    switch (opcode) -> act on the current frame's eval stack
-```
-
-  This fetch–decode–execute switch lives in the VM&apos;s `ProcessCode`
-  routine — one large `switch` over the `OpCode` enum
-  whose cases are the instruction groups above.
-
-<h3 className="font-space text-lg font-semibold text-text-primary mb-3 mt-6">Frames and the evaluation stack</h3>
-
-Every active method call gets a `CallStackFrame`. A frame holds:
-
-  - **Evaluation stack** — a stack of `ObjectInstance*` values that opcodes push and pop.
-  - **Locals** — a slot-indexed region using the offsets the emitter assigned.
-  - **Type arguments** — in force for generic methods.
-  - **Exception-handler stack** — recording protected (`try`) regions and their dispatch offsets.
-  - **Defer stack** — the deferred expressions registered in this scope.
-  - **Pending-task counter** — keeps the frame alive while async work it started is still outstanding.
-
-  Calls push a new frame and transfer arguments; `RETURN` pops it, leaving the
-  return value (if any) on the caller&apos;s evaluation stack. Operator evaluation shows the
-  discipline: a binary opcode pops two values, asks the built-in primitive math module for the
-  result, and — only when the operands are user-defined types — falls back to invoking the type&apos;s
-  overloaded operator method.
-
-<h3 className="font-space text-lg font-semibold text-text-primary mb-3 mt-6">Garbage collection</h3>
-
-  Values are garbage-collected `ObjectInstance` objects. The collector is
-  **reference-counting with object tracking**: every value carries a reference count the
-  VM updates as it is stored in and removed from slots, fields, and stacks, and the instance is
-  reclaimed when the count reaches zero. A small-integer cache covers the common values −5…256, and
-  every allocation — objects, arrays, strings — flows through the collector, which is what makes
-  hosting safe.
-
-## The libuv Event Loop
-
-  Concurrency is cooperative and single-threaded. A single `EventLoop` — a
-  thin wrapper around a libuv `uv_loop_t` — multiplexes all in-flight
-  asynchronous work: timers, socket and HTTP I/O, and thread-pool offloads. No async operation
-  spawns a dedicated OS thread per task; instead each registers a handle with the loop and a
-  continuation to run on completion.
-
-## Timers, I/O, and Task.Delay
-
-  `Task.Delay` is the canonical example. In the async shard it calls the
-  native helper `AsyncScope::Delay`, which creates a libuv timer, arms it,
-  and registers a completion callback:
-
-// task_delay.cpp
-```cpp
-// Native helper behind Task.Delay(ms)
-uv_timer_t* timer = new uv_timer_t;
-uv_timer_init(loop, timer);
-
-uv_timer_start(timer, [](uv_timer_t* handle) {
-    // ...complete the task, which resumes the suspended awaiter...
-    // ...then close and free the timer handle...
-}, milliseconds, 0);
-```
-
-  When the timer fires, the callback completes the task, which resumes the suspended async method.
-
-## Suspending and Resuming
-
-  An async method does not block its caller; it *suspends* at each
-  `await` and returns control to the loop. Two ways to make progress exist:
-
-  - **Blocking wait** — `Task.Wait`  (the bridge from synchronous `Main`) pumps the loop until the awaited task completes, then reads its result. While the call blocks its caller, the loop underneath keeps draining timers and I/O.
-  - **Fire-and-forget** — calling an async method without awaiting starts it concurrently. The loop keeps it alive as long as needed, and  `Run()` halts any remaining fire-and-forget tasks on shutdown.
-
-  Resumption mirrors suspension. When a libuv callback completes a pending operation, the runtime
-  calls `ResumeContinuation`: it reads the continuation off the task, finds the
-  state machine&apos;s `MoveNext` method, and invokes it — picking up exactly
-  where the method suspended, with its hoisted locals intact. In-flight tasks are
-  **rooted** so the collector cannot reclaim them while they are suspended.
-
-// event_loop.shard
-```csharp
-using stdio;
-using async;
-
-namespace demo;
-
-async func CounterA() -> Task
-{
-    println("A: 1");
-    await Task.Delay(500);
-    println("A: 2");
-}
-
-async func CounterB() -> Task
-{
-    println("B: 1");
-    await Task.Delay(300);
-    println("B: 2");
-}
-
-public func Main() -> void
-{
-    t1 := CounterA();
-    t2 := CounterB();
-    t1.Wait();          // pumps the loop until CounterA completes
-    t2.Wait();
-    println("done");
-}
-```
-
-<Info title="Offloading CPU-bound work">
-Because everything shares one thread, long CPU-bound work would starve the loop.
-  `RunOnThreadPool` runs heavy work on a background
-  `std::thread` and marshals completion back through a libuv
-  `uv_async_t`, so the resume happens on the single thread where VM state is
-  safe to touch. This is the pattern native shards use for expensive operations.
-</Info>
-
-<Tip title="Putting it together">
-A running program is the product of all three engines: the compiler guarantees that only
-  well-typed code ever runs; the VM executes bytecode with reference-counted memory; and the libuv
-  event loop layers non-blocking concurrency on top — small enough to embed anywhere, strict enough
-  to catch mistakes early, and concurrent enough for real I/O-heavy workloads.
-</Tip>
+<Note>
+The framework libraries that build on this runtime — collections, `linq`, `streams`, filesystem, and
+networking — are not documented yet. `print` and `println` used in the example above come from the
+host-embedded `stdio`, not from a framework library.
+</Note>
 
 ## Related articles
 
-  - `Compiler Pipeline` — a detailed walkthrough of each compiler stage.
-  - `Bytecode and OpCodes` — the instruction set produced by the compiler.
-  - `Virtual Machine Internals` — how frames, the evaluation stack, and the dispatch loop work.
-  - `Event Loop and libuv` — how async work is scheduled and resumed.
-  - `ShardScript Philosophy` — the design goals behind the compiler, VM, and event loop.
-  - `Hello World` — run your first program on top of this runtime.
-  - `Building from Source` — compile the interpreter, VM, and event loop yourself.
-  - `Exceptions and Error Handling` — how runtime errors move through the VM.
+<CardGroup cols={2}>
+  <Card title="Compiler Pipeline" href="/implementation-details/compiler-pipeline">
+    A detailed walkthrough of each compiler stage, including the five semantic passes and the
+    pragmatic phase.
+  </Card>
+  <Card title="Bytecode and OpCodes" href="/implementation-details/bytecode">
+    The full instruction set, operand encoding, and the program image the emitter produces.
+  </Card>
+  <Card title="Virtual Machine Internals" href="/implementation-details/virtual-machine">
+    How frames, the evaluation stack, and the dispatch loop execute bytecode.
+  </Card>
+  <Card title="Event Loop and libuv" href="/implementation-details/event-loop">
+    How async work is scheduled, suspended, and resumed on the single loop thread.
+  </Card>
+  <Card title="Garbage Collection" href="/syntax/resource-management/garbage-collection">
+    Deferred reference counting, the slab allocator, and why strong cycles leak.
+  </Card>
+  <Card title="Exceptions" href="/syntax/control-flow/exceptions">
+    Compile-checked exception effects and how runtime errors move through the VM.
+  </Card>
+  <Card title="ShardScript Philosophy" href="/getting-started/philosophy">
+    The design goals behind the compiler, virtual machine, and event loop.
+  </Card>
+  <Card title="Hello World" href="/getting-started/hello-world">
+    Run your first program on top of this runtime.
+  </Card>
+</CardGroup>

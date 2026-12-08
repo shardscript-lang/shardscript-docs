@@ -1,196 +1,277 @@
 ---
-title: Your First Native Library
+title: Your First Native C++ Library
+description: Build a minimal out-of-tree ShardScript native C++ library with the libframework API and call it from a ShardScript program.
 ---
 
-This tutorial walks through building a minimal native C++ library for the ShardScript runtime as a
-  completely separate project. By the end you will have a compiled shared library —
-  `my_shard_library` — in its own directory `my-shard-library`,
-  exposing a static class `MyType` with a `DoWork` method,
-  and a ShardScript program that calls it.
+This tutorial builds a complete native ShardScript library from scratch, outside the ShardScript
+repository. The library exports one plain function and registers a single static type, then a
+ShardScript program loads the compiled shared library and calls it.
+
+Every step is verifiable on its own, so if something fails you can tell which half — the C++ build or
+the symbol registration — is at fault.
 
 ## Prerequisites
 
-  - A working C++20 toolchain and CMake 3.20 or later.
-  - A pre-built ShardScript runtime shared library and its headers. The headers are in  `ShardScript/include` and the runtime binary is next to the interpreter.
-  - The `shard` interpreter available on your PATH or in your ShardScript build output directory.
-  - Basic familiarity with ShardScript namespaces, classes, and methods.
+- A C++20 toolchain and CMake 3.30 or later.
+- A built ShardScript 0.7.0 tree. You need two directories from it:
+  - `ShardScript/include` plus `ShardScript/third-party/string-intern/include` — the public headers.
+    The engine headers include `gmt/...` headers from the string-intern third-party, so both
+    include directories are required.
+  - the build output directory that holds the engine library (`ShardScript.dll` with its import
+    library on Windows, `libShardScript.so` or `libShardScript.dylib` elsewhere) and the `shard`
+    interpreter. Both live in a single `bin` directory in the engine's build tree.
+- The `shard` interpreter invocable from a terminal.
+- Basic familiarity with ShardScript [structs](/syntax/object-oriented/structs) and
+  [functions](/syntax/functional/functions-and-delegates).
+
+<Info>
+ShardScript 0.7.0 is the version this tutorial targets. Older documentation describes an
+`ObjectInstance* Callback(const CallState&)` contract and a PascalCase `SymbolBuilder` API; neither
+exists any more.
+</Info>
 
 ## Scenario
 
-  You want to extend the runtime with a small native library built outside the ShardScript
-  repository. The library will contain two C++ source files: one that holds the callback bodies and
-  one that registers the metadata and symbols. You will build a shared library manually with CMake,
-  then load it from a ShardScript program using the `-l` flag.
+You want a native library that runs outside the ShardScript repository and adds one useful entry
+point, `MyType.DoWork(value: int) -> int`, so that a script can call it. `MyType` has no instances:
+it is registered as a static type, which is the shape for stateless utility code.
+
+By the end you will have:
+
+- a shared library named `my_shard_library`;
+- a script that imports the library's namespace and calls the static method;
+- an `-l` command line that loads the shared library explicitly.
 
 ## Step-by-Step Instructions
 
-  **1. Create the project directory.**
+### 1. Create the project
 
-  Make a new directory anywhere on your filesystem. This tutorial uses
-  `my-shard-library/` next to the ShardScript repository.
+Make a directory and give it the layout below. Nothing in it comes from the engine's build system.
 
 ```bash
 mkdir my-shard-library
 cd my-shard-library
+mkdir src
 ```
 
 | Path | Purpose |
-| --- | ---
-| my-shard-library/CMakeLists.txt | CMake build script that produces the shared library. |
-| my-shard-library/callbacks.cpp | Callback bodies that run when ShardScript invokes the library. |
-| my-shard-library/library.cpp | Library metadata and symbol registration. |
-| my-shard-library/app.shard | ShardScript program that consumes the library. |
+| --- | --- |
+| `CMakeLists.txt` | Build script that produces the shared library. |
+| `src/MyLibrary.cpp` | The native callbacks and the symbol registration. |
+| `app.shard` | ShardScript program that consumes the library. |
 
-  **2. Write the callback bodies.**
+### 2. Write the native callbacks
 
-  Open `callbacks.cpp` and include the ShardScript runtime headers. The
-  callback reads the integer argument, doubles it, and returns the result through the garbage
-  collector. Keeping callbacks in a separate file is not required, but it mirrors how larger native
-  libraries organize implementation code away from registration code.
+Create `src/MyLibrary.cpp`. A callback is a free function with C++ linkage that returns `void` and
+takes a `FuncCallState&`. It never returns a value directly: it writes the result into the call state
+and returns.
 
-// callbacks.cpp
 ```cpp
-#include <shard/ShardScriptLIB.hpp>
-#include <shard/runtime/ObjectInstance.hpp>
-#include <shard/runtime/MethodCallState.hpp>
+#include <ShardScript.hpp>
 
 using namespace shard;
 
-ObjectInstance* MyLibrary_DoWork(const CallState& context)
+namespace
 {
-    // Instance methods receive 'this' as Args[0]; for a static method the first
-    // argument is the first real parameter passed from ShardScript.
-    std::int64_t value = context.Args[0]->AsInteger();
+	void mylib_do_work(FuncCallState& state)
+	{
+		// Argument 0 is the first declared parameter, because this method is static and
+		// therefore has no receiver slot.
+		std::int64_t value = state.get_integer_argument(0);
 
-    // The tutorial example simply doubles the input so the result is easy to verify.
-    std::int64_t result = value * 2;
-
-    return context.Collector.FromValue(result);
+		state.set_return_integer(value * 2);
+	}
 }
 ```
 
-  **3. Register the library metadata and symbols.**
+Three things about this function are worth internalising now, because every later callback follows
+the same rules:
 
-  Create `library.cpp`. Include the ShardScript authoring headers,
-  forward-declare the callback defined in `callbacks.cpp`, then use
-  `SHARDLIB_GETMETADATA` to describe the library and
-  `SHARDLIB_ENTRYPOINT` to register the namespace, class, and method.
+- **The call state is the only channel.** `state.get_integer_argument(0)` reads argument slot `0` as
+  an `int`, and `state.set_return_integer(...)` writes the result into the caller's return
+  destination. There is no return-by-pointer contract and no garbage-collector handle to hand back
+  for a scalar.
+- **Argument 0 is the receiver for instance members.** For an instance method, a constructor, a
+  property accessor or an indexer, slot `0` holds `this`. Static methods have no receiver slot, so
+  their first parameter is slot `0`.
+- **The call state dies with the call.** `state.get_frame()` is gone the moment the handler returns,
+  and any `std::wstring_view` obtained from a string argument is valid only for the duration of the
+  call.
 
-// library.cpp
+<Info>
+If your native function already has the shape you want, `wrap_native<&Func>` generates the handler
+for you. For example, a function declared as `std::int64_t double_it(std::int64_t)` can be registered
+with `.set_callback(wrap_native<&double_it>)`. It performs an arity check and marshals arithmetic
+types, enums, strings, `ObjectInstance` and opaque pointers. It cannot unpack C structs by value, and
+every string argument is copied, so hand-written handlers stay the right choice on hot string paths.
+</Info>
+
+### 3. Register the library metadata and symbols
+
+Append the two exports to the same file. `SHARDLIB_GETMETADATA` describes the library to the loader,
+and `SHARDLIB_ENTRYPOINT` registers its symbols. Both expand to `extern "C"` functions with default
+visibility, so no extra export macro is needed.
+
 ```cpp
-#include <shard/ShardScriptLIB.hpp>
-#include <shard/CompilationContext.hpp>
-#include <shard/semantic/SymbolBuilder.hpp>
-
-using namespace shard;
-
-// Callbacks defined in callbacks.cpp.
-ObjectInstance* MyLibrary_DoWork(const CallState& context);
-
 SHARDLIB_GETMETADATA
 {
-    lib.Name        = L"shard.mylibrary";
-    lib.Description = L"A minimal native shard library";
-    lib.Version     = L"1.0.0";
+	lib.Name = L"shard.mylibrary";
+	lib.Description = L"A minimal native ShardScript library";
+	lib.Version = L"1.0.0";
 }
 
 SHARDLIB_ENTRYPOINT
 {
-    SymbolBuilder<NamespaceSymbol> myNamespace(context, L"mylibrary");
+	SymbolTable& table = context.get_semantic_model().get_table();
 
-    // Register a static class so it can be called through the type name.
-    myNamespace.AddClass(L"MyType", ACS_PUBLIC, LINK_STATIC, [](SymbolBuilder<ClassSymbol> type)
-    {
-        type.AddMethod(L"DoWork", TYPE_INT, LINK_STATIC)
-            .AddParameter(L"value", TYPE_INT)
-            .SetCallback(&MyLibrary_DoWork);
-    });
+	StructSymbol* intType = table.get_integer_primitive();
+
+	SymbolBuilder<NamespaceSymbol> myLibrary(context, L"mylibrary");
+
+	// A struct declared LINK_STATIC is a static type: it cannot be instantiated and its
+	// members are reached through the type name.
+	SymbolBuilder<StructSymbol> myType = myLibrary.add_struct(L"MyType", LINK_STATIC, ACS_PUBLIC);
+
+	myType.add_method(L"DoWork", intType, LINK_STATIC, ACS_PUBLIC)
+		.add_parameter(L"value", intType, ESC_BORROW)
+		.set_callback(&mylib_do_work);
 }
 ```
 
-<Info title="Why LINK_STATIC for the class">
-A class registered with `LINK_STATIC` behaves like a static class in
-  ShardScript: it cannot be instantiated and its members are reached through the type name. This
-  matches the tutorial call site `MyType.DoWork(7)`.
-</Info>
+<Warning>
+`add_struct` takes the linking mode **before** the accessibility:
+`add_struct(name, linking, access)`. Passing them in the other order still compiles, because both are
+enums, but it registers the wrong thing and fails later at script compile time.
+</Warning>
 
-  **4. Add a CMake build script.**
+Facts behind the registration block:
 
-  The CMakeLists.txt is a normal shared-library target. It points to the ShardScript include
-  directory and links the pre-built ShardScript runtime library. Adjust the library and include
-  paths to match where you built or installed ShardScript.
+- **Primitives come from the symbol table, not from string names.** `table.get_integer_primitive()`
+  returns the `int` symbol. There are no `TYPE_INT`, `TYPE_DOUBLE` or `TYPE_*` constants any more;
+  the table also offers `get_void_primitive`, `get_boolean_primitive`, `get_float_primitive`,
+  `get_char_primitive`, `get_string_primitive`, `get_byte_primitive`, `get_nint_primitive` and
+  `get_array_primitive`.
+- **The namespace is the library's script-side surface.** `SymbolBuilder<NamespaceSymbol>(context, L"mylibrary")`
+  creates (or reuses) the namespace `mylibrary` under the root namespace. Scripts reach it with
+  `using mylibrary;` or qualify with `::`.
+- **Symbols stay in the library's own namespace.** Do not call `declare_global()` and do not push
+  types into `table.get_root_namespace()`: global declarations pollute every script's scope and
+  collide across libraries.
+- **`ESC_BORROW` on the parameter** says the native never keeps a reference to the argument beyond
+  the call. Contracts are covered in
+  [Sink and escape contracts](/library-building/reference/sink-and-escape-contracts).
+- **Unregistered callbacks are a bug, not a no-op.** A method symbol with no callback panics the VM
+  when a script reaches it, so always finish a member with `set_callback` / `set_handler`.
 
-// CMakeLists.txt
+### 4. Add the CMake build script
+
+Create `CMakeLists.txt`. It locates the engine through two cache variables, adds both required
+include directories, and links the engine's import library.
+
 ```cmake
-cmake_minimum_required(VERSION 3.20)
-project(MyShardLibrary CXX)
+cmake_minimum_required(VERSION 3.30)
+
+project(my_shard_library LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Path to the ShardScript checkout or installation.
-set(SHARDSCRIPT_ROOT "\${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
-    CACHE PATH "Root of the ShardScript repository or install prefix")
+set(SHARDSCRIPT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
+    CACHE PATH "Root of the ShardScript checkout")
 
-# ShardScript runtime library location.
-find_library(SHARDSCRIPT_LIB
-    NAMES ShardScript libShardScript
-    PATHS "\${SHARDSCRIPT_ROOT}/build/bin" "\${SHARDSCRIPT_ROOT}/lib"
-    NO_DEFAULT_PATH
-    REQUIRED
-)
+set(SHARDSCRIPT_BIN_DIR "${SHARDSCRIPT_ROOT}/build/bin"
+    CACHE PATH "Directory holding the engine library and the shard interpreter")
 
 add_library(my_shard_library SHARED
-    library.cpp
-    callbacks.cpp
+    src/MyLibrary.cpp
 )
 
-set_target_properties(my_shard_library PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
+target_include_directories(my_shard_library PRIVATE
+    "${SHARDSCRIPT_ROOT}/ShardScript/include"
+    "${SHARDSCRIPT_ROOT}/ShardScript/third-party/string-intern/include"
 )
 
-target_include_directories(my_shard_library PRIVATE "\${SHARDSCRIPT_ROOT}/ShardScript/include")
-target_link_libraries(my_shard_library PRIVATE \${SHARDSCRIPT_LIB})
+# The engine's public headers include gmt headers, so the string-intern include directory is
+# required, not optional.
+
+if(WIN32)
+    find_library(SHARDSCRIPT_IMPLIB
+        NAMES ShardScript
+        PATHS "${SHARDSCRIPT_BIN_DIR}"
+        NO_DEFAULT_PATH
+        REQUIRED
+    )
+
+    add_library(ShardScript::Runtime SHARED IMPORTED)
+
+    set_target_properties(ShardScript::Runtime PROPERTIES
+        IMPORTED_LOCATION "${SHARDSCRIPT_BIN_DIR}/ShardScript.dll"
+        IMPORTED_IMPLIB "${SHARDSCRIPT_IMPLIB}"
+    )
+else()
+    find_library(SHARDSCRIPT_LIB
+        NAMES ShardScript
+        PATHS "${SHARDSCRIPT_BIN_DIR}"
+        NO_DEFAULT_PATH
+        REQUIRED
+    )
+
+    add_library(ShardScript::Runtime SHARED IMPORTED)
+
+    set_target_properties(ShardScript::Runtime PROPERTIES
+        IMPORTED_LOCATION "${SHARDSCRIPT_LIB}"
+    )
+endif()
+
+target_link_libraries(my_shard_library PRIVATE ShardScript::Runtime)
 ```
 
-  **5. Build the library.**
+Notes on this file:
 
-  Configure and build from the project directory.
+- The `SHARDLIB_GETMETADATA` and `SHARDLIB_ENTRYPOINT` macros already carry the platform export
+  attribute, so `WINDOWS_EXPORT_ALL_SYMBOLS` is unnecessary and should be left off.
+- On Windows the import library (`ShardScript.lib`) sits in the same `bin` directory as the DLL,
+  because the engine routes archives, runtime output and library output to one place.
+- Do not add a second copy of a third-party runtime (mimalloc, libuv) to an engine-linked library.
+  The engine already exports what you need.
+
+### 5. Build the shared library
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHARDSCRIPT_ROOT=/path/to/ShardScript
 cmake --build build --parallel
 ```
 
-  The build emits a shared library in the `build/` directory:
+The build emits one shared library:
 
-  - On Windows: `build/my_shard_library.dll`
-  - On Linux: `build/libmy_shard_library.so`
-  - On macOS: `build/libmy_shard_library.dylib`
+- Windows: `build/my_shard_library.dll`
+- Linux: `build/libmy_shard_library.so`
+- macOS: `build/libmy_shard_library.dylib`
 
-  **6. Write a ShardScript program that consumes the library.**
+### 6. Write a ShardScript program that consumes the library
 
-  Create `app.shard` in the project directory. Import the
-  `mylibrary` namespace and call the static method.
+Create `app.shard` next to the build. Import the namespace and call the static method through the
+type name.
 
-// app.shard
 ```csharp
 using stdio;
 using mylibrary;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
     result: int = MyType.DoWork(7);
     println("Result: " + result);
 }
 ```
 
-  **7. Run the program and load the shard explicitly.**
+`using mylibrary;` imports the namespace the library registered in step 3, which makes `MyType`
+visible unqualified. `result` is declared with an explicit type, as ShardScript requires.
 
-  The interpreter does not auto-load shards that live outside its own system directory, so pass the
-  compiled shared library with the `-l` flag.
+### 7. Run the program
+
+The interpreter auto-loads every shared library under `<interpreter directory>/system`, but a library
+you built yourself lives elsewhere, so pass it explicitly with `-l`. The flag can be repeated and the
+order on the command line does not matter.
 
 ```bash
 # Windows
@@ -203,25 +284,34 @@ shard app.shard -l build/libmy_shard_library.so
 shard app.shard -l build/libmy_shard_library.dylib
 ```
 
-## Expected Output
+An explicit `-l` path that does not exist is a hard error. A file that is not a ShardScript library
+is only a warning, so if `MyType` turns out to be unknown, check the path before anything else.
 
-  When the program runs, the native callback receives `7`, doubles it, and the
-  managed program prints:
+## Expected Output
 
 ```text
 Result: 14
 ```
 
-<Tip title="Success criteria">
-If you see `Result: 14`, the library compiled correctly, the runtime loaded
-  it, and the method registration resolved the `MyType.DoWork` symbol.
-</Tip>
+The native handler receives `7` in slot `0`, writes `14` as the return value, and the script prints
+`Result: 14`.
+
+If the program instead reports that the namespace `mylibrary` was not found, the library was not
+loaded: verify the `-l` path. If the namespace resolves but `MyType` is unknown, the entry point ran
+but the namespace name in the registration block does not match the `using` directive.
 
 ## What's next?
 
-  - Add instance fields and a constructor by switching the class to  `LINK_INSTANCE` and calling `AddInit()`.
-  - Expose read-only values as static properties with `AddProperty` and a getter callback.
-  - Declare dependencies in `SHARDLIB_GETMETADATA` when your library relies on other shards.
-  - Learn how arguments move between ShardScript and C++ in  `library-building/reading-arguments`.
-  - Follow the full build setup guide in `library-building/library-build-setup`.
-  - Explore the framework source libraries such as  `system/math.shard.cpp` for simple static methods and  `system/collections.shard.cpp` for generic types.
+- Add an instance type: register a struct without `LINK_STATIC`, give it an `add_constructor`, and
+  read fields with `state.field(slot)`. See
+  [Working with objects](/library-building/how-to/working-with-objects) and
+  [Working with fields](/library-building/how-to/working-with-fields).
+- Expose read-only values as getter-only properties with `add_property(...).add_getter(...)`, as the
+  [math library walkthrough](/library-building/tutorials/example-math-library) does.
+- Learn how arguments and results are marshalled in [Reading arguments](/library-building/how-to/reading-arguments)
+  and [Returning values](/library-building/how-to/returning-values).
+- Read the callback contract in full: [Callback contract overview](/library-building/concepts/callback-contract-overview)
+  and [FuncCallState](/library-building/reference/func-call-state).
+- When your library grows past one type, split it into one type per `.cpp` with a registration header
+  and declare dependencies in the metadata. See [Design best practices](/library-building/concepts/design-best-practices)
+  and [Inter-library dependencies](/library-building/how-to/inter-library-dependencies).

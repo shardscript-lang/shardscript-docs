@@ -1,262 +1,277 @@
 ---
-title: Delegates
+title: Functions and Delegates
+description: Reference for free function declarations and for delegate types, the named callable types that hold lambda values in ShardScript.
 ---
 
 ## Summary
 
-  A `delegate` is a named or inline function type that describes the parameter and return signature of a callable value. Delegates let functions be stored in variables, passed as arguments, returned from other functions, and invoked later.
+A free function is declared with `func` and called by name. A `delegate` declares a named type that describes the signature of a callable value, so lambdas can be stored in variables, passed as arguments, returned from functions, and invoked later. Because a delegate value is built from a lambda, every delegate also participates in capture and effect analysis.
 
 ## Syntax
 
-  There are two ways to express a delegate type and two ways to create a delegate value.
+### Function declarations
 
-| Form | Syntax | Usage |
-| --- | --- | ---
-| Named delegate declaration | `public delegate Name(params) -> ReturnType;` | Defines a reusable, named callable type. |
-| Inline delegate type | `delegate ReturnType(ParamType, ...)` | A fabricated type written directly where a type is needed. |
-| Lambda expression (explicit return) | `{'lambda (params) -> Type { body }'}` | Anonymous function with an explicit return type. |
-| Lambda expression (inferred return) | `{'lambda (params) => { body }'}` | Anonymous function whose return type is inferred from the body. |
-| Method-to-delegate conversion | `dlg: DelegateType = MethodName;` | Binds an existing named method to a delegate variable. |
+```csharp
+func Name(parameter_list) -> ReturnType
+{
+    statements
+}
 
-  A named delegate is declared at namespace or type scope just like a class. An inline delegate type is written wherever a type appears: variable declarations, parameters, fields, and return types. The inline form lists only parameter *types*, not parameter names.
+func Name(parameter_list) -> ReturnType => expression;
+
+func Name[T, ...](parameter_list) -> ReturnType
+{
+    statements
+}
+
+func Name[T, ...](parameter_list) -> ReturnType where T : constraint;
+```
+
+| Form | Meaning |
+| --- | --- |
+| `func Name(p) -> R { ... }` | Statement body. |
+| `func Name(p) -> R => expr;` | Expression body; the expression is the returned value. |
+| `func Name(p) -> R;` | Declaration without a body. |
+| `func Name[T, ...](p) -> R` | Generic free function; type arguments may be inferred at the call site. |
+| `func Name[T, ...](p) -> R where T : constraint` | Generic free function with constraints. |
+
+A free function may omit `-> ReturnType`; the compiler then infers the return type from the `return` statements in the body. The recommended style in this documentation is to declare the return type explicitly.
+
+Modifiers that affect a function are `public`, `private`, `static`, and `async`. `static` and `public` are the defaults for a function declared at file scope, so `static func Main() -> void` and `func Main() -> void` describe the same function. Inside a `struct` or `interface`, a method must be marked `static` explicitly to be a static member; see [Methods](/syntax/object-oriented/methods).
+
+### Delegate declarations
+
+```csharp
+delegate Name(parameter_list) -> ReturnType;
+
+public delegate Name[T, ...](parameter_list) -> ReturnType;
+```
+
+| Part | Required | Description |
+| --- | --- | --- |
+| `delegate` | Yes | The declaration keyword. There is no other way to introduce a delegate type. |
+| `Name` | Yes | The delegate type name, used wherever a type is expected. |
+| `[T, ...]` | No | Generic type parameters, for example `delegate Transform<T, U>(value: T) -> U;`. |
+| `(parameter_list)` | Yes | Comma-separated, typed parameters in the same form used by functions. |
+| `-> ReturnType` | Yes | The type produced when the delegate is invoked. Use `void` for a fire-and-forget callable. |
+| Modifiers | No | `public` and `private` are applied. Other modifiers lex but have no effect on access. |
+
+A delegate declaration is only allowed at namespace scope: at the top level of a file, or inside a `namespace` declaration. Declaring one inside a `struct` or `interface` is rejected with the diagnostic `Delegates can only be declared inside Namespace`.
+
+There is no inline or "fabricated" delegate type. A delegate type always has a name, so the signature of a callable value is written by declaring a delegate such as `IntFunc` and using that name. There is no `delegate int(int)` form, and no `Func`-style generic callable type in the language itself.
 
 ## Parameters / Arguments
 
-| Element | Required | Description |
-| --- | --- | ---
-| Return type | Yes | The type the delegate evaluates to when invoked. Use `void` for actions. |
-| Parameter list | Yes | A parenthesized, comma-separated list of typed parameters. Empty parentheses mean no parameters. |
-| Generic type parameters | Optional | Named delegates may declare generic parameters, e.g. `delegate Transform<T, U>(value: T) -> U;`. |
-| Access modifier | Optional | Named delegates support access modifiers such as `public` and `internal`. |
+| Element | Description |
+| --- | --- |
+| Parameter list | A parenthesized list of `name: Type` parameters, comma-separated. Empty parentheses mean no parameters. |
+| Parameter names | Part of the declaration for documentation and for named-argument use. Delegate compatibility compares parameter *types*, not names. |
+| Generic type parameters | Declared in square brackets after the name, on both functions and delegates. |
+| Return type | Written after `->` on functions and after the parameter list's `->` on delegates. |
 
-  When a named method is bound to a delegate, every parameter type and the return type must match exactly. The parameter *names* in the delegate declaration are not part of the signature for matching purposes, but they serve as documentation.
+A parameter whose type is a delegate accepts any lambda whose parameter types and return type match it, and also accepts a delegate value of a compatible delegate type. Lambda parameters may themselves omit their types when the target delegate supplies them; see [Lambda Expressions](/syntax/functional/lambda-expressions).
 
 ## Returns
 
 | Construct | Result |
-| --- | ---
-| Delegate declaration | Defines a new callable type; it does not produce a runtime value. |
-| Lambda expression | Evaluates to a delegate value that captures the anonymous method. |
-| Method group conversion | Evaluates to a delegate value that targets the named method. |
-| Delegate invocation | Evaluates to the return type declared by the delegate. |
+| --- | --- |
+| `func` declaration | Declares a function; it produces no runtime value by itself. |
+| Expression-bodied `func` | The value of the expression, converted to the declared return type. |
+| `delegate` declaration | Declares a type; it produces no runtime value. |
+| Lambda expression | A delegate value whose target is the lambda body. |
+| Delegate invocation | The delegate's declared return type, or `void` for a `-> void` delegate. |
 
 ## Exceptions / Errors
 
-  - **Signature mismatch** — Assigning a lambda or method to a delegate whose parameter or return types differ produces a compile-time error.
-  - **Missing `lambda` keyword** — A bare expression such as `(x) => x + 1` does not parse; the `lambda` keyword is mandatory.
-  - **Async lambda without explicit return type** — An `async lambda` must declare an explicit return type such as `Task` or `ValueTask<T>`; the `=>` inferred form is not allowed.
-  - **Null invocation** — Calling a delegate variable whose value is `null` throws a runtime null-reference exception.
-  - **Argument count mismatch** — Invoking a delegate with too many or too few arguments fails at compile time.
+| Condition | Result |
+| --- | --- |
+| A delegate declaration appears inside a `struct` or `interface` | Compile error: `Delegates can only be declared inside Namespace`. |
+| A delegate declaration has no `-> ReturnType` | Compile error: `Delegate must have a return type`. |
+| A lambda or delegate is assigned to a delegate type with a different parameter list or return type | Compile error at the assignment site. |
+| A delegate is invoked without `try` and without an enclosing `try` / `catch` | Compile error. A delegate invocation is an unknown call site for the effect checker, so it must be wrapped in the `try` prefix operator just like any other potentially throwing call. |
+| A lambda cannot be given a parameter type because neither the target delegate nor the enclosing call supplies one | Compile error: `Cannot infer lambda parameter types: specify parameter types explicitly or provide a target delegate type`. |
+| A function name is assigned to a delegate variable (method-group conversion) | Compile error at code generation: the compiler cannot yet emit a delegate for a named function. Wrap the call in a lambda instead. |
+| A delegate variable that holds `nil` is invoked | Runtime `NullReferenceException`. Nullable delegate types must be narrowed with a null check before invocation. |
 
 ## Remarks
 
-  **Named versus inline delegate types.** A named delegate is useful when the same signature appears in many places or when you want a self-documenting type name. An inline delegate type is convenient for one-off callbacks and local variables. Both are functionally equivalent: a value of type `GetIntegerDelegate` can be assigned to a variable of type `delegate int(int)` only if the signatures match, and the compiler treats both as instances of the same underlying delegate machinery.
+**A delegate value is a lambda-backed object.** The compiler represents a delegate value as an instance of a private `CaptureBox` struct that stores the captured values as fields and carries the lambda body as its single method. Invoking the delegate executes the `CALLDELEGATE` opcode, which reads the concrete type from the object header, calls that single method, and passes the box itself as the receiver. The `NEWDELEGATE` opcode and its runtime case exist, but the compiler does not currently emit `NEWDELEGATE`; delegate values in compiled programs are always capture boxes.
 
-  **First-class functions.** Because delegates are values, you can pass them into methods, return them from methods, store them in fields, and place them in collections. The VM represents a delegate as a small object that holds a reference to the target method and, for instance methods, a receiver object. Static methods and lambdas produce delegates with no receiver.
+**Method-group conversion is a known gap.** Assigning a named function to a delegate variable binds semantically but fails during code generation, because the emitter has no shape for a bare member access that denotes a method. The workaround is a lambda that forwards the call:
 
-  **Method group conversion.** When a method name appears in a context that expects a delegate type, the compiler creates a delegate that wraps the method directly. No explicit lambda wrapper is required. The conversion works for both static and instance methods, provided the signature matches.
+```csharp
+tripler: IntFunc = |value: int| => Triple(value);
+```
 
-  **Invocation syntax.** A delegate variable is invoked with ordinary call syntax: `myDelegate(arg1, arg2)`. The compiler rewrites the call to invoke the delegate's underlying `Invoke` method, which the runtime dispatches through the `CALLDELEGATE` opcode.
+**Effect checking applies to delegates.** A delegate invocation is resolved as a method call whose callee cannot be determined at compile time. The effect checker therefore treats it as an unknown call site: wrap the invocation in `try` so the exception effect is accounted for explicitly. A function whose body contains such an invocation becomes a potentially throwing function, and its own callers must in turn use `try` or catch.
 
-<Info>
-ShardScript delegates currently hold a **single target**. Combining delegates with `+` or `+=` to create multicast delegates is not supported. If you need to call several handlers in sequence, iterate over a collection of delegates or invoke them explicitly.
-</Info>
+**Delegates hold a single target.** ShardScript delegates are not multicast. Operators that combine or compose delegates do not exist, and there is no removal operation. To run several handlers, store them in an array and iterate with `for`.
 
-<Warning title="Async lambdas need an explicit return type">
-Prefix a lambda with `async` to create a closure that can `await`. Because the async state machine must know the result type up front, you must write `async lambda (params) -> Task { ... }` or `async lambda (params) -> ValueTask<T> { ... }`. The inferred `=>` form is rejected for async lambdas.
-</Warning>
+**Delegates are reference types and non-nullable by default.** A delegate variable cannot be assigned `nil` unless its type is nullable, written `IntFunc?`. Nullable flow analysis narrows a nullable delegate after a comparison with `nil`, so the null check needed before invocation can be written without a cast.
+
+**Callable values cross the native library boundary as `DelegateRef`.** When a script passes a lambda to a native library whose parameter is a delegate type, the library receives the value through a `DelegateRef` wrapper; see [FuncCallState](/library-building/reference/func-call-state). The root namespace also declares `Action` as a parameterless `-> void` delegate, which the async APIs use, for example `Task.ContinueWith(Action)`.
+
+**Overloading and generics.** Free functions overload on their parameter lists, and generic functions infer their type arguments at the call site. Generic constraints are written with `where`; see [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints).
+
+**Async functions return wrapped types.** `async func Foo() -> int` is called as a function returning `Task<int>`. `async func Bar() -> void` returns `Task`. There is no separate delegate syntax for asynchronous callables, and lambdas cannot be asynchronous; see [Async Functions](/syntax/async/async-functions).
 
 ## Examples
 
-  **Named delegate, lambda, and method conversion.**
+### Free functions, expression bodies, and inferred returns
 
-// named_delegate.shard
 ```csharp
 using stdio;
 
-namespace demo;
-
-// A named delegate type, reusable across the codebase.
-public delegate IntFunc(a: int) -> int;
-
-static func Triple(x: int) -> int
+func Triple(value: int) -> int
 {
-    return x * 3;
+    return value * 3;
 }
 
-public static func Main() -> void
+func Square(value: int) -> int => value * value;
+
+func Label(value: int) -> string
 {
-    // Bind a lambda to the named delegate type.
-    inc: IntFunc = lambda (a: int) -> int
-    {
-        return a + 1;
-    };
+    return "value " + value;
+}
 
-    // Bind a named method directly -- no wrapper lambda needed.
-    mult: IntFunc = Triple;
+func Half(value: int)
+{
+    return value / 2;
+}
 
-    println(inc(5));       // 6
-    println(mult(4));      // 12
+func Main() -> void
+{
+    println(Triple(4));
+    println(Square(5));
+    println(Label(9));
+    println(Half(10));
 }
 ```
 
-  **Inline fabricated delegate type.**
+`Half` has no declared return type, so the compiler infers `int` from its `return` statement. `Label` builds a `string`; see [Strings and Interpolation](/syntax/fundamentals/strings-and-interpolation).
 
-// inline_delegate.shard
+### Declaring a delegate and invoking it
+
 ```csharp
 using stdio;
 
-namespace demo;
+public delegate IntFunc(value: int) -> int;
 
-static func Add(a: int, b: int) -> int
+func Main() -> void
 {
-    return a + b;
-}
+    doubler: IntFunc = |value: int| => value * 2;
+    println(try doubler(21));
 
-public static func Main() -> void
-{
-    // An inline delegate type lists only parameter types, no names.
-    op: delegate int(int, int) = Add;
-
-    // A lambda also fits the inline type as long as signatures match.
-    scale: delegate int(int) = lambda (x: int) -> int
+    step: IntFunc = |value: int|
     {
-        return x * 10;
-    };
-
-    println(op(2, 3));      // 5
-    println(scale(7));      // 70
-}
-```
-
-  **Higher-order functions: passing and returning delegates.**
-
-// higher_order.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public delegate IntFunc(a: int) -> int;
-
-// A function that takes a delegate argument.
-static func Apply(f: IntFunc, x: int) -> int
-{
-    return f(x);
-}
-
-// A function that returns a delegate.
-static func Choose(op: int) -> IntFunc
-{
-    if (op == 0)
-    {
-        return lambda (a: int) -> int
+        if value < 0
         {
-            return a + 1;
-        };
-    }
-
-    return lambda (a: int) -> int
-    {
-        return a - 1;
-    };
-}
-
-public static func Main() -> void
-{
-    // Pass a lambda directly where a delegate is expected.
-    result: int = Apply(lambda (a: int) -> int { return a * a; }, 5);
-    println(result);        // 25
-
-    step: IntFunc = Choose(0);
-    println(step(10));      // 11
-}
-```
-
-  **Generic delegates.**
-
-// generic_delegate.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public delegate Transform<T, U>(value: T) -> U;
-
-static func Make<T, U>(action: Transform<T, U>) -> Transform<T, U>
-{
-    return action;
-}
-
-public static func Main() -> void
-{
-    f: Transform<int, int> = Make<int, int>(lambda (a: int) -> int
-    {
-        return a + 10;
-    });
-
-    println(f(5));      // 15
-}
-```
-
-  **Edge cases and common mistakes.**
-
-// delegate_edge_cases.shard
-```csharp
-using stdio;
-
-namespace demo;
-
-public delegate Predicate(x: int) -> bool;
-
-static func CountWhere(items: int[], matches: Predicate) -> int
-{
-    count: int = 0;
-
-    foreach (n: int in items)
-    {
-        if (matches(n))
-        {
-            count = count + 1;
+            return 0;
         }
-    }
 
-    return count;
-}
-
-public static func Main() -> void
-{
-    threshold: int = 5;
-    nums: int[] = [1, 6, 3, 9, 4];
-
-    // A lambda captures 'threshold' from the enclosing scope.
-    big: int = CountWhere(nums, lambda (n: int) -> bool
-    {
-        return n > threshold;
-    });
-
-    println(big);       // 2
-
-    // Empty parameter list: both parentheses are required.
-    greeter: delegate string() = lambda () -> string
-    {
-        return "hello";
+        return value + 1;
     };
 
-    println(greeter());     // hello
+    println(try step(41));
 }
 ```
 
-<Warning title="Mismatched signatures are caught early">
-The compiler checks delegate compatibility at the assignment site. For example, assigning a `lambda (a: int) -> string` to a `delegate int(int)` fails with a type error before the program ever runs.
+Both lambdas have a block or expression body and produce `int`. The invocation is written `try doubler(21)` because the effect checker cannot see the callee.
+
+### Delegates as parameters and return types
+
+```csharp
+using stdio;
+
+public delegate IntFunc(value: int) -> int;
+
+func Apply(operation: IntFunc, value: int) -> int
+{
+    return try operation(value);
+}
+
+func Choose(increment: bool) -> IntFunc
+{
+    if increment
+    {
+        return |value: int| => value + 1;
+    }
+
+    return |value: int| => value - 1;
+}
+
+func Main() -> void
+{
+    square: IntFunc = |value: int| => value * value;
+    println(try Apply(square, 7));
+
+    up: IntFunc = Choose(true);
+    down: IntFunc = Choose(false);
+    println(try up(10));
+    println(try down(10));
+}
+```
+
+`Apply` invokes `operation` with `try`, which makes `Apply` itself a potentially throwing function; its callers therefore also need `try`.
+
+### Working around the method-group conversion gap
+
+```csharp
+using stdio;
+
+public delegate IntFunc(value: int) -> int;
+
+func Triple(value: int) -> int
+{
+    return value * 3;
+}
+
+func Main() -> void
+{
+    wrapped: IntFunc = |value: int| => Triple(value);
+    println(try wrapped(4));
+
+    composed: IntFunc = |value: int| => Square(Triple(value));
+    println(try composed(4));
+}
+
+func Square(value: int) -> int
+{
+    return value * value;
+}
+```
+
+Assigning `Triple` directly to `wrapped` is not supported yet, so each named function is wrapped in a forwarding lambda.
+
+<Warning title="Do not invoke a nullable delegate without a null check">
+A delegate variable of type `IntFunc` cannot be `nil`. If you store an optional callback in an `IntFunc?`, the compiler requires a null check before the invocation, and the invocation still needs the `try` prefix:
+
+```csharp
+using stdio;
+
+public delegate IntFunc(value: int) -> int;
+
+func Main() -> void
+{
+    maybe: IntFunc? = nil;
+
+    if maybe != nil
+    {
+        println(try maybe(3));
+    }
+}
+```
 </Warning>
 
 ## See also
 
-  - [`Functions`](/syntax/functional/functions-and-delegates) — core function declaration and call syntax.
-  - [`Lambda Expressions`](/syntax/functional/lambda-expressions) — anonymous functions and inferred-return delegates.
-  - [`Closures`](/syntax/functional/closures) — lambdas that capture variables from their enclosing scope.
+- [Lambda Expressions](/syntax/functional/lambda-expressions) — pipe lambda syntax, parameter and return inference, and bodies.
+- [Closures](/syntax/functional/closures) — how captured values are stored in the capture box.
+- [Methods](/syntax/object-oriented/methods) — instance and static members declared inside a `struct` or `interface`.
+- [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints) — generic functions and delegates.
+- [Exceptions](/syntax/control-flow/exceptions) — `try <expr>`, `catch`, and the effect rules that make `try` mandatory here.
+- [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks) — `async func` return types and `Action`.
 
 ## Source
 
-  Delegate declarations are parsed into `DelegateDeclarationSyntax` nodes and delegate invocation is handled through the `CALLDELEGATE` opcode in `ShardScript/ShardScript/src/parsing/SourceParser.cpp` and the runtime dispatch code in `ShardScript/ShardScript/src/runtime/VirtualMachine.cpp`.
+Free function declarations are parsed by `SourceParser::read_function_declaration`, and delegate declarations by `SourceParser::read_delegate_declaration` and `SourceParser::read_method_parameters`, in `ShardScript/src/parsing/SourceParser.cpp`. Delegate symbols are created by `SymbolFactory::create_delegate` and validated in `DeclarationCollector::visit_delegate_declaration` (`ShardScript/src/semantic/DeclarationCollector.cpp`). Delegate values and invocation are emitted in `ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp` and dispatched in `ShardScript/src/runtime/VirtualMachine.cpp` under `OpCode::NEWDELEGATE` and `OpCode::CALLDELEGATE`.
