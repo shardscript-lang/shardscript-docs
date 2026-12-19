@@ -1,13 +1,13 @@
 ---
 title: drop and weak
-description: The drop finalizer and weak fields in ShardScript v0.7.0 — placement-aware release, finalization order, and references that observe a target without keeping it alive.
+description: The drop finalizer and weak fields in ShardScript v0.7.0 — when a finalizer runs, what it guarantees, and references that observe without keeping a target alive.
 ---
 
 ## Summary
 
-`drop` declares a type's finalizer: a body with no parameters and no result that the runtime runs at most once when a value is released. Placement decides who runs it — a value the frame owns is finalized when its scope ends or its slot is rebound, a value the heap owns is finalized when the collector reclaims it, and a returned value is not finalized by the callee.
+`drop` declares a type's finalizer: a body with no parameters and no result that the runtime runs at most once when a value is released. When that happens depends on how the value is held. A value held by a local runs its `drop` when its scope ends or its slot is rebound, an object held only through other objects runs it when it is reclaimed, and a value returned to a caller is not finalized by the function that built it.
 
-`weak` marks a field that observes another object without keeping it alive. A weak field neither counts as a reference nor is followed when the collector walks children, so a cycle that closes through one is collectable, while a cycle made of strong references leaks.
+`weak` marks a field that observes another object without keeping it alive. Because a weak field does not count as a reference, a cycle that closes through one is reclaimed, while a cycle made of strong references leaks.
 
 ## Syntax
 
@@ -60,7 +60,7 @@ struct Child
 ```
 
 <Note>
-`drop` is a keyword, so it is declared without a name and cannot be called from script. `item.drop()` is a parse error. The engine invokes the member directly, so its accessibility does not gate the call.
+`drop` is a keyword, so it is declared without a name and cannot be called from script. `item.drop()` is a parse error. Accessibility modifiers do not prevent the runtime from calling the finalizer.
 </Note>
 
 ## Parameters / Arguments
@@ -75,7 +75,7 @@ There is nothing to pass to a finalizer and nothing to read back from it. A `wea
 
 ## Returns
 
-Neither member produces a value. A `drop` declaration has no return type and no parameters; a `weak` field returns its declared type on read, with `nil` as the value once the collector has reclaimed the target. Making the field nullable (`T?`) is how a caller expresses that the value may be gone.
+Neither member produces a value. A `drop` declaration has no return type and no parameters; a `weak` field returns its declared type on read, with `nil` as the value once the target has been reclaimed and the field cleared. Making the field nullable (`T?`) is how a caller expresses that the value may be gone.
 
 ## Exceptions / Errors
 
@@ -85,7 +85,7 @@ Neither member produces a value. A `drop` declaration has no return type and no 
 | `'drop' declares no return type` | `drop -> void` or any other `-> Type` on the member |
 | `'drop' needs a body` | `drop;` with no block or expression |
 | `'drop' is an instance member` | a `static drop` declaration |
-| `'drop' needs a reference type` | a `drop` on a type whose payload is a native C layout, where no counted slot exists to finalize |
+| `'drop' needs a reference type` | a `drop` on a native C layout struct; those values are plain data with no managed lifetime |
 | `Method should not have a Body, as it's declared inside interface` | a finalizer body inside an interface; only a `struct` declares one |
 | `Expected member name after '.'` | an explicit call such as `item.drop()` |
 
@@ -93,32 +93,32 @@ Neither member produces a value. A `drop` declaration has no return type and no 
 
 ## Remarks
 
-### Placement decides who finalizes
+### When the finalizer runs
 
-The pragmatic placement pass gives every local and allocation site a verdict, and the verdict selects the release path:
+Where a value's storage lives decides who runs its `drop`:
 
-| Verdict | Where the value lives | Who runs `drop` |
-| --- | --- | --- |
-| `Stack` | a slot in the declaring frame | the frame, at scope exit or when the slot is rebound |
-| `ReturnSlot` | the caller's buffer, written by the callee | the callee does not; the value travels to the caller |
-| `Heap` | the collector's heap | the collector, when it reclaims the object |
+| How the value is held | When `drop` runs |
+| --- | --- |
+| a local in a function | when the local's scope ends, or when the local is rebound to a new value |
+| a value returned from a function | not in the callee; the value travels to the caller |
+| held by a field or an array element | when the last reference to it goes away and the runtime reclaims it |
 
-A frame-owned value gets a `FINALIZE` entry in its scope, exactly like a `defer`: leaving the block drains it. A heap-owned value is finalized by the collector's `reconcile` pass or by its eager zero-count drain. The same `drop` body therefore runs either way; only the moment differs.
+A value held by a local is released exactly like a `defer`: leaving the block releases it. An object reclaimed by the collector gets the same `drop` body; only the moment differs. Release internals are described in [Virtual machine](/implementation-details/virtual-machine).
 
 ### Finalization runs at most once
 
-`FINALIZE` pops an instance and checks the `FINALIZED` bit in its `ObjectHeader` before running anything, and a null pop is ignored. The bit is set before the body runs, so a finalizer that raises, or that is reached again, cannot run twice. Because the mark is set first and the object stays reachable during the run, a `drop` body may allocate and may even store `this` somewhere; if it does, the object survives the pass and is not freed.
+The runtime marks an object as finalized before running its `drop` body, so a finalizer cannot run twice, even if the object is reached again or the body throws. While the body runs the object is still reachable, so a `drop` body may allocate and may even store `this` somewhere; if it does, the object survives and is not reclaimed.
 
 ### Rebinding releases the old value first
 
-On assignment to a droppable local, the value the slot holds now is finalized before the right-hand side is evaluated, so a finalizer never observes half-built state:
+On assignment to a local that holds a droppable value, the value the local holds now is finalized before the right-hand side is evaluated, so a finalizer does not observe half-built state:
 
 ```csharp
 first: Token = new Token(1);
 first = new Token(2);   // Token(1) is released, then Token(2) is built
 ```
 
-Scope exit drains in reverse registration order, matching `defer`:
+Scope exit releases values in reverse order of declaration, matching `defer`:
 
 ```csharp
 a: Token = new Token(1);
@@ -127,26 +127,25 @@ b: Token = new Token(2);   // at scope exit: b is released, then a
 
 ### drop and defer
 
-`defer v: T = expr;` releases its value with `drop` when the type declares one, and `Dispose` only as the fallback. A plain declaration of a frame-owned value that declares `drop` already releases at scope exit, so a resource defer is only needed to force `Dispose`, to release a value the collector owns, or to choose the exact moment. See [Deferred Execution](/syntax/control-flow/deferred-execution).
+`defer v: T = expr;` releases its value with `drop` when the type declares one, and `Dispose` only as the fallback. A plain declaration of a local whose type declares `drop` already releases at scope exit, so a resource defer is only needed to force `Dispose`, to release an object the collector holds, or to choose the exact moment. `defer` requires a type that declares `drop` or implements `IDisposable`, and an `IDisposable?` value may be deferred. See [Deferred Execution](/syntax/control-flow/deferred-execution).
 
 ### Weak fields
 
 A weak field is an observation, not an owner:
 
-- Writing it stores the target's address and registers the slot with the collector; the reference count is not incremented.
-- The collector's child walk skips it, so the target is not kept alive by the field.
-- When the collector frees the target, every weak slot that observes it is cleared, and reading the field afterwards yields `nil`.
-- Copying a struct re-registers its weak slots at the new address, so the copy observes the same target.
-- `weak` only takes effect on a reference-typed field of a managed layout. On a value-typed field it is accepted but has no effect, and a native-layout payload is copied verbatim with no counting or registration at all.
+- Writing it stores a reference to the target without keeping it alive.
+- The target is not kept alive by the field, so an object reachable only through weak fields can be reclaimed.
+- When the target is reclaimed, every weak field that observes it is cleared, and reading the field afterwards yields `nil`.
+- `weak` only takes effect on a reference-typed field of a managed layout. On a value-typed field it is accepted but has no effect, and a native-layout struct is copied verbatim.
 
-Declare the field nullable, as in `public weak Target: Child?;`, so that a cleared slot is representable and the nullable flow analysis helps at every use.
+Declare the field nullable, as in `public weak Target: Child?;`, so that a cleared field is representable and nullable flow analysis helps at every use.
 
 ### Weak and strong cycles
 
-Collection is deferred reference counting: an object is a candidate only once its count reaches zero. That is why a cycle of strong references is never collected, while the same cycle with one weak edge is: the weak edge leaves one member at count zero, the collector frees it, releasing it drops the other to zero, and the pair is reclaimed.
+An object is reclaimed only when nothing references it. A strong reference cycle does not satisfy that condition: two objects that strongly reference each other keep each other alive, so the pair is not reclaimed or finalized, even after every other reference is gone. The same cycle with one weak edge is reclaimed normally: the weak edge does not keep its target alive, so the cycle is broken and both objects are freed.
 
 <Warning>
-A strong reference cycle leaks. If two objects reference each other and nothing else references either one, neither count ever reaches zero, so neither is finalized nor freed. Make the back-edge `weak` when the relationship is not an ownership relationship.
+A strong reference cycle leaks. If two objects reference each other and nothing else references either one, neither is ever finalized nor freed. Make the back-edge `weak` when the relationship is not an ownership relationship.
 </Warning>
 
 ## Examples
@@ -191,9 +190,11 @@ end
 drop 2
 ```
 
-### The collector finalizes field-owned values
+The rebind prints `drop 1` before `build 2`, and the remaining value is dropped after `end`.
 
-A value held only by a field has no frame-owned local to release it, so the collector runs its `drop` when the field is replaced:
+### The runtime finalizes field-owned values
+
+A value held only by a field has no local to release it, so the runtime runs its `drop` once it is reclaimed:
 
 ```csharp
 using stdio;
@@ -238,7 +239,7 @@ func Main() -> void
 true
 ```
 
-Each overwritten value had the field as its only owner, so `drop` ran when the collector reclaimed it. The last value is still held by `holder`, so it has not been released at the point of the print.
+Each overwritten value had the field as its only owner, so its `drop` ran once it was reclaimed. The last value is still held by `holder`, so it has not been released at the point of the print.
 
 ### A weak field observes without owning
 
@@ -273,7 +274,7 @@ func Main() -> void
 2
 ```
 
-The weak link lets `first` reach `second` without counting as a reference; the `if` null check is what the nullable flow analysis needs before the value can be read.
+The weak link lets `first` reach `second` without keeping it alive; the `if` null check is what the nullable flow analysis needs before the value can be read.
 
 ### Weak breaks a cycle, strong keeps it
 
@@ -370,25 +371,25 @@ func Main() -> void
 0
 ```
 
-The allocation loop gives the collector passes to run. Each strong pair is unreachable but still counted, so all eight survive and are never finalized. Each weak pair has one member at count zero, so every pair is reclaimed and both of its finalizers run.
+The allocation loop gives the runtime enough work to reclaim the weak pairs. Each strong pair is unreachable, but its two members still strongly reference each other, so all eight survive and are not finalized. Each weak pair has no strong cycle, so every pair is reclaimed and both of its finalizers run.
 
 ## See also
 
-- [Deferred Execution](/syntax/control-flow/deferred-execution) — `defer`, resource defers, and where `drop` fits into scope cleanup.
-- [Garbage Collection](/syntax/resource-management/garbage-collection) — deferred reference counting, the collection pass, and why cycles need a weak edge.
-- [Object Lifetime](/syntax/resource-management/object-lifetime) — which roots keep a value alive.
-- [Nullability](/syntax/fundamentals/nullability) — `T?`, `nil`, and proving a weak field is non-null before use.
-- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — field declarations and modifiers.
-- [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules) — pinning and escape rules for native library authors.
+- [Deferred Execution](/syntax/control-flow/deferred-execution): `defer`, resource defers, and where `drop` fits into scope cleanup.
+- [Garbage Collection](/syntax/resource-management/garbage-collection): automatic reclamation and why cycles need a weak edge.
+- [Object Lifetime](/syntax/resource-management/object-lifetime): which roots keep a value alive.
+- [Nullability](/syntax/fundamentals/nullability): `T?`, `nil`, and proving a weak field is non-null before use.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties): field declarations and modifiers.
+- [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules): pinning and escape rules for native library authors.
 
 ## Source
 
 - `drop` declaration parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
 - The instance-member rule and the weak field modifier: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp) and [`ShardScript/src/semantic/SymbolFactory.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SymbolFactory.cpp)
 - `'drop' needs a reference type`: [`ShardScript/src/pragmatic/LayoutGenerator.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/LayoutGenerator.cpp)
-- Placement verdicts: [`ShardScript/include/shard/pragmatic/PlacementVerdict.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/pragmatic/PlacementVerdict.hpp)
-- Local drop registration, rebinding release, and `FINALIZE` emission: [`ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp)
-- `FINALIZE`: [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
+- Placement decisions: [`ShardScript/include/shard/pragmatic/PlacementVerdict.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/pragmatic/PlacementVerdict.hpp)
+- Local drop registration and rebinding release: [`ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp)
+- Finalizer operation: [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
 - Running a finalizer once: [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)
 - The collection pass, weak slots, and clearing observers: [`ShardScript/src/runtime/GarbageCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/GarbageCollector.cpp)
 - `get_drop_method` and the weak slot flag: [`ShardScript/include/shard/pragmatic/TypeShape.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/pragmatic/TypeShape.hpp) and [`ShardScript/src/pragmatic/TypeShapeCache.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/TypeShapeCache.cpp)

@@ -7,14 +7,14 @@ This tutorial builds a complete native ShardScript library from scratch, outside
 repository. The library exports one plain function and registers a single static type, then a
 ShardScript program loads the compiled shared library and calls it.
 
-Every step is verifiable on its own, so if something fails you can tell which half — the C++ build or
-the symbol registration — is at fault.
+Every step is verifiable on its own, so if something fails you can tell which half (the C++ build or
+the symbol registration) is at fault.
 
 ## Prerequisites
 
 - A C++20 toolchain and CMake 3.30 or later.
 - A built ShardScript 0.7.0 tree. You need two directories from it:
-  - `ShardScript/include` plus `ShardScript/third-party/string-intern/include` — the public headers.
+  - `ShardScript/include` plus `ShardScript/third-party/string-intern/include`, the public headers.
     The engine headers include `gmt/...` headers from the string-intern third-party, so both
     include directories are required.
   - the build output directory that holds the engine library (`ShardScript.dll` with its import
@@ -63,7 +63,7 @@ mkdir src
 ### 2. Write the native callbacks
 
 Create `src/MyLibrary.cpp`. A callback is a free function with C++ linkage that returns `void` and
-takes a `FuncCallState&`. It never returns a value directly: it writes the result into the call state
+takes a `FuncCallState&`. It does not return a value directly. It writes the result into the call state
 and returns.
 
 ```cpp
@@ -102,7 +102,7 @@ the same rules:
 If your native function already has the shape you want, `wrap_native<&Func>` generates the handler
 for you. For example, a function declared as `std::int64_t double_it(std::int64_t)` can be registered
 with `.set_callback(wrap_native<&double_it>)`. It performs an arity check and marshals arithmetic
-types, enums, strings, `ObjectInstance` and opaque pointers. It cannot unpack C structs by value, and
+types, enums, strings, `ObjectInstance` and opaque pointers. It cannot marshal C structs passed by value, and
 every string argument is copied, so hand-written handlers stay the right choice on hot string paths.
 </Info>
 
@@ -113,14 +113,14 @@ and `SHARDLIB_ENTRYPOINT` registers its symbols. Both expand to `extern "C"` fun
 visibility, so no extra export macro is needed.
 
 ```cpp
-SHARDLIB_GETMETADATA
+SHARDLIB_GETMETADATA(lib)
 {
 	lib.Name = L"shard.mylibrary";
 	lib.Description = L"A minimal native ShardScript library";
 	lib.Version = L"1.0.0";
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
 	SymbolTable& table = context.get_semantic_model().get_table();
 
@@ -139,7 +139,7 @@ SHARDLIB_ENTRYPOINT
 ```
 
 <Warning>
-`add_struct` takes the linking mode **before** the accessibility:
+`add_struct` takes the linking mode before the accessibility:
 `add_struct(name, linking, access)`. Passing them in the other order still compiles, because both are
 enums, but it registers the wrong thing and fails later at script compile time.
 </Warning>
@@ -157,11 +157,11 @@ Facts behind the registration block:
 - **Symbols stay in the library's own namespace.** Do not call `declare_global()` and do not push
   types into `table.get_root_namespace()`: global declarations pollute every script's scope and
   collide across libraries.
-- **`ESC_BORROW` on the parameter** says the native never keeps a reference to the argument beyond
+- **`ESC_BORROW` on the parameter** says the native does not keep a reference to the argument beyond
   the call. Contracts are covered in
   [Sink and escape contracts](/library-building/reference/sink-and-escape-contracts).
 - **Unregistered callbacks are a bug, not a no-op.** A method symbol with no callback panics the VM
-  when a script reaches it, so always finish a member with `set_callback` / `set_handler`.
+  when a script reaches it, so finish every member with `set_callback` / `set_handler`.
 
 ### 4. Add the CMake build script
 
@@ -242,7 +242,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSHARDSCRIPT_ROOT=/path/to/Shard
 cmake --build build --parallel
 ```
 
-The build emits one shared library:
+The first command configures the project into `build/` with the engine root passed as a cache variable, and the second compiles `src/MyLibrary.cpp` and links it against the engine runtime. The build emits one shared library:
 
 - Windows: `build/my_shard_library.dll`
 - Linux: `build/libmy_shard_library.so`

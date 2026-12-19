@@ -1,54 +1,89 @@
 ---
-title: 'Example: Wrapping a C++ Class with nint & IDisposable'
+title: 'Example: Wrapping a Native Handle with nint and IDisposable'
+description: Build a native library that wraps a C++ class in a ShardScript struct using a nint handle field, one idempotent release callback behind drop, Dispose and close, and escape contracts on every parameter.
 ---
 
-This tutorial builds a complete native library that wraps a small C++ class inside a
-  ShardScript type. You will allocate the C++ object from native code, store its pointer in a
-  private `nint` field, expose methods and a property, implement
-  `IDisposable`, and use `ObjectRef` to keep the
-  wrapper alive across an async boundary.
+This tutorial builds a native library that wraps a small C++ class inside a ShardScript
+struct. The wrapper stores the native pointer in a private `nint` field, exposes methods and a
+property, implements `IDisposable`, and registers a single idempotent release callback under
+three names so that both deterministic disposal and the engine's `drop` finalizer free the
+native object exactly once.
 
 ## Prerequisites
 
-  - A C++20 toolchain and CMake 3.20 or later.
-  - A built ShardScript runtime shared library and the headers in  `ShardScript/include`.
-  - The `shard` interpreter available on your PATH or next to your build output.
-  - Familiarity with the callback contract described in  `library-building/native-library-overview`.
+- A C++20 toolchain and CMake 3.30 or later.
+- A built ShardScript 0.7.0 runtime (`ShardScript.dll` with its import library on Windows,
+  `libShardScript.so` or `libShardScript.dylib` elsewhere) and the public headers in
+  `ShardScript/include` plus `ShardScript/third-party/string-intern/include`.
+- The `shard` interpreter on your `PATH` or in the build output directory.
+- Familiarity with the callback contract described in
+  [What a Native Library Is](/library-building/concepts/native-library-overview) and the
+  lifetime rules in [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime).
+- If you are starting a brand new out-of-tree project, work through
+  [Your First Native C++ Library](/library-building/tutorials/your-first-shard-cpp-library)
+  first; this tutorial reuses its project layout and finder module.
+
+<Info>
+ShardScript 0.7.0 uses `FuncCallState` / `AsyncFuncCallState` callbacks that return `void`,
+`nint` as a plain scalar, and `SymbolBuilder` with `snake_case` methods. The
+`MethodCallState.hpp` and `NativeAsync.hpp` headers, `CallState`, `ObjectRef`, `TYPE_NINT`,
+`TRAIT_DISPOSABLE`, `FaultedTask` and `ValueTask<T>` do not exist any more.
+</Info>
 
 ## Scenario
 
-  You have a C++ class named `CounterEngine` that holds an integer value and
-  can increment or reset it. You want to expose it to ShardScript as `nativecounter.Counter`
-  so managed code can create instances, read the current value, increment synchronously or after a
-  delay, and deterministically release the native heap allocation through
-  `IDisposable`.
+You have a C++ class named `CounterEngine` that holds an integer and can increment or reset
+it. You want to expose it to ShardScript as `nativecounter.Counter`, so script code can create
+an instance, read and change its value, and release the native allocation deterministically
+through `IDisposable` or through `defer`.
+
+By the end you will have:
+
+- a shared library named `native_counter` that registers the `nativecounter` namespace and the
+  `Counter` struct;
+- a ShardScript program that creates a `Counter`, calls its methods, releases it explicitly,
+  and lets the deferred `drop` finalizer run at scope exit.
 
 ## Step-by-Step Instructions
 
-  **1. Create the project directory.**
+### 1. Create the project directory
 
-  Make a new directory outside the ShardScript repository. This tutorial uses
-  `my-native-wrapper/` next to the ShardScript checkout.
+Make a new directory outside the ShardScript repository. This tutorial uses
+`my-native-wrapper/` next to the ShardScript checkout.
 
 ```bash
 mkdir my-native-wrapper
- cd my-native-wrapper
+cd my-native-wrapper
+mkdir include
+mkdir src
+mkdir cmake
 ```
 
 | Path | Purpose |
-| --- | ---
-| my-native-wrapper/CMakeLists.txt | Build script for the shared library. |
-| my-native-wrapper/counter.h | Header for the C++ class being wrapped. |
-| my-native-wrapper/counter.cpp | Implementation of the C++ class. |
-| my-native-wrapper/library.cpp | ShardScript metadata, symbol registration, and callbacks. |
-| my-native-wrapper/app.shard | ShardScript program that exercises the wrapper. |
+| --- | --- |
+| `CMakeLists.txt` | Build script that produces the shared library. |
+| `cmake/FindShardScript.cmake` | Finder module that exposes `SHARDSCRIPT_INCLUDE`, `SHARDSCRIPT_THIRD_PARTY`, `SHARDSCRIPT_BIN` and `SHARDSCRIPT_IMPLIB`. |
+| `include/counter.hpp` | Header for the C++ class being wrapped. |
+| `src/counter.cpp` | Implementation of the C++ class. |
+| `src/NativeCounter.cpp` | ShardScript metadata, symbol registration, and callbacks. |
+| `app.shard` | ShardScript program that exercises the wrapper. |
 
-  **2. Write the C++ class to wrap.**
+Copy `cmake/FindShardScript.cmake` from an existing out-of-tree project or from the
+[Set Up a Library Build](/library-building/how-to/library-build-setup) guide.
 
-  Create `counter.h` and `counter.cpp`. The class is
-  plain C++ with no ShardScript dependencies; the wrapper will own its lifetime.
+<Warning>
+Do not include `<Windows.h>` before `<ShardScript.hpp>` in any translation unit. The umbrella
+header checks for it and stops compilation with an `#error`, because Windows' macros collide
+with engine declarations.
+</Warning>
 
-// counter.h
+### 2. Write the C++ class to wrap
+
+Create `include/counter.hpp` and `src/counter.cpp`. The class is plain C++ with no ShardScript
+dependencies; the wrapper owns its lifetime.
+
+`include/counter.hpp`:
+
 ```cpp
 #pragma once
 
@@ -59,320 +94,337 @@ class CounterEngine
 public:
     explicit CounterEngine(std::int64_t initialValue);
 
-    void Increment();
-    void Reset();
-    std::int64_t GetValue() const;
+    void increment();
+    void reset();
+    std::int64_t get_value() const;
 
 private:
-    std::int64_t _value;
+    std::int64_t value;
 };
 ```
 
-// counter.cpp
+`src/counter.cpp`:
+
 ```cpp
-#include "counter.h"
+#include "counter.hpp"
 
 CounterEngine::CounterEngine(std::int64_t initialValue)
-    : _value(initialValue)
-
-
-void CounterEngine::Increment()
+    : value(initialValue)
 {
-    _value = _value + 1;
 }
 
-void CounterEngine::Reset()
+void CounterEngine::increment()
 {
-    _value = 0;
+    value = value + 1;
 }
 
-std::int64_t CounterEngine::GetValue() const
+void CounterEngine::reset()
 {
-    return _value;
+    value = 0;
+}
+
+std::int64_t CounterEngine::get_value() const
+{
+    return value;
 }
 ```
 
-  **3. Register the library and the wrapper type.**
+### 3. Write the callbacks
 
-  Create `library.cpp`. Include the ShardScript authoring headers, the async
-  helper, and your class header. Use `SHARDLIB_GETMETADATA` to identify the
-  library and `SHARDLIB_ENTRYPOINT` to register the namespace, class, field,
-  methods, property, and the async method.
+Create `src/NativeCounter.cpp`. A native callback is a free function that returns `void` and
+takes a `FuncCallState&`. Results are written through the call state, not returned by
+pointer.
 
-// library.cpp
+Start with the slot enum, the handle reader, the constructor, the methods, the property
+getter, and the single release callback:
+
 ```cpp
 #include <ShardScript.hpp>
-#include <shard/runtime/MethodCallState.hpp>
-#include <shard/runtime/NativeAsync.hpp>
-#include <shard/runtime/ObjectInstance.hpp>
-#include <shard/semantic/SymbolBuilder.hpp>
-#include <shard/semantic/SymbolFactory.hpp>
 
-#include "counter.h"
+#include "counter.hpp"
 
 #include <cstdint>
-#include <memory>
+#include <string_view>
 
 using namespace shard;
 
-static FieldSymbol* s_handleField = nullptr;
-
-static CounterEngine* GetCounterEngine(ObjectInstance* self)
+namespace
 {
-    ObjectInstance* handleObj = self->GetField(s_handleField->SlotIndex);
-
-    if (handleObj == nullptr || handleObj == GarbageCollector::NullInstance)
+    // Field slots match the order the fields are registered below.
+    enum CounterSlot : std::uint32_t
     {
-        return nullptr;
-    }
-
-    return reinterpret_cast<CounterEngine*>(handleObj->AsNint());
-}
-
-static ObjectInstance* Counter_IncrementAfterDelay(const CallState& context) noexcept
-{
-    ObjectInstance* self = context.Args[0];
-    std::int64_t milliseconds = context.Args[1]->AsInteger();
-
-    CounterEngine* engine = GetCounterEngine(self);
-    if (engine == nullptr)
-    {
-        return shard::FaultedTask(context, L"Counter has already been disposed.");
-    }
-
-    struct AsyncState
-    {
-        ObjectRef InstanceRef;
-        CounterEngine* Engine = nullptr;
-        std::int64_t Milliseconds = 0;
+        HandleSlot = 0
     };
 
-    std::shared_ptr<AsyncState> state = std::make_shared<AsyncState>();
-    state->InstanceRef = ObjectRef(self);
-    state->Engine = engine;
-    state->Milliseconds = milliseconds;
-
-    return shard::DoValueTask<std::int64_t>(context, [state](shard::AsyncValueScope<std::int64_t> async) mutable
+    // Argument 0 is the receiver for instance members, a constructor and an
+    // accessor; the first declared parameter is argument 1.
+    CounterEngine* counter_engine_of(FuncCallState& state)
     {
-        async.Delay(static_cast<std::uint32_t>(state->Milliseconds), [async, state]() mutable
-        {
-            state->Engine->Increment();
-            async.Complete(state->Engine->GetValue());
-        });
-    });
-}
+        std::uintptr_t raw = state.field(HandleSlot).read_as<std::uintptr_t>();
 
-SHARDLIB_GETMETADATA
+        if (raw == 0)
+        {
+            return nullptr;
+        }
+
+        return reinterpret_cast<CounterEngine*>(raw);
+    }
+
+    void counter_ctor(FuncCallState& state)
+    {
+        std::int64_t initialValue = state.get_integer_argument(1);
+        CounterEngine* engine = new CounterEngine(initialValue);
+
+        // nint is a plain scalar: the collector never follows this pointer and never
+        // frees it. The wrapper owns the allocation from here on.
+        state.field(HandleSlot).write_as<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(engine));
+    }
+
+    void counter_increment(FuncCallState& state)
+    {
+        CounterEngine* engine = counter_engine_of(state);
+
+        if (engine == nullptr)
+        {
+            state.throw_runtime(L"ObjectDisposedException: counter has been released.");
+            return;
+        }
+
+        engine->increment();
+    }
+
+    void counter_reset(FuncCallState& state)
+    {
+        CounterEngine* engine = counter_engine_of(state);
+
+        if (engine == nullptr)
+        {
+            state.throw_runtime(L"ObjectDisposedException: counter has been released.");
+            return;
+        }
+
+        engine->reset();
+    }
+
+    void counter_get_value(FuncCallState& state)
+    {
+        CounterEngine* engine = counter_engine_of(state);
+
+        if (engine == nullptr)
+        {
+            state.throw_runtime(L"ObjectDisposedException: counter has been released.");
+            return;
+        }
+
+        state.set_return_integer(engine->get_value());
+    }
+
+    // Registered for drop, Dispose and close: the only code that frees the engine.
+    // Idempotent, because more than one of those names can reach it for one instance.
+    void counter_release(FuncCallState& state)
+    {
+        FieldView handleField = state.field(HandleSlot);
+        CounterEngine* engine = reinterpret_cast<CounterEngine*>(handleField.read_as<std::uintptr_t>());
+
+        if (engine == nullptr)
+        {
+            return;
+        }
+
+        // Clear the field before freeing so a second call, a reader or a re-entrant
+        // path sees an empty handle instead of a dangling pointer.
+        handleField.write_as<std::uintptr_t>(0);
+        delete engine;
+    }
+}
+```
+
+Four details in that code carry weight:
+
+- **`nint` carries no ownership information.** It is a pointer-sized scalar
+  (`std::uintptr_t`). There is no `isTransient` flag, no collector-managed pointer to hand
+  over, and no case where the runtime frees memory your field points at. Reading and writing
+  the field through `state.field(slot)` and `FieldView` is the whole interaction.
+- **Return immediately after `throw_runtime`.** Raising a fault records it on the frame; it
+  does not stop the C++ function. The `return;` is what ends the handler.
+- **Clearing the handle makes release idempotent.** `close()`, `Dispose()` and `drop` may all
+  run on the same instance. The callback checks for a null handle, clears the field, then
+  deletes.
+- **The release callback is one function under three names.** There is no separate cleanup
+  path to keep in sync.
+
+### 4. Register the library and the wrapper struct
+
+Append the metadata export and the symbol registration to `src/NativeCounter.cpp`. Use
+`SHARDLIB_GETMETADATA` to identify the library and `SHARDLIB_ENTRYPOINT` to register the
+namespace, the `Counter` struct, its field, members and the three release names.
+
+```cpp
+SHARDLIB_GETMETADATA(lib)
 {
     lib.Name        = L"shard.nativecounter";
     lib.Description = L"Tutorial wrapper around a C++ CounterEngine class";
     lib.Version     = L"1.0.0";
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
-    SymbolFactory factory(context.GetSemanticModel().Table.get());
-    GenericTypeSymbol* valueTaskOfInt = factory.GenericType(CLASS_VALUETASK, { { L"T", TYPE_INT } });
+    SymbolTable& table = context.get_semantic_model().get_table();
 
-    SymbolBuilder<NamespaceSymbol> ns(context, L"nativecounter");
+    StructSymbol* voidType = table.get_void_primitive();
+    StructSymbol* intType = table.get_integer_primitive();
+    StructSymbol* nintType = table.get_nint_primitive();
+    StructSymbol* disposable = static_cast<StructSymbol*>(
+        table.get_standard_type(StandardTypes::IDisposable));
 
-    ns.AddClass(L"Counter", ACS_PUBLIC, LINK_INSTANCE, [valueTaskOfInt](SymbolBuilder<ClassSymbol> cls)
+    SymbolBuilder<NamespaceSymbol> counterNamespace(context, L"nativecounter");
+    SymbolBuilder<StructSymbol> counter = counterNamespace.add_struct(L"Counter", LINK_INSTANCE, ACS_PUBLIC);
+
+    // implements() records the contract; the vtable slot is filled by matching the
+    // Dispose method registered below by name and signature.
+    counter.implements(disposable);
+
+    // The single private field holding the native pointer. Slot 0.
+    counter.add_field(L"handle", nintType, LINK_INSTANCE, ACS_PRIVATE);
+
+    // Escape contracts are declared, not inferred: the default for a parameter is
+    // ESC_GLOBAL. This constructor only reads the initial value, so it borrows it.
+    counter.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"initialValue", intType, ESC_BORROW)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_has_unknown_side_effects(true)
+        .set_callback(&counter_ctor);
+
+    counter.add_method(L"increment", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_has_unknown_side_effects(true)
+        .set_callback(&counter_increment);
+
+    counter.add_method(L"reset", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_has_unknown_side_effects(true)
+        .set_callback(&counter_reset);
+
+    counter.add_property(L"value", intType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_has_unknown_side_effects(true)
+        .set_callback(&counter_get_value);
+
+    // One callback registered under drop (the engine finalizer), Dispose (IDisposable)
+    // and close (the idiomatic alias). ESC_BORROW says the callback does not store its
+    // receiver anywhere; leaving the default ESC_GLOBAL would overstate what it does.
+    for (std::wstring_view name : { L"drop", L"Dispose", L"close" })
     {
-        cls.Implements(TRAIT_DISPOSABLE);
-
-        s_handleField = cls.AddField(L"_handle", TYPE_NINT, LINK_INSTANCE, ACS_PRIVATE);
-
-        cls.AddInit()
-            .AddParameter(L"initialValue", TYPE_INT)
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                std::int64_t initialValue = context.Args[1]->AsInteger();
-
-                CounterEngine* engine = new CounterEngine(initialValue);
-                self->SetField(s_handleField->SlotIndex, context.Collector.FromNint(engine, false));
-
-                return self;
-            });
-
-        cls.AddMethod(L"Increment", TYPE_VOID, LINK_INSTANCE)
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                CounterEngine* engine = GetCounterEngine(self);
-
-                if (engine != nullptr)
-                {
-                    engine->Increment();
-                }
-
-                return nullptr;
-            });
-
-        cls.AddMethod(L"Reset", TYPE_VOID, LINK_INSTANCE)
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                CounterEngine* engine = GetCounterEngine(self);
-
-                if (engine != nullptr)
-                {
-                    engine->Reset();
-                }
-
-                return nullptr;
-            });
-
-        cls.AddProperty(L"Value", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC)
-            .AddGetter()
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                CounterEngine* engine = GetCounterEngine(self);
-
-                if (engine == nullptr)
-                {
-                    return context.Collector.FromValue(0);
-                }
-
-                return context.Collector.FromValue(engine->GetValue());
-            });
-
-        cls.AddMethod(L"Dispose", TYPE_VOID, LINK_INSTANCE)
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                ObjectInstance* handleObj = self->GetField(s_handleField->SlotIndex);
-
-                if (handleObj == nullptr || handleObj == GarbageCollector::NullInstance)
-                {
-                    return nullptr;
-                }
-
-                CounterEngine* engine = reinterpret_cast<CounterEngine*>(handleObj->AsNint());
-                if (engine != nullptr)
-                {
-                    delete engine;
-                    self->SetField(s_handleField->SlotIndex, context.Collector.FromNint(nullptr, true));
-                }
-
-                return nullptr;
-            })
-            .IsImplementationOf(TRAIT_DISPOSABLE_Dispose);
-
-        cls.AddMethod(L"IncrementAfterDelay", valueTaskOfInt, LINK_INSTANCE)
-            .AddParameter(L"milliseconds", TYPE_INT)
-            .SetCallback(&Counter_IncrementAfterDelay);
-    });
+        counter.add_method(name, voidType, LINK_INSTANCE, ACS_PUBLIC)
+            .set_instance_escape(ESC_BORROW)
+            .set_mutates_instance(true)
+            .set_has_unknown_side_effects(true)
+            .set_callback(&counter_release);
+    }
 }
 ```
 
-<Info title="Why ObjectRef is needed">
-The asynchronous callback runs later on the event-loop thread, after the synchronous method has
-  returned. Without `ObjectRef`, the managed `Counter`
-  instance could be collected before the delay fires. `ObjectRef` pins the
-  object until the shared state is destroyed.
+<Info>
+`ESC_BORROW` on the receiver means the callback does not store the receiver itself anywhere.
+`ESC_BORROW` on the constructor's `initialValue` parameter means the native code only reads
+that argument during the call. If a member stored one of its parameters into the receiver or
+into a global, it would need `ESC_BOUNDED` or `ESC_GLOBAL` respectively. See
+[`Sink` and Escape Contracts](/library-building/reference/sink-and-escape-contracts).
 </Info>
 
-<Warning title="Production lifetime note">
-This example reads the native handle once before starting the async work and keeps that raw
-  pointer in the shared state. In production code you should also synchronize disposal with pending
-  async operations, for example by reference-counting the native object or by checking a disposal
-  flag under a lock inside the delayed callback.
-</Warning>
+### 5. Add the CMake build script
 
-  **4. Add the CMake build script.**
+The target is an ordinary out-of-tree shared library. It locates the engine through the
+finder module and links the runtime target.
 
-  The target is a normal shared library. Point it at the ShardScript include directory and link the
-  ShardScript runtime library. Adjust `SHARDSCRIPT_ROOT` to match your
-  checkout or install prefix.
+`CMakeLists.txt`:
 
-// CMakeLists.txt
 ```cmake
-cmake_minimum_required(VERSION 3.20)
-project(NativeCounter CXX)
+cmake_minimum_required(VERSION 3.30)
+project("nativecounter.shard" VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(SHARDSCRIPT_ROOT "\${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
-    CACHE PATH "Root of the ShardScript repository or install prefix")
-
-find_library(SHARDSCRIPT_LIB
-    NAMES ShardScript libShardScript
-    PATHS
-        "\${SHARDSCRIPT_ROOT}/build/bin"
-        "\${SHARDSCRIPT_ROOT}/build/bin/Release"
-        "\${SHARDSCRIPT_ROOT}/lib"
-    NO_DEFAULT_PATH
-    REQUIRED
-)
+include(cmake/FindShardScript.cmake)
 
 add_library(native_counter SHARED
-    counter.cpp
-    library.cpp
+    src/counter.cpp
+    src/NativeCounter.cpp
 )
 
-set_target_properties(native_counter PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
+add_library(ShardScript::Runtime SHARED IMPORTED GLOBAL)
+set_target_properties(ShardScript::Runtime PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES
+        "${SHARDSCRIPT_INCLUDE}"
+        "${SHARDSCRIPT_THIRD_PARTY}/string-intern/include"
+    IMPORTED_LOCATION "${SHARDSCRIPT_BIN}/ShardScript.dll"
+    IMPORTED_IMPLIB "${SHARDSCRIPT_IMPLIB}"
 )
 
-target_include_directories(native_counter PRIVATE "\${SHARDSCRIPT_ROOT}/ShardScript/include")
-target_link_libraries(native_counter PRIVATE \${SHARDSCRIPT_LIB})
+target_link_libraries(native_counter PRIVATE ShardScript::Runtime)
+target_include_directories(native_counter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 ```
 
-  **5. Build the shared library.**
+On Linux and macOS, drop `IMPORTED_IMPLIB` and point `IMPORTED_LOCATION` at
+`libShardScript.so` or `libShardScript.dylib` instead. On Windows the imported shared target
+needs both `IMPORTED_LOCATION` (the `.dll`, used at run time) and `IMPORTED_IMPLIB` (the
+`.lib` import library, used at link time).
+
+### 6. Build the shared library
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSHARDSCRIPT_ROOT=../ShardScript
 cmake --build build --parallel
 ```
 
-  The build emits a platform-specific shared library in `build/`:
+The two commands configure a Ninja build in `build/` and then compile it. The build emits a platform-specific shared library in `build/`:
 
-  - Windows: `build/native_counter.dll`
-  - Linux: `build/libnative_counter.so`
-  - macOS: `build/libnative_counter.dylib`
+- Windows: `build/native_counter.dll`
+- Linux: `build/libnative_counter.so`
+- macOS: `build/libnative_counter.dylib`
 
-  **6. Write a ShardScript program that uses the wrapper.**
+### 7. Write a ShardScript program that uses the wrapper
 
-  Create `app.shard`. Use a resource `defer` to ensure
-  `Dispose()` runs when the variable goes out of scope, even if an exception
-  is thrown.
+Create `app.shard`. Import the `stdio` host namespace and the library's `nativecounter`
+namespace. Use a resource `defer` so the compiler runs `drop` (or falls back to
+`IDisposable.Dispose`) when the variable leaves scope, even on an exception path. The
+explicit `close()` call shows the same callback running earlier and the deferred release then
+doing nothing.
 
-// app.shard
+`app.shard`:
+
 ```csharp
 using stdio;
-using async;
 using nativecounter;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
     defer counter: Counter = new Counter(5);
 
-    println("initial: " + counter.Value);
+    println("initial: " + counter.value);
 
-    counter.Increment();
-    counter.Increment();
-    println("after increments: " + counter.Value);
+    counter.increment();
+    counter.increment();
+    println("after increments: " + counter.value);
 
-    counter.Reset();
-    println("after reset: " + counter.Value);
+    counter.reset();
+    println("after reset: " + counter.value);
 
-    delayed: ValueTask<int> = counter.IncrementAfterDelay(50);
-    ValueTask.Wait(delayed);
-    println("after delayed increment: " + delayed.Result);
-
-    println("final value: " + counter.Value);
+    // Frees the C++ object now; the deferred drop at scope exit finds the handle
+    // already cleared and returns without touching it.
+    counter.close();
+    println("released");
 }
 ```
 
-  **7. Run the program.**
+### 8. Run the program
 
-  Load the library with the `-l` flag and pass the path to the shared library
-  you just built.
+Load the library with the `-l` flag and pass the path to the shared library you just built.
 
 ```bash
 # Windows
@@ -385,31 +437,50 @@ shard app.shard -l build/libnative_counter.so
 shard app.shard -l build/libnative_counter.dylib
 ```
 
+<Note>
+The `defer` statement registers the local for deterministic cleanup at scope exit. The
+compiler prefers the type's `drop` method when one is registered and otherwise uses
+`IDisposable::Dispose()`. Either way the release callback runs once; because the handle field
+is cleared before the native object is freed, the second entry point is a no-op. See
+[`drop` and `weak`](/syntax/resource-management/drop-and-weak).
+</Note>
+
 ## Expected Output
 
-  The program creates the counter, exercises synchronous methods, awaits one delayed increment, and
-  prints the values in order. The resource defer guarantees `Dispose()` runs
-  at scope exit, releasing the native `CounterEngine` allocation.
+The program creates the counter through the native constructor, reads and changes the value
+through the registered property and methods, releases the handle explicitly, and then exits
+the block. The deferred cleanup finds an empty handle and does nothing.
 
 ```text
 initial: 5
 after increments: 7
 after reset: 0
-after delayed increment: 1
-final value: 1
+released
 ```
 
 <Tip title="Success criteria">
-If you see the sequence above, the library compiled, the runtime resolved the two exported
-  symbols, the `_handle` field stored the native pointer, and the async
-  callback kept the wrapper alive long enough to complete.
+If you see the sequence above, the library compiled, the runtime resolved both exported
+symbols, the `handle` field stored the native pointer, each callback read the receiver's
+field, `close` freed the allocation once, and the deferred `drop` safely found the handle
+already cleared.
 </Tip>
+
+<Warning title="Sharing the wrapper across async work">
+This tutorial is entirely synchronous. If you add a native async method that keeps working
+after its callback returns, the wrapper object needs a counted claim to survive until the
+continuation runs: take a `Heaped<ObjectInstance>` holder (`state.heaped(receiver)` or an
+explicit `Heaped<ObjectInstance>` constructor) and keep it in the native work state. A
+`ScopedPin` ends with the call; a raw `ObjectInstance` or a `FieldView` must not outlive
+the callback. The release callback itself should still clear the handle before freeing, and
+should synchronise with pending work so the native object is not deleted while an operation
+still uses it. See [Async Native Methods](/library-building/how-to/async-await-native).
+</Warning>
 
 ## What's next?
 
-  - Add a setter to the `Value` property by calling  `AddSetter()` on the property symbol.
-  - Replace the raw pointer with a reference-counted native object so disposal is safe while async callbacks are pending.
-  - Add cancellation support by accepting a `CancellationToken` in  `IncrementAfterDelay` and checking it inside the delayed callback.
-  - Study `system/socket.shard.cpp` and  `system/filesystem.shard.cpp` for larger examples of  `ObjectRef`, async I/O, and cross-library symbol lookups.
-  - Review `library-building/native-handles-and-object-lifetime` for the full lifetime model behind wrappers.
-  - See `library-building/async-await-native` for more async patterns.
+- Read [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime) for the full lifetime model behind handle wrappers.
+- Replace the single `int64_t` with a reference-counted native object or a lock so an async operation can still use it after `close()` is called.
+- Add a setter to the `value` property with `.add_setter(ACS_PUBLIC)` and a callback that declares `set_mutates_instance(true)` and `ESC_BORROW`.
+- Review [Working with Fields](/library-building/how-to/working-with-fields) for `FieldView`, `state.store_field` and the claim rules around storing references in fields.
+- Read [`FuncCallState`](/library-building/reference/func-call-state) for the full set of argument getters, return setters, `throw_runtime` and `try_invoke_*` helpers.
+- Work through [Async Native Methods](/library-building/how-to/async-await-native) when the wrapper needs to stay alive across an `AsyncToken` or a timer callback.

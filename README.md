@@ -1,55 +1,37 @@
-# Mintlify Starter Kit
+# ShardScript Documentation
 
-Use the starter kit to get your docs deployed and ready to customize.
+Source for the [ShardScript](https://github.com/Rikitav/ShardScript) documentation site, built with [Mintlify](https://mintlify.com).
 
-Click the green **Use this template** button at the top of this repo to copy the Mintlify starter kit. The starter kit contains examples with
+## Repository layout
 
-- Guide pages
-- Navigation
-- Customizations
-- API reference pages
-- Use of popular components
+- `docs.json` — site theme and navigation.
+- `getting-started/` — installation, language philosophy, CLI/REPL, first program, building from source, and runtime architecture.
+- `syntax/` — language reference (fundamentals, control flow, object-oriented, functional, async, resource management).
+- `library-building/` — native C++ library authoring: concepts, tutorials, how-to guides, and reference.
+- `implementation-details/` — compiler pipeline, bytecode, virtual machine, and event loop internals.
+- `related-projects/` — official projects and community showcase.
+- `stdlib/` — standard library pages. **Currently unpublished**: the tab is removed from `docs.json` until the standard library is ready for release.
 
-**[Follow the full quickstart guide](https://starter.mintlify.com/quickstart)**
+## Local development
 
-## AI-assisted writing
-
-Set up your AI coding tool to work with Mintlify:
+Install the [Mintlify CLI](https://www.npmjs.com/package/mint):
 
 ```bash
-npx skills add https://mintlify.com/docs
-```
-
-This command installs Mintlify's documentation skill for your configured AI tools like Claude Code, Cursor, Windsurf, and others. The skill includes component reference, writing standards, and workflow guidance.
-
-See the [AI tools guides](/ai-tools) for tool-specific setup.
-
-## Development
-
-Install the [Mintlify CLI](https://www.npmjs.com/package/mint) to preview your documentation changes locally. To install, use the following command:
-
-```
 npm i -g mint
 ```
 
-Run the following command at the root of your documentation, where your `docs.json` is located:
+Run the dev server from this repository root (where `docs.json` lives):
 
-```
+```bash
 mint dev
 ```
 
-View your local preview at `http://localhost:3000`.
+The preview is available at `http://localhost:3000`.
 
-## Publishing changes
+## Publishing
 
-Install our GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app) to propagate changes from your repo to your deployment. Changes are deployed to production automatically after pushing to the default branch.
+Pushes to the default branch are deployed automatically through the Mintlify GitHub app.
 
-## Need help?
+## Contributing
 
-### Troubleshooting
-
-- If your dev environment isn't running: Run `mint update` to ensure you have the most recent version of the CLI.
-- If a page loads as a 404: Make sure you are running in a folder with a valid `docs.json`.
-
-### Resources
-- [Mintlify documentation](https://mintlify.com/docs)
+Read [`AGENTS.md`](./AGENTS.md) before adding or editing pages — it defines the Diátaxis article templates, code formatting rules, and MDX conventions used throughout the site.

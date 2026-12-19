@@ -1,15 +1,15 @@
 ---
 title: Fields and Properties
-description: Store and expose state in a ShardScript v0.7.0 struct — fields, arrow properties, indexers, auto accessors, the field keyword, and static or weak members.
+description: "Store and expose state in a ShardScript v0.7.0 struct: fields, arrow properties, indexers, auto accessors, the field keyword, and static or weak members."
 ---
 
 ## Summary
 
-A **field** is a named typed slot on a struct. A **property** (`Name -> Type`) and an **indexer** (`Name[arguments] -> Type`) are accessor pairs — `get` and `set` — that read and write state, with the keyword `field` naming the property's backing store and `value` naming the incoming value in a setter. Fields and properties are instance members unless marked `static`, `weak` marks a reference field the collector does not trace, and `public` and `private` are the only access modifiers the compiler records.
+A field is a named typed storage location on a struct. A property (`Name -> Type`) and an indexer (`Name[arguments] -> Type`) are accessor pairs (`get` and `set`) that read and write state, with the keyword `field` naming the property's backing store and `value` naming the incoming value in a setter. Fields and properties are instance members unless marked `static`, `weak` marks a reference field that does not keep its target alive, and `public` and `private` are the only access modifiers that have an effect.
 
 ## Syntax
 
-A field declares a typed slot, optionally with an initializer expression:
+A field declares a typed storage location, optionally with an initializer expression:
 
 ```csharp
 [access] [static] [weak] Name: Type;
@@ -25,7 +25,7 @@ A property declares at least one accessor after `-> Type`. Each accessor is a se
 [access] [static] Name -> Type { get; set; } = expression;
 ```
 
-An indexer takes a bracketed parameter list and reaches its storage through an explicit field or a computation, because its accessors always have bodies:
+An indexer takes a bracketed parameter list and reaches its storage through an explicit field or a computation, because its accessors require bodies:
 
 ```csharp
 [access] [static] Name[first: Type, ...] -> Type
@@ -59,11 +59,11 @@ Declarations take no arguments. The modifiers and the accessor parts change how 
 
 | Part | Applies to | Meaning |
 | --- | --- | --- |
-| `public` | field, property, indexer | Recorded as accessible outside the declaring struct. |
+| `public` | field, property, indexer | Accessible outside the declaring struct. |
 | `private` | field, property, indexer | The default when no access modifier is written. |
 | `static` | field, property, indexer | The member belongs to the type and is reached through the type name. |
-| `weak` | field | The field does not keep its target alive; the collector does not trace it. |
-| `protected`, `internal` | any | Parsed, then ignored. |
+| `weak` | field | The field does not keep its target alive. |
+| `protected`, `internal` | any | Accepted, then ignored. |
 | `get` | property, indexer | Read accessor. It returns the declared type. |
 | `set` | property, indexer | Write accessor. The incoming value is the implicit parameter `value`. |
 | `field` | property accessor body | Refers to the property's backing field. |
@@ -73,7 +73,7 @@ Declarations take no arguments. The modifiers and the accessor parts change how 
 
 | Access | Result |
 | --- | --- |
-| Field read | The value stored in the slot, typed as the field's declared type. |
+| Field read | The value stored in the field, typed as the field's declared type. |
 | Property read | The getter's result, typed as the property's declared type. |
 | Property write | No value. The setter receives the new value as `value`. |
 | Indexer read | The getter's result for the given index arguments. |
@@ -81,50 +81,50 @@ Declarations take no arguments. The modifiers and the accessor parts change how 
 
 ## Exceptions / Errors
 
-- **Colon instead of arrow** — writing a property as `Name: Type { get; set; }` (field syntax followed by accessors) reports `Expected ';'` and then `Unexpected token in struct body`. Properties are declared with `->`.
-- **No accessor** — a property with an empty accessor list reports `Property must have at least one accessor (get or set)`; an indexer without accessors reports `Indexer must have at least one accessor (get or set)`.
-- **Duplicate accessor** — repeating `get` or `set` reports `Duplicate 'get' accessor` or `Duplicate 'set' accessor`.
-- **Read without a getter** — reading a write-only property reports `Property 'Value' does not have a get accessor`.
-- **Write without a setter** — assigning a property that declares only a `get` accessor reports `property without a setter is not yet supported by the code generator`.
-- **`field` outside a property** — using the keyword in an indexer accessor, a method, or a field reports `Keyword 'field' can only be used in property accessors`.
-- **`this` in a field initializer** — field initializers are bound outside any instance body, so `this` reports `Symbol 'this' not found in current scope`.
-- **Member outside a struct** — a property declared at file scope reports `Properties cannot be declared outside of Structures`.
-- **Interface bodies** — an accessor with a body inside an interface reports `Accessor should not have a Body, as it's declared inside interface`, and a property initializer there reports `Property should not have an initializer, as it's declared inside interface`.
-- **Instance versus static access** — reaching an instance member through the type reports `Cannot access instance field 'Box.Value' from type context` or `Cannot access instance property 'Prop' from type context`; reaching a static member through an instance reports `Cannot access static field 'Box.Count' from instance reference` or `Cannot access static property 'Prop' from instance reference`.
-- **Uninitialized reference field** — a reference-typed field whose slot was never assigned holds `null`; the first member access through it raises `NullReferenceException` at run time.
+- **Colon instead of arrow.** Writing a property as `Name: Type { get; set; }` (field syntax followed by accessors) reports `Expected ';'` and then `Unexpected token in struct body`. Properties are declared with `->`.
+- **No accessor.** A property with an empty accessor list reports `Property must have at least one accessor (get or set)`; an indexer without accessors reports `Indexer must have at least one accessor (get or set)`.
+- **Duplicate accessor.** Repeating `get` or `set` reports `Duplicate 'get' accessor` or `Duplicate 'set' accessor`.
+- **Read without a getter.** Reading a write-only property reports `Property 'Value' does not have a get accessor`.
+- **Write without a setter.** Assigning a property that declares only a `get` accessor reports `property without a setter is not yet supported by the code generator`.
+- **`field` outside a property.** Using the keyword in an indexer accessor, a method, or a field reports `Keyword 'field' can only be used in property accessors`.
+- **`this` in a field initializer.** Field initializers run outside any instance body, so `this` reports `Symbol 'this' not found in current scope`.
+- **Member outside a struct.** A property declared at file scope reports `Properties cannot be declared outside of Structures`.
+- **Interface bodies.** An accessor with a body inside an interface reports `Accessor should not have a Body, as it's declared inside interface`, and a property initializer there reports `Property should not have an initializer, as it's declared inside interface`.
+- **Instance versus static access.** Reaching an instance member through the type reports `Cannot access instance field 'Box.Value' from type context` or `Cannot access instance property 'Prop' from type context`; reaching a static member through an instance reports `Cannot access static field 'Box.Count' from instance reference` or `Cannot access static property 'Prop' from instance reference`.
+- **Uninitialized reference field.** A reference-typed field that has not been assigned holds `null`; the first member access through it raises `NullReferenceException` at run time.
 
 ## Remarks
 
-**Where field state lives.** Each instance carries its fields in a payload whose layout `LayoutGenerator` derives from a `TypeShape`. A field read is `LOADFIELD` with a slot index resolved at compile time; a write is `STOREFIELD` or, when the emitter can prove the case, a specialized `SET_FIELD_SCALAR`, `INIT_FIELD_PTR`, `SET_FIELD_NULL`, or `SET_FIELD_PTR`, which skips the generic reference-counting probe. Static state lives in a process-wide static store keyed by the field and the resolved type shape, reached with `LOADSTATICFIELD` and `STORESTATICFIELD`.
+**Instance and static state.** Every instance carries its own copy of the instance fields; a static field belongs to the type and is shared by all its instances. Reading or writing a field is direct and does not allocate. Static state is reached through the type name only.
 
-**Placement.** An instance that does not escape may be built directly in a frame slot instead of a slab allocation (`PlacementVerdict::Stack`) or in the caller's return buffer (`PlacementVerdict::ReturnSlot`). Field offsets come from the type shape either way, so placement never changes observable behavior.
+**Storage is invisible.** Where the fields of a new instance are stored is an optimization the language does not expose: when an instance cannot escape the function that creates it, the runtime may avoid a heap allocation. Either way an instance behaves as a reference, and storage does not change observable behavior.
 
-**Field initializers.** `Name: Type = expression;` is emitted at the start of every constructor of the struct — the explicit ones and the synthesized parameterless one — in declaration order, before the constructor body runs. An initializer may name another field without qualification (`public B: int = A + 1;`); because initializers run in declaration order, a field declared later still holds its default value at that moment. `this` and the constructor's parameters are not in scope: both report `Symbol 'this' not found in current scope` and `Symbol 'x' not found in current scope`.
+**Field initializers.** `Name: Type = expression;` runs at the start of every constructor of the struct (the explicit ones and the synthesized parameterless one), in declaration order, before the constructor body runs. An initializer may name another field without qualification (`public B: int = A + 1;`); because initializers run in declaration order, a field declared later still holds its default value at that moment. `this` and the constructor's parameters are not in scope: both report `Symbol 'this' not found in current scope` and `Symbol 'x' not found in current scope`.
 
-**Auto properties and the backing field.** When a property has at least one semicolon-only accessor, the compiler declares a hidden field to hold the value: the property name wrapped in angle brackets with the suffix `k__BackingField`. A semicolon accessor is emitted as a load or store of that field, so `{ get; set; }` behaves like a plain field with a method call around it. Accessors written with bodies or with `=>` are emitted from their own code, and `field` inside them resolves to the same hidden field.
+**Auto properties.** Accessors written as just `get;` and `set;` store their value automatically, as if a private field backed the property; `{ get; set; }` therefore behaves like a plain field. Accessors written with bodies or with `=>` define their own behavior, and `field` inside them refers to that same automatic backing store.
 
-**The `field` keyword.** `field` is usable only inside a property accessor — not in an indexer accessor, a method, or a field initializer. It refers to the property's backing field, which is created on first use if the property does not already have one, and it works in both instance and `static` accessors.
+**The `field` keyword.** `field` is usable only inside a property accessor, not in an indexer accessor, a method, or a field initializer. It refers to the property's backing store, which exists even if the property declares no explicit backing field, and it works in both instance and `static` accessors.
 
-**Read-only state.** A semicolon-only getter (`Name -> Type { get; }`) receives no setter, so the property cannot be assigned — not even from a constructor — and its initializer is not emitted either. Declare a private field and expose it with a getter that has a body, as in `public Area -> int { get => this.width * this.height; }`.
+**Read-only state.** A semicolon-only getter (`Name -> Type { get; }`) receives no setter, so the property cannot be assigned (not even from a constructor), and its initializer has no effect either. Declare a private field and expose it with a getter that has a body, as in `public Area -> int { get => this.width * this.height; }`.
 
-**Indexers.** An indexer's setter receives its declared index parameters first and `value` last, which matches the call-site layout. Indexer accessors always need a body: `Item[index: int] -> int { get; set; }` is accepted by the analyzer but has no storage to synthesize over, so the accessors must read and write a declared field or a computed expression — a semicolon-only indexer accessor fails when it is used.
+**Indexers.** An indexer's setter receives its declared index parameters first and `value` last, so a setter for `Item[row: int, column: int]` is called with `row`, then `column`, then the assigned value in `value`. Indexer accessors need a body: `Item[index: int] -> int { get; set; }` is accepted by the compiler but has no backing storage, so the accessors must read and write a declared field or a computed expression. A semicolon-only indexer accessor fails when it is used.
 
 **Static members are reached through the type.** `Settings.Limit` and `Settings.Level` name static storage; the type-qualified form is the only valid one, since a static member cannot be reached through an instance reference. Static properties and their accessors receive no receiver.
 
-**Accessibility.** The compiler records `public` (the conventional modifier) and `private` (the default). `protected` and `internal` are parsed and then dropped. Method calls enforce the recorded accessibility; field and property reads and writes through an instance are currently not rejected, so `public` on a field documents intent rather than constraining callers.
+**Accessibility.** `public` and `private` are the modifiers that affect visibility; `protected` and `internal` are accepted but have no effect. Method calls enforce `private`; field and property reads and writes through an instance are currently not rejected, so `public` on a field documents intent rather than constraining callers.
 
-**Weak fields.** `weak` marks a reference field whose target the collector does not trace — it neither keeps the target alive nor counts as a reference — which is the tool for a reference cycle that would otherwise leak. Declare the type as nullable (`Target: Child?`) because the target may be gone. See [Drop and Weak](/syntax/resource-management/drop-and-weak).
+**Weak fields.** `weak` marks a reference field that does not keep its target alive: the target can be reclaimed even while the field points at it, which is the tool for a reference cycle that would otherwise leak. Declare the type as nullable (`Target: Child?`) because the target may be gone. See [Drop and Weak](/syntax/resource-management/drop-and-weak).
 
-<Warning title="Static field initializers are not emitted">
-A static field may be written with an initializer, and the expression is type-checked, but the current code generator emits initializers only for instance fields. A static slot therefore holds its default value (`0`, `false`, or `null`) until your code assigns it. Assign static state from a static method or from `Main`.
+<Warning title="Static field initializers are not applied">
+A static field may be written with an initializer, and the expression is type-checked, but initializers currently take effect only for instance fields. A static field therefore holds its default value (`0`, `false`, or `null`) until your code assigns it. Assign static state from a static method or from `Main`.
 </Warning>
 
-<Warning title="Property initializers are not emitted">
-`Name -> Type { get; set; } = expression;` parses, but the expression is not emitted and is not checked against the property type, so the backing field keeps its default value. Assign the property from a constructor instead.
+<Warning title="Property initializers are not applied">
+`Name -> Type { get; set; } = expression;` parses, but the expression has no effect and is not checked against the property type, so the backing store keeps its default value. Assign the property from a constructor instead.
 </Warning>
 
 <Warning title="A static property needs explicit accessor bodies">
-Write a `static` property with `get => field;` / `set => field = value;`, or over a hand-written static field. A `static` property declared as `{ get; set; }` compiles but fails when first used, because the code generator does not lay out the synthesized static backing field.
+Write a `static` property with `get => field;` / `set => field = value;`, or over a hand-written static field. A `static` property declared as `{ get; set; }` compiles but fails when first used, because automatic backing storage currently works only for instance properties.
 </Warning>
 
 ## Examples
@@ -343,14 +343,14 @@ func Main() -> void
 
 ## See also
 
-- [Structs](/syntax/object-oriented/structs) — the type that declares fields and properties.
-- [Constructors](/syntax/object-oriented/constructors) — where field initializers run and instance state is set.
-- [Methods](/syntax/object-oriented/methods) — behavior that operates on the state behind these members.
-- [Interfaces](/syntax/object-oriented/interfaces) — property and indexer contracts a struct can implement.
-- [Nullability](/syntax/fundamentals/nullability) — `T?`, `nil`, and flow-sensitive narrowing for fields that may be empty.
-- [Drop and Weak](/syntax/resource-management/drop-and-weak) — `weak` fields and finalizers in depth.
-- [Garbage Collection](/syntax/resource-management/garbage-collection) — how field references are traced and counted.
-- [Bytecode](/implementation-details/bytecode) — `LOADFIELD`, `STOREFIELD`, and the specialized field-write opcodes.
+- [Structs](/syntax/object-oriented/structs): the type that declares fields and properties.
+- [Constructors](/syntax/object-oriented/constructors): where field initializers run and instance state is set.
+- [Methods](/syntax/object-oriented/methods): behavior that operates on the state behind these members.
+- [Interfaces](/syntax/object-oriented/interfaces): property and indexer contracts a struct can implement.
+- [Nullability](/syntax/fundamentals/nullability): `T?`, `nil`, and flow-sensitive narrowing for fields that may be empty.
+- [Drop and Weak](/syntax/resource-management/drop-and-weak): `weak` fields and finalizers in depth.
+- [Garbage Collection](/syntax/resource-management/garbage-collection): how field references are traced and counted.
+- [Bytecode](/implementation-details/bytecode): the instructions the compiler produces for field access.
 
 ## Source
 

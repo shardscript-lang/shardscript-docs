@@ -10,10 +10,10 @@ how it is released, and how the wrapper object itself stays alive long enough to
 ## Summary
 
 Store the native pointer in an instance field of type `nint`. `nint` is a plain scalar, so
-the collector never follows or frees it — your library owns the pointer, allocates it and
-releases it. Release it from a single idempotent callback registered under three names —
+the collector does not follow or free it: your library owns the pointer, allocates it and
+releases it. Release it from a single idempotent callback registered under three names,
 `drop` (the script-visible finalizer), `Dispose` (the deterministic path) and `close` (the
-idiomatic alias) — all with `ESC_BORROW`. A `ScopedPin` protects a value only inside the
+idiomatic alias), all with `ESC_BORROW`. A `ScopedPin` protects a value only inside the
 current call; across an asynchronous continuation, hold the receiver in
 `Heaped<ObjectInstance>` instead.
 
@@ -26,7 +26,7 @@ with each other:
   wrapper does not close the file descriptor, free the C++ object, or unregister the callback.
 - **Finalization is not deterministic.** Even with a `drop` finalizer registered, the
   collector runs it whenever reclamation happens. Script code that needs the socket closed
-  *now* — before it opens a replacement, before the process exits, on a failure path — cannot
+  *now* (before it opens a replacement, before the process exits, on a failure path) cannot
   wait for that.
 - **The wrapper can outlive its frame.** A receiver captured by a libuv timer, an
   `AsyncToken`, or a thread-pool continuation is no longer reachable from the frame that
@@ -39,10 +39,7 @@ The pattern below answers all three with one callback, one field and one ownersh
 
 ### `nint` is a scalar, not a box
 
-`nint` is the engine's pointer-sized integer (`std::uintptr_t`). It is an inline primitive:
-there is no box, no header, and no flag telling the collector how to treat the pointer.
-Pre-v0.7 code wrapped handles with a `FromNint(ptr, isTransient)` helper and a `TYPE_NINT`
-field type; both are gone, and with them the entire question of "transient or managed".
+`nint` is the engine's pointer-sized integer (`std::uintptr_t`). It is an inline primitive: it is not boxed, and the collector does not follow or free the pointer it holds. Pre-v0.7 code wrapped handles with a `FromNint(ptr, isTransient)` helper and a `TYPE_NINT` field type; both are gone, and with them the entire question of "transient or managed".
 
 A handle field is declared like any other field, and read and written as a
 `std::uintptr_t`:
@@ -55,18 +52,18 @@ std::uintptr_t raw = state.field(HandleSlot).read_as<std::uintptr_t>();
 
 `FieldView::write_as<std::uintptr_t>` writes a pointer cell directly, and
 `read_as<std::uintptr_t>` is backed by `ObjectInstance::as_nint()`. Both are on the safe
-`libframework` path — there is no reason to reach for `ObjectInstance::get_field` /
+`libframework` path, so there is no reason to reach for `ObjectInstance::get_field` /
 `set_field` here.
 
 Because the pointer is opaque to the collector, every rule about the *native* memory is
 yours: allocate it in the constructor, dereference it only after a null check, and free it
-exactly once from the cleanup callback. Never store a script object inside the native
-payload — the collector does not scan it, and it will not keep that object alive.
+exactly once from the cleanup callback. Do not store a script object inside the native
+payload: the collector does not scan it, and it will not keep that object alive.
 
 ### One callback, three names
 
 Register the same handler for `drop`, `Dispose` and `close`. The body must be idempotent,
-because more than one of them can be reached for the same instance — a `defer` and an
+because more than one of them can be reached for the same instance, such as a `defer` and an
 explicit `Dispose()` call, a `drop` after an explicit `close()`, or a re-entrant cleanup path:
 
 ```cpp
@@ -109,7 +106,7 @@ namespace
 }
 ```
 
-Register the constructor, the field and the three names — and implement `IDisposable` so
+Register the constructor, the field and the three names, and implement `IDisposable` so
 script code can release the resource deterministically:
 
 ```cpp
@@ -144,13 +141,12 @@ StructSymbol* register_timer(CompilationContext& context, NamespaceSymbol* ns)
 
 Three details in that snippet carry weight:
 
-- `implements(disposable)` records the contract only. The vtable slot is filled by matching
-  name and signature, so `Dispose` must genuinely be registered — an omitted member leaves a
-  null slot that fails at dispatch time, not at registration.
+- `implements(disposable)` records the contract only. The call target is resolved by matching
+  name and signature, so `Dispose` must be registered; an omitted member fails
+  when script code calls it, not at registration.
 - `ESC_BORROW` on the receiver says the cleanup callback does not store its receiver
   anywhere. Nothing in the body escapes, so nothing stronger is warranted; leaving the
-  default `ESC_GLOBAL` would overstate what the method does and cost callers placement
-  freedom.
+  default `ESC_GLOBAL` would overstate what the method does and cost callers an allocation.
 - `set_mutates_instance(true)` reflects the handle clear. Effects are declared, not inferred:
   the default effect summary is all-false.
 
@@ -158,14 +154,13 @@ Three details in that snippet carry weight:
 
 | Name | Reached by | Runs |
 | --- | --- | --- |
-| `drop` | The engine, as the type's finalizer | Stack-placed locals at scope exit or on rebinding; heap instances when the collector reclaims them. At most once per object — the header is marked `FINALIZED` before the callback runs |
+| `drop` | The engine, as the type's finalizer | At scope exit for a local, or when the runtime reclaims the instance. At most once per object |
 | `Dispose` | Script code: an explicit call, or a `defer` that falls back to `IDisposable` | When the caller says so |
 | `close` | Script code, as the idiomatic alias | When the caller says so |
 
-On `defer x: T = expr;`, the compiler prefers `drop` — running it deterministically at scope
-exit even when the value is heap-placed — and falls back to `IDisposable::Dispose()`. So a
-`defer` on your wrapper is a deterministic release either way, provided the callback is
-idempotent.
+On `defer x: T = expr;`, the compiler prefers `drop`, running it deterministically at scope
+exit, and falls back to `IDisposable::Dispose()`. So a `defer` on your wrapper is a
+deterministic release either way, provided the callback is idempotent.
 
 <Warning>
 Static fields get no automatic `drop`. A native resource parked in a static field is released
@@ -176,8 +171,8 @@ the async runtime, or release it explicitly at VM shutdown.
 ### Keeping the wrapper alive across async work
 
 A `ScopedPin` is a LIFO guard bound to one stack frame, so it is gone as soon as the handler
-returns — exactly when asynchronous work is still pending. Ownership that must cross the call
-boundary needs a counted claim:
+returns, which is exactly when asynchronous work is still pending. Ownership that must cross
+the call boundary needs a counted claim:
 
 - `state.heaped(receiver)` returns a move-only `Heaped<ObjectInstance>`. It retains a
   heap-backed value, or copies a frame-resident one onto the heap first, and releases the
@@ -186,10 +181,10 @@ boundary needs a counted claim:
 - `collector.add_root` / `remove_root` covers the cases a `Heaped` holder cannot: rooting a
   task state or a receiver kept inside a C struct that has no C++ destructor to run.
 - Native async state registered with the async runtime belongs in a
-  `NativeAsyncResource`, whose destructor runs at VM teardown — the place to fail
+  `NativeAsyncResource`, whose destructor runs at VM teardown, which is the place to fail
   still-pending `AsyncToken`s.
 
-Never retain `FuncCallState`, its frame, a `FieldView`, a `Borrowed<T>` or a
+Do not retain `FuncCallState`, its frame, a `FieldView`, a `Borrowed<T>` or a
 `std::wstring_view` past the return of your handler. The async how-to walks through the
 `AsyncFuncCallState` / `AsyncToken` side of this in full.
 
@@ -243,6 +238,8 @@ func Main() -> void
 }
 ```
 
+The compiler runs `drop` at that closing brace, so the handle is released deterministically.
+
 ## Key ideas
 
 **One field, one callback, three names.** The field stores the pointer; `timer_close` is the
@@ -261,7 +258,7 @@ state the rest of the class can check.
 schedule. `Dispose` (and `close`) are what script code calls when the timing matters, and
 `defer` binds them to scope exit.
 
-**Count the receiver, not the handle.** The native pointer needs no counting — it is not a
+**Count the receiver, not the handle.** The native pointer needs no counting: it is not a
 script object. The *wrapper* does, as soon as anything outlives the call.
 
 ## When to use
@@ -277,7 +274,7 @@ script object. The *wrapper* does, as soon as anything outlives the call.
 
 - The value is a plain number with no cleanup. Use `int` or `long`; `nint` is for
   pointers.
-- Another library owns the resource. Store nothing — do not release a handle you do not own.
+- Another library owns the resource. Store nothing and do not release a handle you do not own.
 - The object is only needed for the duration of one synchronous callback. The caller's frame
   already keeps it alive; adding a pin or a `Heaped` holder only costs a count.
 - The resource is purely managed. The standard-library libraries are not documented yet, so
@@ -285,11 +282,11 @@ script object. The *wrapper* does, as soon as anything outlives the call.
 
 ## Related articles
 
-- [Garbage Collection Rules for Native Libraries](/library-building/concepts/garbage-collection-rules) — pinning across allocations, `EscapeContract`, `Sink` claims and cycle handling.
-- [What a Native Library Is](/library-building/concepts/native-library-overview) — metadata, loading and the registration/callback split.
-- [Design Best Practices](/library-building/concepts/design-best-practices) — naming, file layout and library shape.
-- [Async Native Methods](/library-building/how-to/async-await-native) — `AsyncFuncCallState`, `AsyncToken` and `NativeAsyncResource`.
-- [`FuncCallState`](/library-building/reference/func-call-state) — `field`, `store_field`, `heaped`, `throw_runtime` and the views.
-- [`Sink` and Escape Contracts](/library-building/reference/sink-and-escape-contracts) — the claims that make storing a value safe or impossible.
-- [Object Lifetime](/syntax/resource-management/object-lifetime) — where the script side's ownership rules come from.
-- [`drop` and `weak`](/syntax/resource-management/drop-and-weak) — finalizers and cycle breaking in ShardScript.
+- [Garbage Collection Rules for Native Libraries](/library-building/concepts/garbage-collection-rules): pinning across allocations, `EscapeContract`, `Sink` claims and cycle handling.
+- [What a Native Library Is](/library-building/concepts/native-library-overview): metadata, loading and the registration/callback split.
+- [Design Best Practices](/library-building/concepts/design-best-practices): naming, file layout and library shape.
+- [Async Native Methods](/library-building/how-to/async-await-native): `AsyncFuncCallState`, `AsyncToken` and `NativeAsyncResource`.
+- [`FuncCallState`](/library-building/reference/func-call-state): `field`, `store_field`, `heaped`, `throw_runtime` and the views.
+- [`Sink` and Escape Contracts](/library-building/reference/sink-and-escape-contracts): the claims that make storing a value safe or impossible.
+- [Object Lifetime](/syntax/resource-management/object-lifetime): where the script side's ownership rules come from.
+- [`drop` and `weak`](/syntax/resource-management/drop-and-weak): finalizers and cycle breaking in ShardScript.

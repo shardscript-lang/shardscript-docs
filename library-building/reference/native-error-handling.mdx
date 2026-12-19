@@ -1,0 +1,286 @@
+---
+title: Native Error Handling
+description: Reporting errors from ShardScript native C++ callbacks with throw_runtime, throw_argument_null, throw_argument_out_of_range, and propagate, plus the built-in RuntimeException and UndefinedBehaviour types in v0.7.0.
+---
+
+## Summary
+
+Native library callbacks report errors to managed code through the `FuncCallState` they receive. Four members raise or forward a managed exception: `throw_runtime(message)` for a generic failure, `throw_argument_null(message)` and `throw_argument_out_of_range(message)` for the two standard argument faults, and `propagate(exception)` to forward an existing managed exception object. The runtime raises these on the callback's frame, and script code catches them with `try`/`catch` or lets them propagate. The virtual machine's own entry points, `raise_runtime_exception`, `build_runtime_exception`, and `raise_exception`, are the lower-level operations those members call.
+
+## Syntax
+
+Declared on `FuncCallState` in `<shard/libframework/FuncCallState.hpp>`:
+
+```cpp
+namespace shard
+{
+    class FuncCallState
+    {
+    public:
+        void propagate(ObjectInstance exception);
+        void throw_runtime(std::wstring_view message);
+        void throw_argument_null(std::wstring_view message);
+        void throw_argument_out_of_range(std::wstring_view message);
+    };
+}
+```
+
+Declared on `VirtualMachine` in `<shard/runtime/VirtualMachine.hpp>`:
+
+```cpp
+namespace shard
+{
+    class VirtualMachine
+    {
+    public:
+        ObjectInstance build_runtime_exception(std::wstring_view message);
+        void raise_runtime_exception(std::wstring_view message);
+        void raise_exception(ObjectInstance exception);
+    };
+}
+```
+
+A native method that can raise these faults should also declare it for the compiler's effect check:
+
+```cpp
+SymbolBuilder<MethodSymbol>& set_may_throw(bool value = true);
+SymbolBuilder<MethodSymbol>& set_throws_type(StructSymbol* type);
+```
+
+## Parameters / Arguments
+
+| Member | Parameter | Description |
+| --- | --- | --- |
+| `throw_runtime` | `message` | Wide message stored in the `message` property of a new `RuntimeException`. |
+| `throw_argument_null` | `message` | Message for a new `RuntimeException` whose message is prefixed `ArgumentNullException: `. |
+| `throw_argument_out_of_range` | `message` | Message for a new `RuntimeException` whose message is prefixed `ArgumentOutOfRangeException: `. |
+| `propagate` | `exception` | An existing managed exception object to raise on the callback's frame. |
+| `VirtualMachine::build_runtime_exception` | `message` | Creates a `RuntimeException` with the message and the current stack trace, without raising it. |
+| `VirtualMachine::raise_runtime_exception` | `message` | Builds a `RuntimeException` and raises it on the current frame. |
+| `VirtualMachine::raise_exception` | `exception` | Raises an existing exception object on the current frame. |
+
+## Returns
+
+All four `FuncCallState` members return `void`. `build_runtime_exception` returns the new `RuntimeException` as an `ObjectInstance`. `raise_runtime_exception` and `raise_exception` return `void`; the raise is recorded on the callback's frame and delivered to the script caller when the callback returns.
+
+## Exceptions / Errors
+
+- **`throw_argument_null` and `throw_argument_out_of_range` do not create distinct exception types.** Both call `throw_runtime` with a prefixed message, so the raised object is a `RuntimeException`. A catch clause for `RuntimeException` catches them, and code reading `message` sees the full prefixed text.
+- **The callback keeps running after the raise.** Calling `throw_runtime`, `throw_argument_null`, `throw_argument_out_of_range` or `propagate` records the exception on the frame; it does not unwind the C++ handler. Return immediately after the call so no further result is written and no side effect runs after the failure.
+- **An escaping `std::exception` is converted.** If a `std::exception` propagates out of a synchronous `FuncHandler`, `VirtualMachine::invoke_native_callback` catches it and raises a `RuntimeException` whose message is `error.what()`. Other C++ exception types are not converted by that path.
+- **Async handlers do not have the `throw_*` members.** An `AsyncFuncCallState` faults its task with `fail(message)` or `fail(exception)` instead; the fault surfaces when script awaits the task.
+- **Effect checking at the call site.** Calling a native method whose symbol is marked `set_may_throw(true)` is a compile error in script unless the call is inside a matching `try`/`catch` or prefixed with `try`.
+
+## Remarks
+
+### RuntimeException
+
+`RuntimeException` is a built-in struct in the root namespace that implements `IThrowable`. Its `message` property is read-only and its `stack_trace` property can be read and written. `throw_runtime` allocates one off the collector, roots it while the message string is created, fills in the message and an empty stack trace, and captures a stack trace from the active call stack before raising it.
+
+`RuntimeException` is also the type the virtual machine uses for its own faults: division by zero, checked integer overflow, null dereference, index out of range, failed casts, and missing native completions all arrive as a `RuntimeException` whose message names the fault.
+
+### UndefinedBehaviour
+
+`UndefinedBehaviour` is the second built-in throwable in the root namespace. It implements `IThrowable` with the same `message` and `stack_trace` properties and is the managed face of a native contract violation. It can be raised from script with `throw new UndefinedBehaviour();` or created and forwarded from native code through `propagate`. Because the runtime keeps dedicated stack-trace fields for both built-in types, their traces can be written without walking fields by name.
+
+### Custom exception types
+
+ShardScript has no struct inheritance, so a custom exception is a struct that implements `IThrowable` directly. The native library registers the struct and keeps the resulting `StructSymbol*` and `ConstructorSymbol*`. To raise it, construct an instance with `new_object(type, ctor, args)`, check the result, and call `propagate(created.get_value())`. If the constructor raised, forward `created.get_exception()` instead. A type that implements `IThrowable` is matched by `catch error: YourType`, `catch IThrowable`, and untyped `catch`.
+
+### Stack traces on propagated exceptions
+
+`propagate` calls `raise_exception`, which hands the object to the frame unchanged; it does not synthesize a stack trace. A custom exception built with `new_object` carries whatever its constructor stored. The script-level `throw expression;` path and `build_runtime_exception` both record a trace, and trace building skips native frames, so a trace shows managed frames only. Assigning `stack_trace` from script replaces the stored text.
+
+### Forwarding exceptions from nested managed calls
+
+When a native callback invokes a managed method through `try_invoke_method`, `try_invoke_into`, or `new_object`, a raised exception comes back as the result's exception rather than C++ control flow. Check `result.is_ok()` and forward failures with `state.propagate(result.get_exception())` so the original object and its stack trace reach the script caller.
+
+### Removed C++ exception type
+
+`<shard/runtime/RuntimeException.hpp>` and `shard::runtime_exception` no longer exist, and native callbacks do not throw C++ exceptions to report managed errors. The pre-v0.7 pattern of throwing a C++ exception that the VM translates into a typed `IThrowable` is replaced by `throw_runtime`, `throw_argument_null`, `throw_argument_out_of_range`, and `propagate`.
+
+## Examples
+
+### Argument validation in a synchronous handler
+
+```cpp
+#include <ShardScript.hpp>
+
+using namespace shard;
+
+void divide(FuncCallState& state)
+{
+    std::int64_t denominator = state.get_integer_argument(1);
+
+    if (denominator == 0)
+    {
+        state.throw_argument_out_of_range(L"denominator must not be zero");
+        return;
+    }
+
+    state.set_return_integer(state.get_integer_argument(0) / denominator);
+}
+
+void greet(FuncCallState& state)
+{
+    if (state.get_argument(0) == nullptr)
+    {
+        state.throw_argument_null(L"name");
+        return;
+    }
+
+    std::wstring_view name = state.get_string_argument(0);
+    if (name.empty())
+    {
+        state.throw_runtime(L"name must not be empty");
+        return;
+    }
+
+    state.set_return_string(name);
+}
+```
+
+`divide` raises `throw_argument_out_of_range` for a zero denominator; `greet` raises `throw_argument_null` for a null name and `throw_runtime` for an empty one.
+
+The script caller catches it as `RuntimeException`:
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    try
+    {
+        demo.Divide(10, 0);
+    }
+    catch error: RuntimeException
+    {
+        println(error.message);
+    }
+}
+```
+
+### Propagating a custom exception object
+
+```cpp
+#include <ShardScript.hpp>
+
+using namespace shard;
+
+struct NetworkSymbols
+{
+    StructSymbol* networkErrorType = nullptr;
+    ConstructorSymbol* networkErrorCtor = nullptr;
+};
+
+static NetworkSymbols g_network;
+
+void connect(FuncCallState& state)
+{
+    ObjectInstance hostObject = state.get_argument(0);
+    if (hostObject == nullptr)
+    {
+        state.throw_argument_null(L"host");
+        return;
+    }
+
+    std::wstring_view host = state.get_string_argument(0);
+    if (host.empty())
+    {
+        ObjectInstance message = state.get_vm().create_string(L"host name cannot be empty");
+        InvokeResult created = state.new_object(g_network.networkErrorType, g_network.networkErrorCtor, { message });
+        if (!created.is_ok())
+        {
+            state.propagate(created.get_exception());
+            return;
+        }
+
+        state.propagate(created.get_value());
+        return;
+    }
+
+    state.set_return_boolean(true);
+}
+```
+
+The custom exception struct declares its own `message` and `stack_trace` properties:
+
+```csharp
+struct NetworkError : IThrowable
+{
+    private storedMessage: string;
+    private storedTrace: string;
+
+    public new(message: string)
+    {
+        storedMessage = message;
+    }
+
+    public message -> string
+    {
+        get { return storedMessage; }
+    }
+
+    public stack_trace -> string
+    {
+        get { return storedTrace; }
+        set { storedTrace = value; }
+    }
+}
+```
+
+The script caller distinguishes the custom type from the built-in faults:
+
+```csharp
+using stdio;
+
+func Run() -> void
+{
+    try
+    {
+        demo.Connect("");
+    }
+    catch error: NetworkError
+    {
+        println("network: " + error.message);
+    }
+    catch error: RuntimeException
+    {
+        println("runtime: " + error.message);
+    }
+}
+```
+
+### Forwarding a nested call's failure
+
+```cpp
+void parse_all(FuncCallState& state)
+{
+    ObjectInstance argument = state.get_argument(0);
+    InvokeResult parsed = state.try_invoke_method(m_parseMethod, { argument });
+    if (!parsed.is_ok())
+    {
+        state.propagate(parsed.get_exception());
+        return;
+    }
+
+    state.set_return(parsed.get_value());
+}
+```
+
+## See also
+
+- [FuncCallState](/library-building/reference/func-call-state): the carrier for `throw_runtime`, `throw_argument_null`, `throw_argument_out_of_range`, and `propagate`.
+- [Throwing typed exceptions](/library-building/how-to/throwing-typed-exceptions): step-by-step guide to registering and raising a library-specific exception type.
+- [Exceptions and error handling](/syntax/control-flow/exceptions): the script-side `try`/`catch`/`throw` forms, `IThrowable`, and the built-in throwables.
+- [AsyncFuncCallState and AsyncToken](/library-building/reference/async-func-call-state): `fail(...)` on native async handlers.
+- [NativeCallback handlers](/library-building/reference/native-callback-helpers): argument and return access on `FuncCallState`.
+
+## Source
+
+- `ShardScript/include/shard/libframework/FuncCallState.hpp`: declarations of `propagate`, `throw_runtime`, `throw_argument_null`, and `throw_argument_out_of_range`.
+- `ShardScript/src/libframework/FuncCallState.cpp`: argument fault prefixes and forwarding to the virtual machine.
+- `ShardScript/include/shard/runtime/VirtualMachine.hpp`: `build_runtime_exception`, `raise_runtime_exception`, and `raise_exception`.
+- `ShardScript/src/runtime/VirtualMachine.cpp`: `RuntimeException` allocation, stack trace injection, and exception propagation.
+
+View the sources on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/FuncCallState.hpp` and `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/runtime/VirtualMachine.cpp`.

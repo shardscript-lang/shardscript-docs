@@ -1,125 +1,85 @@
 ---
 title: Garbage collection
-description: How the ShardScript runtime represents values, allocates objects, defers reference-count work, and reclaims memory.
+description: How ShardScript reclaims memory automatically, which references keep an object alive, and why strong reference cycles leak.
 ---
 
 ## Summary
 
-ShardScript has no manual `free` and no tracing collector thread. Primitive values live inline in frame slots and on the evaluation stack; every reference-shaped value carries a 16-byte `ObjectHeader` and is allocated from a non-moving `SlabAllocator` on top of mimalloc. Reclamation is **deferred reference counting**: a count that reaches zero makes the object a candidate, and a candidate is freed only once nothing in the frame chain, nothing in the young table, and no pending `drop` still claims it.
+ShardScript reclaims memory for you: you do not free an object by hand, and there is no collector API to call from script. An object is reclaimed automatically once no reference to it remains. Reclamation is prompt, but not instant. An object can stay in memory briefly after its last reference goes away.
+
+The runtime does not look for cycles, so two objects that strongly reference each other stay alive for the rest of the process. ShardScript gives you `weak` for that case.
 
 ## What problem it solves
 
-An embedded language runs inside a host that often cannot tolerate arbitrary pauses: frame budgets, audio threads, transaction handlers. A tracing collector would have to stop the world and walk the heap, and a compacting one would additionally move objects — invalidating every pointer the host or a native library holds. ShardScript chooses the other set of trade-offs:
+An embedded language runs inside a host that often cannot tolerate arbitrary pauses: frame budgets, audio threads, transaction handlers. ShardScript chooses a set of trade-offs that keeps memory behaviour predictable and keeps host pointers valid:
 
-- **Non-moving storage.** An object's address never changes after allocation, so a native handle can be a raw payload pointer.
-- **Bounded, allocation-driven work.** A pass runs on the thread that allocates, triggered by a heap-growth schedule rather than a timer.
-- **No per-store cost on the frame.** Writing a value into a frame slot or an eval entry runs no barrier and changes no count; the frame itself is what keeps the value alive.
+- **Objects stay in place.** An object's address stays the same for its whole lifetime, so a native library can hold a pointer to an object's payload while it pins the object.
+- **Work is spread over allocations.** Reclamation happens incrementally as your program allocates rather than as one long stop-the-world pause.
+- **References are cheap to use.** Storing a value into a local, a field, or an expression result requires no bookkeeping in your code.
 
-The price is explicit: reference counting cannot see a cycle, so an unreachable strong cycle is never reclaimed. ShardScript gives you `weak` for that case.
+The price is explicit: the runtime does not look for cycles, so an unreachable strong cycle is not reclaimed.
 
 ## How it works
 
 ### Values, not boxes
 
-Primitives are inline. An `int`, `float`, `bool`, or `char` occupies its slot directly; there is no small-integer cache, no boxed `true`/`false`, and no shared null object holding a reference count. Arithmetic on primitives never allocates.
+Primitive values are stored inline. An `int`, `float`, `bool`, or `char` is held directly in its variable; there is no boxed `true` or `false` and no shared null object. Arithmetic on primitives does not allocate.
 
-Reference-shaped values — struct instances, arrays, strings, delegates, boxed generics — are objects. Every one of them, whether it lives on the heap or inside a frame, starts with the same header, so a bare payload address always identifies itself.
+Reference-shaped values (struct instances, arrays, strings, delegates, boxed generics) are objects. Two variables can hold references to the same object, and assigning one to the other copies the reference, not the object.
 
-### The object header
+### Automatic reclamation
 
-| Field | Bytes | Meaning |
-| --- | --- | --- |
-| `shape` | 8 | pointer to the type's `TypeShape`: payload layout, drop method, interface slots |
-| `control` | 4 | low 24 bits are the incoming reference count; the upper bits are flags |
-| `payloadBytes` | 4 | size of the payload that follows the header |
-
-The payload begins immediately after those 16 bytes, and every offset a `TypeShape` records is payload-relative — which is why the same layout works for a heap cell and for a frame-resident object.
-
-The flag bits in `control`:
-
-| Flag | Bit | Meaning |
-| --- | --- | --- |
-| `YOUNG` | 24 | born since the last pass; gets one full pass of grace before it can be freed |
-| `LISTED_IN_ZCT` | 25 | already queued in the zero-count table, so a second drop to zero cannot queue it twice |
-| `FINALIZED` | 26 | the type's `drop` already ran |
-| `MARKED` | 27 | reachable from a root during the current walk |
-| `ENTRY_TAG` | 28 | eval-stack entry: the payload holds a reference to the value rather than the value |
-| `STACK_PINNED` | 29 | frame-resident or eval entry: never counted, never freed |
-
-### Allocation
-
-`GarbageCollector::allocate_block` reconciles first when the schedule says so, then asks the slab for `header + payload` bytes. The `SlabAllocator` is an intrusive size-class pool: 16-byte granularity, size classes up to 512 bytes, 64 KiB pages, and free slots threaded through their own first bytes so both directions are O(1). A request above the largest class goes straight to the general allocator. That allocator is mimalloc: `gmt::mem_alloc` is `mi_malloc`, and the event loop and the string intern table install mimalloc as their allocator too.
-
-A fresh object is zero-filled, gets reference count `0`, and is appended to the **young table** with `YOUNG` set — not to the zero-count table. That one-pass grace window is what makes "allocate an object, then fill its fields" safe even when the fill allocates.
-
-Strings are interned: `intern_string` looks the text up in an interned map and returns the existing object when the text matches, so equal string constants share one object.
-
-### Deferred reference counting
-
-| Moment | What happens |
+| Moment | What you observe |
 | --- | --- |
-| heap-to-heap store | the write barrier (`SET_FIELD_PTR`) increments the new target and decrements the old one |
-| frame slot or eval entry | nothing is counted: a frame slot is a root in its own right, a frame-resident object's header carries `STACK_PINNED`, and only heap-to-heap pointers adjust a count |
-| count reaches zero | the object becomes a **candidate**; nothing is destroyed until the candidate is checked |
-| candidate, nothing claims it | freed on the spot by the eager drain — fields released, storage returned to the slab |
-| candidate, frame or young table claims it | queued in `m_zeroCountTable` with `LISTED_IN_ZCT`, and a later pass decides |
+| you store a reference into a field or array element | the previous target loses a reference |
+| you rebind a local | the old object is released; its `drop` runs if it declares one |
+| the last reference to an object goes away | the object becomes reclaimable, its `drop` runs once, and its memory is released |
+| a reference remains: a local, field, array element, captured value, suspended task, or static field | the object stays alive |
+| a cycle of strong references becomes unreachable | neither object becomes reclaimable; both stay alive |
 
-A release protects the store that produced it in one specific way: the slot is written first and the previous value is released afterwards, so a value another frame has just adopted is never freed under it. The eager drain then re-checks the candidate rather than trusting the counter alone:
+Releasing a value happens in the right order: the new value is stored before the old one is released, so an object another part of the program has just adopted is not freed while it is still in use.
 
-- `STACK_PINNED` and already-listed objects are skipped outright.
-- A reachability probe walks the same roots a pass would walk. If a frame slot, the return slot, or a frame-resident object's own field still names the candidate, it is not garbage and is left alone.
-- A type with a `drop` gets its finalizer first. The finalizer may store the object somewhere, so the count and the reachability probe are repeated afterwards; resurrection is legal.
-- A `YOUNG` object is never freed here — it is queued so that the graduation step of a pass can account for it.
+Most objects are reclaimed as soon as their last reference goes away. A few circumstances delay reclamation to a later check: an object that was just created, or one that a running function still names in a local or expression. The runtime checks periodically as allocations accumulate, so no collection pass is ever more than roughly one heap of growth away.
 
-### The pass
+A type that declares a `drop` finalizer gets it run before the object's memory is released. The finalizer runs while the object is still reachable, so its body may allocate and may even store the object somewhere; if it does, the object survives and is not reclaimed.
 
-`reconcile()` is entered from allocation once `allocationsSinceReconcile` reaches the live-object count recorded at the previous pass, or the byte counters reach the same relation — amortized O(1) per allocation, and O(live) for the pass itself. `--gc-stress` short-circuits the schedule and reconciles before every allocation.
+### Strings
 
-A pass does the following, in order:
+Strings are immutable. Equal string literals may share one object, so string handling is inexpensive for ordinary use and strings behave like any other reference type for lifetime purposes.
 
-1. **Mark roots.** The frame chain is walked slot by slot; statics, pinned values, held roots, and interned strings are marked too.
-2. **Sweep the zero-count table** as a growing queue. An object that a field adopted again since it was queued leaves the table. An object that is marked stays queued for the next pass, because a frame slot still points at it.
-3. **Run `drop`.** An object whose type declares a `drop` and is not yet `FINALIZED` is moved to the finalizer batch and kept alive; the batch runs after the walk, so a finalizer may allocate and store freely without re-entering the collector.
-4. **Release and free.** Everything else releases its reference-shaped fields and array elements — which can drop children to zero and append them to the tail of the same queue — and its storage returns to the slab.
-5. **Graduate the young table.** Objects born during the pass lose `YOUNG` and enter the zero-count table as ordinary candidates; anything an eager release already queued keeps its entry.
+### Placement is an invisible optimization
 
-Clearing a mark and clearing a weak slot both happen in this pass; a weak slot is cleared when its target is destroyed, because the storage is about to be reused and a stale pointer would silently become live again.
+Where an object's storage lives is decided for you, and you cannot observe it from script code:
 
-### Compile-time placement
+- A value that provably cannot outlive the function that creates it may be kept with the call itself.
+- A constructed value that is returned is handed straight to the caller.
+- Everything else is allocated on the managed heap.
 
-The runtime is not the only thing that keeps objects off the heap. Before emission, `PlacementAnalyzer` assigns every constructed value one of three verdicts:
-
-| Verdict | Storage |
-| --- | --- |
-| `Stack` | inside the current frame's locals region |
-| `ReturnSlot` | the caller's return buffer, handed down for a returned construction |
-| `Heap` | a slab allocation |
-
-A value that provably cannot outlive the frame is never allocated on the heap and never enters the young table — its header lives in the frame and carries `STACK_PINNED` from the start. Returning a constructed local is likewise emitted through the return slot (`RETURN_PLACED`) instead of allocating and copying.
+All three behave identically; the choice only affects when memory is used. See [The Compiler Pipeline](/implementation-details/compiler-pipeline) for where that decision is made.
 
 ## Key ideas
 
-**Storage is non-moving.** The slab never compacts, and an object is never relocated. At shutdown the collector snapshot-releases what is left (`SlabAllocator::release_all`), starting from statics. A native library may therefore hold a payload pointer, provided it holds a pin — see [Scoped pin and pin batches](/library-building/reference/scoped-pin).
+**Objects stay in place.** An object keeps its address after it is created. At shutdown the runtime releases what is still reachable from static fields. A native library may therefore hold a payload pointer, provided it holds a pin; see [Scoped pin and pin batches](/library-building/reference/scoped-pin).
 
-**Frame slots are roots, not owners.** Locals, temporaries, and expression results are found by the collector through the frame, not through a count: a frame-resident object carries `STACK_PINNED` and is never freed, and a pointer held in a frame slot keeps its target alive by being reachable. Only a pointer stored *into a heap object* adjusts a count.
+**References keep objects alive.** A local, a field, an array element, a captured value, a suspended task, and a static field all keep their targets alive. A `weak` field does not.
 
-**Strong cycles leak.** Two objects that own each other keep each other's count at `1`. Neither ever drops to zero, so neither is ever queued, marked, or freed — the pair survives every pass for the rest of the process. Reference counting has no way to notice that the pair is unreachable.
+**Strong cycles leak.** Two objects that own each other each keep the other alive. Neither becomes reclaimable, so neither is ever finalized or freed; the pair survives every check for the rest of the process.
 
-**`weak` is the fix.** A `weak` field registers its address with the collector instead of counting as a reference. A cycle that closes through a weak link has no strong cycle left, so the components are collected normally, and the weak slot is cleared to null. Reading a weak field is a nullable read by construction: `weak Target: Child?`.
+**`weak` is the fix.** A `weak` field observes its target without keeping it alive. A cycle that closes through a weak link is no longer a strong cycle, so the objects are reclaimed normally and the weak field is cleared to `nil`. Declare the field nullable: `weak Target: Child?`.
 
-**`drop` is a finalizer, and it runs once.** `drop` takes no parameters and has no return type — `drop { ... }` or `drop => expr;`. A frame-owned value runs it when its scope ends or its slot is rebound (the `FINALIZE` opcode); a heap-owned value runs it when it is released, either in the eager drain or during a pass, always before the storage is reused. `FINALIZED` guarantees at-most-once execution, and handing the storage out for a new construction clears the bit so the new object starts over.
+**`drop` is a finalizer, and it runs once.** `drop` takes no parameters and has no return type: `drop { ... }` or `drop => expr;`. A value held by a local runs it when its scope ends or its local is rebound; an object held only by other objects runs it when it is reclaimed, before its memory is reused. The runtime guarantees at-most-once execution.
 
-**Reclamation is usually immediate.** A candidate that no frame claims and that owes no `drop` returns its storage on the spot. Only a `YOUNG` object, or one a frame slot still names, waits; a pass is never more than roughly one heap of growth away.
+**Reclamation is prompt but not immediate.** Most values are released on the spot when their last reference goes away. A freshly created object or one a running function still names waits for the next check. Do not depend on exact release timing for ordinary memory; instrument with `--stats` or `--gc-stress` when memory behaviour matters.
 
 ## When to use / When not to use
 
-**Rely on the collector for everything ordinary.** Structs, arrays, strings, delegates, capture boxes, and tasks are all reclaimed without your involvement.
+**Rely on automatic reclamation for everything ordinary.** Structs, arrays, strings, delegates, tasks, and captured values are all reclaimed without your involvement.
 
-**Use `weak` whenever two objects would otherwise own each other** — parent/child back-pointers, observer registrations, caches keyed by an owner. A strong back-pointer is the most common way to leak in this runtime.
+**Use `weak` whenever two objects would otherwise own each other**, for example parent/child back-pointers, observer registrations, or caches keyed by an owner. A strong back-pointer is the most common way to leak in ShardScript.
 
-**Use `drop` for a non-memory resource** that belongs to the object: a file handle, a native allocation, a registration that must be undone. Do not use it for ordering-sensitive cleanup inside a scope — `defer` runs at a known point, `drop` runs whenever ownership ends.
+**Use `drop` for a non-memory resource** that belongs to the object: a file handle, a native allocation, a registration that must be undone. Do not use it for ordering-sensitive cleanup inside a scope: `defer` runs at a known point, `drop` runs whenever ownership ends.
 
-**Do not assume that unreachable means freed.** A young object, or one a frame slot still names, waits for a pass before its storage returns to the slab. Instrument with `--stats` when memory behaviour matters.
+**Do not assume that unreachable means freed immediately.** A value that is still named by a running function, or was just created, may wait for a later check before its memory is released. Instrument with `--stats` when memory behaviour matters.
 
 ## Examples
 
@@ -239,38 +199,38 @@ func Main() -> void
     a.Next = b;
     b.Next = a;
 
-    // both counts stay at 1, so neither is ever queued: the pair is unreachable
-    // and still resident. Making one link weak breaks the cycle.
+    // the two nodes keep each other alive, so the pair is unreachable and still
+    // resident. Making one link weak breaks the cycle.
 }
 ```
 
-**Inspecting the collector from the command line.**
+**Inspecting memory behaviour from the command line.**
 
 ```bash
 shard --stats program.shard
 ```
 
-Prints the memory subsystem counters after the program finishes. To turn the schedule off and force a pass before every allocation — useful for exposing a native that holds a fresh object across an allocating call — run:
+Prints the memory counters after the program finishes. To force a reclaim check before every allocation (useful for exposing a native that holds a fresh object across an allocating call), run:
 
 ```bash
 shard --gc-stress program.shard
 ```
 
 <Note>
-The collection algorithms above are runtime internals, documented so that native libraries can reason about pinning and handle validity. Script code never calls the collector directly; there is no `collect`, `keep_alive`, or finalizer-registration API in the language. The framework libraries that allocate most objects (`collections`, `linq`, `streams`, `filesystem`) are not documented yet.
+Collection internals are documented for native library authors in [Virtual machine](/implementation-details/virtual-machine). Script code does not call the collector directly; there is no `collect`, `keep_alive`, or finalizer-registration API in the language.
 </Note>
 
 ## Related articles
 
 <CardGroup cols={2}>
   <Card title="Object lifetime" href="/syntax/resource-management/object-lifetime">
-    Frame placement, return slots, and the exact moment a value stops being owned.
+    Reference semantics, roots, and the exact moment a value stops being owned.
   </Card>
   <Card title="Drop and weak" href="/syntax/resource-management/drop-and-weak">
     Writing finalizers and breaking cycles with weak fields.
   </Card>
   <Card title="Virtual machine" href="/implementation-details/virtual-machine">
-    How the frame chain and the eval stack feed the root set.
+    The collector's internals, roots, and memory layout.
   </Card>
   <Card title="Garbage collection rules for native libraries" href="/library-building/concepts/garbage-collection-rules">
     What a native handler may hold across an allocating call.

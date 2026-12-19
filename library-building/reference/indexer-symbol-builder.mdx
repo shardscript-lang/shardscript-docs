@@ -1,357 +1,411 @@
 ---
-title: IndexatorSymbol Builder
+title: IndexerSymbol Builder
+description: Reference for SymbolBuilder<IndexatorSymbol> — registering ShardScript indexers, index parameters, getter and setter accessors, argument layout, and storage in native libraries.
 ---
 
 ## Summary
 
-  The `IndexatorSymbol` builder registers an indexer member on a ShardScript
-  class, struct, or interface. Indexers let ShardScript code access instances with bracket syntax,
-  such as `buffer[index]` or `grid[row, col]`. The
-  fluent API defines the indexer parameters, getter, setter, and an optional backing field.
+`SymbolBuilder<IndexatorSymbol>` registers a ShardScript indexer on a struct or interface. An indexer lets script code write `values[index]`; it has no name of its own (the symbol is named `index`), it declares one or more index parameters, and it exposes a getter and/or a setter whose bodies are native `FuncHandler` callbacks. The indexer builder has no `add_backing_field`: on a struct, storage is a separate field registered with `add_field`.
 
 ## Syntax
 
-  An indexer is created from a `ClassSymbol`,
-  `StructSymbol`, or `InterfaceSymbol` builder.
+Indexers are created from `SymbolBuilder<StructSymbol>` or `SymbolBuilder<InterfaceSymbol>` and configured through `SymbolBuilder<IndexatorSymbol>`.
 
 ```cpp
-SymbolBuilder<IndexatorSymbol> indexer = cls.AddIndexer(returnType, linking, accessibility);
+// <shard/semantic/SymbolBuilder.hpp>
+SymbolBuilder<IndexatorSymbol> add_indexator(
+    StructSymbol* type,
+    SymbolLinking linking,
+    SymbolAccesibility access = ACS_PUBLIC);
 
-indexer.AddParameter(name, type);
-indexer.AddGetter().SetCallback(&getterCallback);
-indexer.AddSetter().SetCallback(&setterCallback);
+template<>
+class SHARD_API SymbolBuilder<IndexatorSymbol> : public SymbolBuilderBase<IndexatorSymbol>
+{
+public:
+    SymbolBuilder<IndexatorSymbol>(CompilationContext& context, std::wstring_view name, StructSymbol* type, SymbolLinking linking, SymbolAccesibility access, SyntaxSymbol* parent);
+    SymbolBuilder<IndexatorSymbol>(SymbolTable& table, std::wstring_view name, StructSymbol* type, SymbolLinking linking, SymbolAccesibility access, SyntaxSymbol* parent);
 
-FieldSymbol* backingField = indexer.AddBackingField().Get();
+    SymbolBuilder<IndexatorSymbol>& add_parameter(std::wstring_view name, StructSymbol* type, EscapeContract escapeContract = EscapeContract::GLOBAL);
+    SymbolBuilder<AccessorSymbol> add_getter(SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<AccessorSymbol> add_setter(SymbolAccesibility access = ACS_PUBLIC);
+};
+```
+
+Declare the index parameters before creating the accessors: `add_getter` and `add_setter` copy the parameter list that exists at the moment they are called.
+
+```cpp
+SymbolBuilder<IndexatorSymbol> indexer = cls.add_indexator(intType, LINK_INSTANCE, ACS_PUBLIC);
+
+indexer.add_parameter(L"row", intType, ESC_BORROW);
+indexer.add_parameter(L"column", intType, ESC_BORROW);
+
+indexer.add_getter(ACS_PUBLIC)
+    .set_instance_escape(ESC_BORROW)
+    .set_callback(&grid_get);
+
+indexer.add_setter(ACS_PUBLIC)
+    .set_instance_escape(ESC_BORROW)
+    .set_mutates_instance(true)
+    .set_callback(&grid_set);
 ```
 
 ## Parameters / Arguments
 
+`add_indexator` takes three arguments.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `type` | `StructSymbol*` | Element type produced by the getter and accepted by the setter. |
+| `linking` | `SymbolLinking` | Use `LINK_INSTANCE`. Indexer access supplies the receiver at argument `0`. |
+| `access` | `SymbolAccesibility` | Visibility of the indexer: `ACS_PUBLIC` (default) or `ACS_PRIVATE`. |
+
+The returned indexer builder exposes these methods.
+
 | Method | Parameters | Returns | Description |
-| --- | --- | --- | ---
-| `AddIndexer` | `returnType`, `linking`, `accessibility = ACS_PUBLIC` | `SymbolBuilder<IndexatorSymbol>` | Creates an indexer that returns returnType. Use LINK_INSTANCE when context.Args[0] is this. |
-| `AddParameter` | `name`, `type` | `SymbolBuilder<IndexatorSymbol>&` | Adds an index parameter visible to ShardScript as indexer[key]. |
-| `AddGetter` | `accessibility = ACS_PUBLIC` | `SymbolBuilder<AccessorSymbol>` | Adds a getter accessor for read access. |
-| `AddSetter` | `accessibility = ACS_PUBLIC` | `SymbolBuilder<AccessorSymbol>` | Adds a setter accessor for write access. |
-| `AddBackingField` | `accessibility = ACS_PUBLIC` | `FieldSymbol*` | Creates a compiler-generated field of the indexer return type and returns the field symbol. |
+| --- | --- | --- | --- |
+| `add_parameter` | `name`, `type`, `escapeContract = EscapeContract::GLOBAL` | `SymbolBuilder<IndexatorSymbol>&` | Declares one index parameter. The order matches the argument order inside the brackets. |
+| `add_getter` | `access = ACS_PUBLIC` | `SymbolBuilder<AccessorSymbol>` | Creates the getter, copying the index parameters declared so far. |
+| `add_setter` | `access = ACS_PUBLIC` | `SymbolBuilder<AccessorSymbol>` | Creates the setter, copying the index parameters and appending a `value` parameter of the element type. |
+
+Accessor builders expose these methods.
+
+| Method | Parameters | Returns | Description |
+| --- | --- | --- | --- |
+| `add_parameter` | `name`, `type`, `escapeContract = EscapeContract::GLOBAL` | `SymbolBuilder<AccessorSymbol>&` | Appends an accessor-level parameter. Index parameters are already copied in, so this is not needed for normal indexers. |
+| `set_callback` | `callback` (`FuncHandler`) | `SymbolBuilder<AccessorSymbol>&` | Binds `void (*)(FuncCallState&)` as the accessor handler and sets the calling convention to `NativeSync`. |
+| `set_may_throw` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mayThrow` effect flag. |
+| `set_throws_type` | `type` | `SymbolBuilder<AccessorSymbol>&` | Sets `mayThrow` and records the thrown type. |
+| `set_mutates_instance` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mutatesInstance` effect flag. |
+| `set_mutates_static` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mutatesStatic` effect flag. |
+| `set_mutates_arguments` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mutatesArguments` effect flag. |
+| `set_has_unknown_side_effects` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `hasUnknownSideEffects` effect flag. |
+| `set_instance_escape` | `escapeContract` | `SymbolBuilder<AccessorSymbol>&` | Declares how far the receiver escapes: `ESC_BORROW`, `ESC_BOUNDED`, or `ESC_GLOBAL`. |
+| `promise_pure_function` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Clears all five effect flags and marks the effects as computed; pass `false` to set every flag instead. |
 
 ## Returns
 
-  The getter callback returns an `ObjectInstance*` that matches the indexer
-  return type. Use `context.Collector.FromValue` to box primitives,
-  `context.Collector.AllocateArray` for arrays, or return an existing object
-  reference. The setter callback returns `nullptr` because assignment
-  expressions evaluate to void.
+| Call | Return type | Description |
+| --- | --- | --- |
+| `add_indexator` | `SymbolBuilder<IndexatorSymbol>` | Builder for the new indexer symbol. |
+| `add_parameter` | `SymbolBuilder<IndexatorSymbol>&` | The same indexer builder, for adding further parameters. |
+| `add_getter` / `add_setter` | `SymbolBuilder<AccessorSymbol>` | Builder for that accessor; `get()` yields the `AccessorSymbol*`. |
+| Accessor chain methods | `SymbolBuilder<AccessorSymbol>&` | The same accessor builder, for chaining. |
+
+Accessor handlers return `void`. The getter stores its element with a `set_return_*` method; the setter returns nothing.
 
 ## Exceptions / Errors
 
-  - Throwing `std::runtime_error` from a getter or setter is converted into a ShardScript runtime exception. Use it for out-of-bounds access, missing keys, or invalid arguments.
-  - Calling `AsString()`, `AsInteger()`, or any argument accessor on `nullptr` or  `GarbageCollector::NullInstance` crashes the host. Guard reference arguments first.
-  - Registering an indexer without a getter makes reads fail at compile time; registering without a setter makes assignment fail at compile time.
-  - A mismatch between the registered `SymbolLinking` and the call site prevents overload resolution from finding the indexer.
+- **`add_backing_field` does not exist**: `SymbolBuilder<IndexatorSymbol>` has no backing-field method. Register a field on the owning struct with `add_field` and keep its `FieldSymbol*`, or store native state in the receiver.
+- **Accessors created before parameters**: `add_getter` / `add_setter` copy the index parameter list when they run. Registering an accessor first and calling `add_parameter` afterwards leaves the accessor without index arguments, so the accessor's argument layout no longer matches the indexer's parameter list.
+- **Index arity mismatch**: Call-site resolution requires the number and types of bracket arguments to match the indexer's parameters exactly. A mismatch means the indexer is not selected and the call fails to resolve.
+- **Receiver read as an index**: Instance accessors receive the receiver at argument `0`, the first index at `1`, the second at `2`, and so on. A setter appends the assigned value after the last index. Off-by-one reads return wrong values or fault.
+- **Missing accessor**: A read of an indexer without a getter is rejected with the diagnostic `indexator without a getter`; assigning through an indexer without a setter is rejected as `indexator without a setter`.
+- **Null callback**: `set_callback(nullptr)` throws `std::invalid_argument` from the entry point.
+- **Missing callback**: An accessor without `set_callback` keeps `CallingConvention::None`; invoking it panics the VM with `Method calling convention was 'None'`.
+- **Result kind mismatch**: Match the getter's `set_return_*` call to the element type. Returning a different kind faults at runtime.
+- **`LINK_STATIC` indexer**: Indexer access passes a receiver to the accessor. Register indexers with `LINK_INSTANCE`; a static indexer does not have a matching call layout.
 
 ## Remarks
 
 <Info title="Native library shape">
-A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see `native-library-overview.mdx`.
+A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see [Native Library Overview](/library-building/concepts/native-library-overview).
 </Info>
 
-  **Argument layout.** For an instance indexer, `context.Args[0]`
-  is `this`, `context.Args[1]` is the first bracket
-  parameter, and the value being assigned is the last argument for setters. For a static indexer,
-  the first real parameter is `context.Args[0]` and the assigned value is the
-  last argument.
+**Symbol and accessor names.** `add_indexator` registers a symbol named `index`, and the accessors are named `get` and `set`. Script code uses bracket syntax instead, documented in [Fields and Properties](/syntax/object-oriented/fields-and-properties). The getter's return type is the element type; the setter returns `void` and receives an appended `value` parameter of the element type.
 
-  **Getter and setter symmetry.** An indexer may expose a getter only, a setter only,
-  or both. The parameter list declared on the indexer is shared by both accessors. Call
-  `AddParameter` before registering callbacks so the accessors receive the
-  correct argument layout.
+**Argument layout.** For an instance indexer with `N` parameters:
 
-  **Backing fields.**
-  `indexer.AddBackingField().Get()` creates a private field whose type equals
-  the indexer return type. This is convenient for simple scalar storage, but most collection-style
-  indexers store data in a manually declared array or dictionary field using
-  `cls.AddField`. Store the returned `FieldSymbol*` and
-  use `SlotIndex` at runtime to read or write the field.
+| Accessor | Argument order |
+| --- | --- |
+| Getter | `0` = receiver, `1..N` = index arguments |
+| Setter | `0` = receiver, `1..N` = index arguments, `N + 1` = assigned value |
 
-  **Indexers on interfaces.** Interfaces can declare indexers with
-  `AddIndexer`, `AddParameter`,
-  `AddGetter`, and `AddSetter`. Implementing classes
-  must register an indexer with a matching signature and parameter count.
+Accessor-level parameters are copied from the indexer at creation time; the setter's `value` parameter is appended automatically.
 
-  **Generic indexers.** The indexer return type and parameter types can be generic type
-  parameters declared with `AddTypeParameter`. At runtime, resolve concrete
-  types through `context.Frame->TypeArguments` in the same order as the
-  parameters were declared.
+**Storage.** There is no indexer backing field. Declare storage on the struct with `add_field` and keep the returned `FieldSymbol*`. The common shapes are:
+
+- An array field. Create the array type with `table.find_or_create_array_type(elementType)`, allocate with `state.allocate_array(elementType, length)`, and read it through `state.array(value)`, which returns an `ArrayView` with `length()`, `at()`, `at_as<T>()`, `set_at()`, and `set_at_as<T>()`.
+- A scalar or reference field for single-value state, read with `self.get_field(field)` and written with the field view's `write_*` helpers or `set_field`.
+- Native storage behind `declare_native_layout`, in which case the receiver's storage is the native C struct and field views address it directly.
+
+Bounds checking is the callback's responsibility. Report an invalid index with `state.throw_argument_out_of_range(L"...")` followed by `return;`.
+
+**Faults.** Use `state.throw_argument_out_of_range(...)`, `state.throw_argument_null(...)`, or `state.throw_runtime(...)` and return immediately; the exception propagates through the script call site. For a custom `IThrowable` struct, build the instance and call `state.propagate(instance)`.
+
+**Effects and escape contracts.** All five effect flags start as `false`. Declare what the callback does through `set_may_throw`, `set_mutates_instance`, `set_mutates_static`, `set_mutates_arguments`, and `set_has_unknown_side_effects`; `set_throws_type` also marks the accessor as throwing and records the type. `set_instance_escape` declares how far the receiver travels: `ESC_BORROW` for the duration of the call, `ESC_BOUNDED` when stored in the receiver's own fields, `ESC_GLOBAL` when it may outlive the call. Nothing infers these for a native handler, so the declarations are what script call sites are checked against; `promise_pure_function()` clears all five flags.
+
+**Indexers on interfaces.** Declare the contract with `add_indexator`, add the index parameters, create the accessors, and mark each accessor virtual:
+
+```cpp
+SymbolBuilder<IndexatorSymbol> indexer = indexable.add_indexator(stringType, LINK_INSTANCE, ACS_PUBLIC);
+indexer.add_parameter(L"key", stringType, ESC_BORROW);
+indexer.add_getter(ACS_PUBLIC).get()->set_is_virtual(true);
+```
+
+**Generic element or parameter types.** The element type and index parameter types may be type parameters declared on the enclosing struct with `add_type_parameter`. The accessor's handler runs against a concrete receiver; inspect `self.get_shape()` and `get_shape()->get_base_type()` to recover the instantiated type.
 
 ## Examples
 
-  **Example 1: single-parameter instance indexer.** A `Buffer`
-  class wraps a fixed-size integer array and exposes it through
-  `buffer[index]`.
+**Single-parameter indexer over an array field.** `IntBuffer` stores an `int[]` and exposes `buffer[index]`.
 
-// indexer-samples.shard.cpp
 ```cpp
 #include <ShardScript.hpp>
 
 using namespace shard;
 
-static FieldSymbol* buffer_itemsField = nullptr;
-
-static ObjectInstance* buffer_get_Item(const CallState& context)
+namespace
 {
-    ObjectInstance* self = context.Args[0];
-    std::int64_t index = context.Args[1]->AsInteger();
+    StructSymbol* g_intType = nullptr;
+    FieldSymbol* g_intBufferItems = nullptr;
 
-    ObjectInstance* items = self->GetField(buffer_itemsField->SlotIndex);
-
-    if (index < 0 || static_cast<std::size_t>(index) >= items->GetArrayLength())
+    void int_buffer_ctor(FuncCallState& state)
     {
-        throw std::runtime_error("index is out of bounds");
+        ObjectInstance self = state.get_argument(0);
+        std::int64_t capacity = state.get_integer_argument(1);
+
+        if (capacity < 0)
+        {
+            state.throw_argument_out_of_range(L"capacity must be non-negative");
+            return;
+        }
+
+        ObjectInstance items = state.allocate_array(g_intType, capacity);
+        self.set_field(g_intBufferItems, items);
     }
 
-    return items->GetElement(static_cast<std::size_t>(index));
-}
-
-static ObjectInstance* buffer_set_Item(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    std::int64_t index = context.Args[1]->AsInteger();
-    ObjectInstance* value = context.Args[2];
-
-    ObjectInstance* items = self->GetField(buffer_itemsField->SlotIndex);
-
-    if (index < 0 || static_cast<std::size_t>(index) >= items->GetArrayLength())
+    void int_buffer_get(FuncCallState& state)
     {
-        throw std::runtime_error("index is out of bounds");
+        ObjectInstance self = state.get_argument(0);
+        std::int64_t index = state.get_integer_argument(1);
+        ArrayView items = state.array(self.get_field(g_intBufferItems));
+
+        if (index < 0 || index >= items.length())
+        {
+            state.throw_argument_out_of_range(L"index is out of range");
+            return;
+        }
+
+        state.set_return_integer(items.at_as<std::int64_t>(index));
     }
 
-    items->SetElement(static_cast<std::size_t>(index), value);
-    return nullptr;
-}
-
-static ObjectInstance* buffer_Init(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    std::int64_t capacity = context.Args[1]->AsInteger();
-
-    ObjectInstance* items = context.Collector.AllocateArray(TYPE_INT, static_cast<std::size_t>(capacity));
-    self->SetField(buffer_itemsField->SlotIndex, items);
-
-    return self;
-}
-
-SHARDLIB_GETMETADATA
-{
-    lib.Name = L"shard.samples";
-    lib.Description = L"Indexer examples";
-    lib.Version = L"1.0.0";
-}
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> samples(context, L"samples");
-
-    samples.AddClass(L"Buffer", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
+    void int_buffer_set(FuncCallState& state)
     {
-        SymbolFactory factory = cls.GetFactory();
-        buffer_itemsField = cls.AddField(L"_items", factory.Array(TYPE_INT), LINK_INSTANCE, ACS_PRIVATE).Get();
+        ObjectInstance self = state.get_argument(0);
+        std::int64_t index = state.get_integer_argument(1);
+        std::int64_t value = state.get_integer_argument(2);
+        ArrayView items = state.array(self.get_field(g_intBufferItems));
 
-        cls.AddInit()
-            .AddParameter(L"capacity", TYPE_INT)
-            .SetCallback(&buffer_Init);
+        if (index < 0 || index >= items.length())
+        {
+            state.throw_argument_out_of_range(L"index is out of range");
+            return;
+        }
 
-        SymbolBuilder<IndexatorSymbol> indexer = cls.AddIndexer(TYPE_INT, LINK_INSTANCE, ACS_PUBLIC);
-        indexer.AddParameter(L"index", TYPE_INT);
-        indexer.AddGetter().SetCallback(&buffer_get_Item);
-        indexer.AddSetter().SetCallback(&buffer_set_Item);
-    });
+        items.set_at_as<std::int64_t>(index, value);
+    }
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
+    StructSymbol* itemsType = table.find_or_create_array_type(intType);
+    g_intType = intType;
+
+    SymbolBuilder<NamespaceSymbol> buffers(context, L"buffers");
+    SymbolBuilder<StructSymbol> buffer = buffers.add_struct(L"IntBuffer", LINK_INSTANCE, ACS_PUBLIC);
+
+    g_intBufferItems = buffer.add_field(L"_items", itemsType, LINK_INSTANCE, ACS_PRIVATE).get();
+
+    buffer.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"capacity", intType, ESC_BORROW)
+        .set_callback(&int_buffer_ctor);
+
+    SymbolBuilder<IndexatorSymbol> indexer = buffer.add_indexator(intType, LINK_INSTANCE, ACS_PUBLIC);
+    indexer.add_parameter(L"index", intType, ESC_BORROW);
+
+    indexer.add_getter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&int_buffer_get);
+
+    indexer.add_setter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_callback(&int_buffer_set);
 }
 ```
 
-  ShardScript program that uses the `Buffer` indexer.
+ShardScript usage:
 
-// demo.shard
 ```csharp
 using stdio;
-using samples;
+using buffers;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    buffer := new Buffer(4);
+    buffer: IntBuffer = new IntBuffer(4);
 
     buffer[0] = 10;
     buffer[1] = 20;
 
-    println(buffer[0]);
-    println(buffer[1]);
+    println(buffer[0]);   // 10
+    println(buffer[1]);   // 20
 }
 ```
 
-  **Example 2: multi-parameter indexer.** A `Grid` class stores a
-  flat array and exposes two-dimensional access through `grid[row, col]`.
-
-// grid-callbacks.cpp
-```cpp
-static FieldSymbol* grid_cellsField = nullptr;
-static FieldSymbol* grid_columnsField = nullptr;
-
-static ObjectInstance* grid_get_Item(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    std::int64_t row = context.Args[1]->AsInteger();
-    std::int64_t col = context.Args[2]->AsInteger();
-
-    ObjectInstance* cells = self->GetField(grid_cellsField->SlotIndex);
-    std::int64_t columns = self->GetField(grid_columnsField->SlotIndex)->AsInteger();
-
-    if (row < 0 || col < 0 || col >= columns)
-    {
-        throw std::runtime_error("index is out of bounds");
-    }
-
-    std::size_t flatIndex = static_cast<std::size_t>(row * columns + col);
-    if (flatIndex >= cells->GetArrayLength())
-    {
-        throw std::runtime_error("index is out of bounds");
-    }
-
-    return cells->GetElement(flatIndex);
-}
-
-static ObjectInstance* grid_set_Item(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    std::int64_t row = context.Args[1]->AsInteger();
-    std::int64_t col = context.Args[2]->AsInteger();
-    ObjectInstance* value = context.Args[3];
-
-    ObjectInstance* cells = self->GetField(grid_cellsField->SlotIndex);
-    std::int64_t columns = self->GetField(grid_columnsField->SlotIndex)->AsInteger();
-
-    if (row < 0 || col < 0 || col >= columns)
-    {
-        throw std::runtime_error("index is out of bounds");
-    }
-
-    std::size_t flatIndex = static_cast<std::size_t>(row * columns + col);
-    if (flatIndex >= cells->GetArrayLength())
-    {
-        throw std::runtime_error("index is out of bounds");
-    }
-
-    cells->SetElement(flatIndex, value);
-    return nullptr;
-}
-
-static ObjectInstance* grid_Init(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    std::int64_t rows = context.Args[1]->AsInteger();
-    std::int64_t columns = context.Args[2]->AsInteger();
-
-    std::size_t cellCount = static_cast<std::size_t>(rows * columns);
-    ObjectInstance* cells = context.Collector.AllocateArray(TYPE_INT, cellCount);
-
-    self->SetField(grid_cellsField->SlotIndex, cells);
-    self->SetField(grid_columnsField->SlotIndex, context.Collector.FromValue(columns));
-
-    return self;
-}
-```
-
-  Register the `Grid` class and its two-parameter indexer.
+**Two-parameter indexer.** `Grid` stores a flat array and exposes `grid[row, column]`. The setter reads the assigned value after both indices.
 
 ```cpp
-samples.AddClass(L"Grid", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
+#include <ShardScript.hpp>
+
+using namespace shard;
+
+namespace
 {
-    SymbolFactory factory = cls.GetFactory();
+    StructSymbol* g_intType = nullptr;
+    FieldSymbol* g_gridCells = nullptr;
+    FieldSymbol* g_gridColumns = nullptr;
 
-    grid_cellsField = cls.AddField(L"_cells", factory.Array(TYPE_INT), LINK_INSTANCE, ACS_PRIVATE).Get();
-    grid_columnsField = cls.AddField(L"_columns", TYPE_INT, LINK_INSTANCE, ACS_PRIVATE).Get();
+    void grid_ctor(FuncCallState& state)
+    {
+        ObjectInstance self = state.get_argument(0);
+        std::int64_t rows = state.get_integer_argument(1);
+        std::int64_t columns = state.get_integer_argument(2);
 
-    cls.AddInit()
-        .AddParameter(L"rows", TYPE_INT)
-        .AddParameter(L"columns", TYPE_INT)
-        .SetCallback(&grid_Init);
+        if (rows < 0 || columns < 0)
+        {
+            state.throw_argument_out_of_range(L"grid dimensions must be non-negative");
+            return;
+        }
 
-    SymbolBuilder<IndexatorSymbol> indexer = cls.AddIndexer(TYPE_INT, LINK_INSTANCE, ACS_PUBLIC);
-    indexer.AddParameter(L"row", TYPE_INT);
-    indexer.AddParameter(L"column", TYPE_INT);
-    indexer.AddGetter().SetCallback(&grid_get_Item);
-    indexer.AddSetter().SetCallback(&grid_set_Item);
-});
+        ObjectInstance cells = state.allocate_array(g_intType, rows * columns);
+        self.set_field(g_gridCells, cells);
+        self.get_field(g_gridColumns).write_integer(columns);
+    }
+
+    void grid_get(FuncCallState& state)
+    {
+        ObjectInstance self = state.get_argument(0);
+        std::int64_t row = state.get_integer_argument(1);
+        std::int64_t column = state.get_integer_argument(2);
+        ArrayView cells = state.array(self.get_field(g_gridCells));
+        std::int64_t columns = self.get_field(g_gridColumns).as_integer();
+        std::int64_t flat = (row * columns) + column;
+
+        if (row < 0 || column < 0 || column >= columns || flat >= cells.length())
+        {
+            state.throw_argument_out_of_range(L"index is out of range");
+            return;
+        }
+
+        state.set_return_integer(cells.at_as<std::int64_t>(flat));
+    }
+
+    void grid_set(FuncCallState& state)
+    {
+        ObjectInstance self = state.get_argument(0);
+        std::int64_t row = state.get_integer_argument(1);
+        std::int64_t column = state.get_integer_argument(2);
+        std::int64_t value = state.get_integer_argument(3);
+        ArrayView cells = state.array(self.get_field(g_gridCells));
+        std::int64_t columns = self.get_field(g_gridColumns).as_integer();
+        std::int64_t flat = (row * columns) + column;
+
+        if (row < 0 || column < 0 || column >= columns || flat >= cells.length())
+        {
+            state.throw_argument_out_of_range(L"index is out of range");
+            return;
+        }
+
+        cells.set_at_as<std::int64_t>(flat, value);
+    }
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
+    StructSymbol* cellsType = table.find_or_create_array_type(intType);
+    g_intType = intType;
+
+    SymbolBuilder<NamespaceSymbol> grids(context, L"grids");
+    SymbolBuilder<StructSymbol> grid = grids.add_struct(L"Grid", LINK_INSTANCE, ACS_PUBLIC);
+
+    g_gridCells = grid.add_field(L"_cells", cellsType, LINK_INSTANCE, ACS_PRIVATE).get();
+    g_gridColumns = grid.add_field(L"_columns", intType, LINK_INSTANCE, ACS_PRIVATE).get();
+
+    grid.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"rows", intType, ESC_BORROW)
+        .add_parameter(L"columns", intType, ESC_BORROW)
+        .set_callback(&grid_ctor);
+
+    SymbolBuilder<IndexatorSymbol> indexer = grid.add_indexator(intType, LINK_INSTANCE, ACS_PUBLIC);
+    indexer.add_parameter(L"row", intType, ESC_BORROW);
+    indexer.add_parameter(L"column", intType, ESC_BORROW);
+
+    indexer.add_getter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&grid_get);
+
+    indexer.add_setter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_callback(&grid_set);
+}
 ```
 
-  ShardScript program that reads and writes the grid.
+ShardScript usage:
 
-// grid-demo.shard
 ```csharp
 using stdio;
-using samples;
+using grids;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    grid := new Grid(3, 3);
+    grid: Grid = new Grid(3, 3);
 
     grid[1, 2] = 99;
-    println(grid[1, 2]);
+    cell: int = grid[1, 2];
+
+    println(cell);   // 99
 }
 ```
 
-  **Example 3: backing field.** A simple read-only scalar indexer that stores its default
-  value in a compiler-generated backing field.
+**Indexer contract on an interface.** Parameters are declared before the accessor, and the accessor is marked virtual so a call through an interface reference reaches the implementing struct.
 
 ```cpp
-static ObjectInstance* scalarIndexer_get(const CallState& context)
+SHARDLIB_ENTRYPOINT(context)
 {
-    ObjectInstance* self = context.Args[0];
-    std::int64_t key = context.Args[1]->AsInteger();
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* stringType = table.get_string_primitive();
 
-    // In a real implementation the key would select a real storage cell.
-    // This example returns the backing field regardless of the key.
-    ObjectInstance* value = self->GetField(scalar_backingField->SlotIndex);
-    return value;
+    SymbolBuilder<NamespaceSymbol> storage(context, L"storage");
+    SymbolBuilder<InterfaceSymbol> lookup = storage.add_interface(L"ILookup", ACS_PUBLIC);
+
+    SymbolBuilder<IndexatorSymbol> indexer = lookup.add_indexator(stringType, LINK_INSTANCE, ACS_PUBLIC);
+    indexer.add_parameter(L"key", stringType, ESC_GLOBAL);
+    indexer.add_getter(ACS_PUBLIC).get()->set_is_virtual(true);
 }
-
-static ObjectInstance* scalarIndexer_set(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* value = context.Args[2];
-
-    self->SetField(scalar_backingField->SlotIndex, value);
-    return nullptr;
-}
-
-samples.AddClass(L"ScalarStore", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
-{
-    SymbolBuilder<IndexatorSymbol> indexer = cls.AddIndexer(TYPE_INT, LINK_INSTANCE, ACS_PUBLIC);
-    indexer.AddParameter(L"key", TYPE_INT);
-
-    scalar_backingField = indexer.AddBackingField().Get();
-
-    indexer.AddGetter().SetCallback(&scalarIndexer_get);
-    indexer.AddSetter().SetCallback(&scalarIndexer_set);
-});
 ```
-
-<Warning title="Backing field vs manual field">
-`AddBackingField` creates a single field of the indexer return type. For
-  collection-style indexers that store many values, declare a manual array or dictionary field with
-  `cls.AddField` instead, as shown in the `Buffer` and
-  `Grid` examples.
-</Warning>
 
 ## See also
 
-  - [`library-building/property-symbol-builder`](/library-building/reference/property-symbol-builder) — property registration.
-  - [`library-building/method-symbol-builder`](/library-building/reference/method-symbol-builder) — method registration.
-  - [`library-building/class-symbol-builder`](/library-building/reference/class-symbol-builder) — class registration.
+- [StructSymbol Builder](/library-building/reference/struct-symbol-builder): `add_indexator`, `add_field`, and generic type parameters.
+- [InterfaceSymbol Builder](/library-building/reference/interface-symbol-builder): indexer contracts and virtual accessors.
+- [PropertySymbol Builder](/library-building/reference/property-symbol-builder): named properties with getter and setter accessors.
+- [MethodSymbol Builder](/library-building/reference/method-symbol-builder): parameters and callback binding.
+- [FuncCallState](/library-building/reference/func-call-state): argument getters, `state.array`, and return setters.
+- [Array and Field Views](/library-building/reference/array-and-field-views): `ArrayView` and `FieldView`.
+- [Native Error Handling](/library-building/reference/native-error-handling): `throw_argument_out_of_range` and `propagate`.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties): how indexers appear in ShardScript source.
 
 ## Source
 
-  The native side of this API is implemented in `shard/semantic/SymbolBuilder.hpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`.
+- `ShardScript/include/shard/semantic/SymbolBuilder.hpp`: `SymbolBuilder<IndexatorSymbol>` and `SymbolBuilder<AccessorSymbol>` declarations.
+- `ShardScript/src/semantic/SymbolBuilder.cpp`: `add_parameter`, `add_getter`, and `add_setter` implementations, including parameter copying.
+- `ShardScript/src/semantic/SymbolFactory.cpp`: `create_indexator` and accessor creation.
+- `ShardScript/include/shard/semantic/symbols/IndexatorSymbol.hpp`: parameter list and `PropertySymbol` base.
+- `ShardScript/include/shard/libframework/ArrayView.hpp`: element access used by indexer callbacks.
+
+View the source on GitHub:
+`https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`

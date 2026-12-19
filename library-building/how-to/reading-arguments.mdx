@@ -1,358 +1,388 @@
 ---
 title: Reading Arguments
+description: Read incoming ShardScript arguments inside a native handler as typed C++ values through FuncCallState.
 ---
 
-Every native callback receives its inputs through `context.Args`, a
-  `std::span<ObjectInstance*>`. For static members the first element is the first
-  real argument; for instance members the first element is `this`. This guide shows how
-  to extract primitive values, guard reference arguments against `nullptr`, and use the
-  convenience helper for simple parameter lists.
+Native handlers no longer receive a `std::span` of pointers. A handler is a plain function `void fn(FuncCallState& state)` that reads its arguments through the call state: typed getters for scalars and strings, `ObjectInstance` access for references, dedicated nullable getters, and `get_arguments<T...>()` for reading a fixed parameter list in one call.
+
+This page shows how to read each argument category correctly, including the receiver offset on instance members and the lifetime rules that apply to borrowed argument storage.
 
 ## Prerequisites
 
-  - A working C++20 toolchain and a way to build a shared library (CMake, MSBuild, or another build system).
-  - The ShardScript runtime headers, normally located in `ShardScript/include`, and the ShardScript runtime shared library to link against.
-  - Familiarity with `SHARDLIB_GETMETADATA`,  `SHARDLIB_ENTRYPOINT`, and the `SymbolBuilder` registration API.
+- A built ShardScript runtime (`ShardScript.dll` / `libShardScript.so`) and the headers in `ShardScript/include`.
+- A native library that already exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`; see [Library Build Setup](/library-building/how-to/library-build-setup).
+- Handlers registered with `set_callback` on a `SymbolBuilder` member. Handlers must be plain function pointers; an anonymous-namespace free function is the idiomatic shape.
+- Familiarity with [`FuncCallState`](/library-building/reference/func-call-state).
 
 ## Goal
 
-  Read incoming `ObjectInstance*` arguments inside a native callback as strongly typed C++
-  values. Cover every primitive reader — `AsInteger`, `AsDouble`,
-  `AsBoolean`, `AsCharacter`, `AsByte`,
-  `AsString`, and `AsNint` — plus null checks and the
-  `GetArgs<T...>` helper.
+Read arguments from a native callback as strongly typed C++ values: scalars (`bool`, `int`, `float`, `char`, `nint`), strings, reference and nullable arguments, and pre-packed parameter lists via `get_arguments<T...>()`.
 
 ## Step-by-Step Instructions
 
-  **1. Remember the argument layout.**
+### 1. Know where the arguments start
 
-  A native callback has the same signature regardless of whether the method is static or instance:
+Every handler has the same shape, regardless of whether the member is static or instance-bound:
 
 ```cpp
-shard::ObjectInstance* Callback(const shard::CallState& context);
+void read_something(FuncCallState& state)
+{
+    std::int64_t value = state.get_integer_argument(0);
+    state.set_return_integer(value);
+}
 ```
 
-  The `context.Args` span contains the arguments exactly as they were passed from
-  ShardScript. For static methods, `Args[0]` is the first real argument. For instance
-  methods, `Args[0]` is `this` and the real parameters start at
-  `Args[1]`.
+For a static member, argument index `0` is the first declared parameter. For an instance member, index `0` is the receiver and the declared parameters start at `1`. Property getters and indexators follow the same rule: the receiver comes first.
 
 <Info>
-Register a method with `LINK_STATIC` when it has no implicit
-  `this`, and with `LINK_INSTANCE` when it is called on an object.
-  A mismatch will shift every argument index and usually corrupt the value types you read.
+The registration decides the offset. `LINK_STATIC` means there is no receiver, so the first declared parameter is index `0`. `LINK_INSTANCE` means the receiver occupies index `0` and shifts every declared parameter by one. A mismatch does not fail loudly; it makes each getter read the neighbouring slot as the wrong kind and fault at the first type check.
 </Info>
 
-  **2. Read primitive arguments.**
-
-  `ObjectInstance` provides typed readers for every ShardScript primitive. Use the
-  appropriate reader for the declared parameter type.
+Use `get_argument_count()` when a handler needs to reject an unexpected arity before reading anything:
 
 ```cpp
-std::int64_t integerValue   = context.Args[0]->AsInteger();
-double       doubleValue    = context.Args[0]->AsDouble();
-bool         booleanValue   = context.Args[0]->AsBoolean();
-wchar_t      characterValue = context.Args[0]->AsCharacter();
-std::uint8_t byteValue      = context.Args[0]->AsByte();
-const wchar_t* stringValue  = context.Args[0]->AsString();
-void*        nativePointer  = context.Args[0]->AsNint();
+void require_two(FuncCallState& state)
+{
+    if (state.get_argument_count() != 2)
+    {
+        state.throw_runtime(L"require_two expects exactly two arguments");
+        return;
+    }
+}
 ```
 
-| Reader | C++ return type | ShardScript type |
-| --- | --- | ---
-| `AsInteger()` | `std::int64_t` | `int` |
-| `AsDouble()` | `double` | `double` |
-| `AsBoolean()` | `bool` | `bool` |
-| `AsCharacter()` | `wchar_t` | `char` |
-| `AsByte()` | `std::uint8_t` | `byte` |
-| `AsString()` | `const wchar_t*` | `string` |
-| `AsNint()` | `void*` | `nint` |
+For a method with a receiver, the count includes the receiver.
 
-  **3. Guard reference arguments against null.**
+### 2. Read scalars with the typed getters
 
-  String, object, and array arguments can be `nullptr` or the singleton
-  `GarbageCollector::NullInstance`. Always test before dereferencing them. For strings,
-  return an empty managed string or throw a runtime error instead of crashing inside
-  `AsString()`.
+Each primitive has a getter that returns the C++ type the engine stores:
+
+| Getter | C++ result | ShardScript parameter type |
+| --- | --- | --- |
+| `get_boolean_argument(i)` | `bool` | `bool` |
+| `get_integer_argument(i)` | `std::int64_t` | `int` |
+| `get_float_argument(i)` | `double` | `float` |
+| `get_char_argument(i)` | `wchar_t` | `char` |
+| `get_nint_argument(i)` | `std::uintptr_t` | `nint` |
+| `get_string_argument(i)` | `std::wstring_view` | `string` |
 
 ```cpp
-ObjectInstance* arg = context.Args[0];
-
-if (arg == nullptr || arg == GarbageCollector::NullInstance)
+void read_scalars(FuncCallState& state)
 {
-    // Return a safe default instead of dereferencing a null reference argument.
-    return context.Collector.FromValue(std::wstring());
+    bool flag = state.get_boolean_argument(0);
+    std::int64_t count = state.get_integer_argument(1);
+    double ratio = state.get_float_argument(2);
+    wchar_t letter = state.get_char_argument(3);
+    std::uintptr_t handle = state.get_nint_argument(4);
+
+    if (flag)
+    {
+        state.set_return_integer(count + static_cast<std::int64_t>(letter) + static_cast<std::int64_t>(handle != 0));
+    }
+    else
+    {
+        state.set_return_float(ratio);
+    }
+}
+```
+
+<Note>
+ShardScript's floating-point primitive is `float`, but the engine stores it as a 64-bit IEEE-754 value, so the getter and the return setter both use `double` on the C++ side. `double` is not a ShardScript type.
+
+There is no `get_byte_argument`. A `byte` parameter is delivered as an integer cell, so read it with `get_integer_argument` and narrow with `static_cast<std::uint8_t>`, or let `get_arguments<std::uint8_t>()` do the narrowing for you.
+</Note>
+
+### 3. Read strings as views, not copies
+
+`get_string_argument` returns a `std::wstring_view` over the engine's string data. A null or empty string yields an empty view, so the common length and emptiness tests need no separate null guard. The view is valid for the duration of the callback; copy it into a `std::wstring` only when the text must outlive the call or when you want to mutate it.
+
+```cpp
+void string_length(FuncCallState& state)
+{
+    std::wstring_view text = state.get_string_argument(0);
+    state.set_return_integer(static_cast<std::int64_t>(text.size()));
 }
 
-const wchar_t* text = arg->AsString();
+void duplicate(FuncCallState& state)
+{
+    std::wstring_view borrowed = state.get_string_argument(0);
+
+    // A copy the handler owns, safe to keep past any further allocation.
+    std::wstring owned(borrowed);
+    owned += L" (copied)";
+
+    state.set_return_string(owned);
+}
 ```
 
-  **4. Read strings safely.**
+`set_return_string` accepts a `std::wstring_view` and materializes a managed string, so returning a local `std::wstring` is safe.
 
-  `AsString()` returns a pointer into a GC-managed instance. Copy the contents into a
-  `std::wstring` if you need to keep the text after the callback returns or pass it to
-  code that may trigger garbage collection.
+### 4. Read references and nullable arguments
+
+A reference argument (an instance of a struct, an interface, an array, or a delegate) is read as an `ObjectInstance` value handle. `get_argument` returns one by value; `borrow_argument` returns a `Borrowed<ObjectInstance>` claim that spells out the lifetime in the type.
 
 ```cpp
-ObjectInstance* arg = context.Args[0];
-
-if (arg == nullptr || arg == GarbageCollector::NullInstance)
+void array_length(FuncCallState& state)
 {
-    return context.Collector.FromValue(std::wstring());
+    Borrowed<ObjectInstance> values = state.borrow_argument(0);
+
+    if (values.is_null())
+    {
+        state.throw_argument_null(L"values");
+        return;
+    }
+
+    state.set_return_integer(values.raw().array_length());
 }
-
-std::wstring text = arg->AsString();
-
-// Transform the local copy; the original GC-owned buffer stays borrowed.
-std::transform(text.begin(), text.end(), text.begin(), ::towupper);
-
-return context.Collector.FromValue(text);
 ```
 
-  **5. Read native pointer arguments.**
-
-  Use `AsNint()` for opaque native pointers stored in a `nint`
-  field or parameter. Because the value is a raw pointer, it is especially important to validate it before
-  use.
+Nullable arguments have their own getters. `is_nullable_argument` reports whether the slot is declared nullable, `get_nullable_has_value` reports whether it currently carries a value, and `get_nullable_argument` returns the underlying value as an `ObjectInstance`.
 
 ```cpp
-ObjectInstance* arg = context.Args[0];
-
-if (arg == nullptr || arg == GarbageCollector::NullInstance)
+void optional_factor(FuncCallState& state)
 {
-    return context.Collector.FromValue(static_cast<std::int64_t>(0));
+    if (!state.is_nullable_argument(0))
+    {
+        state.throw_argument_null(L"factor");
+        return;
+    }
+
+    if (!state.get_nullable_has_value(0))
+    {
+        state.set_return_float(1.0);
+        return;
+    }
+
+    ObjectInstance underlying = state.get_nullable_argument(0);
+    state.set_return_float(static_cast<double>(underlying.as_integer()) * 2.0);
 }
-
-void* nativePointer = arg->AsNint();
-
-if (nativePointer == nullptr)
-{
-    return context.Collector.FromValue(static_cast<std::int64_t>(0));
-}
-
-std::int64_t address = reinterpret_cast<std::int64_t>(nativePointer);
-return context.Collector.FromValue(address);
 ```
 
-  **6. Use the `GetArgs<T...>` helper for multiple primitives.**
-
-  For simple static methods whose arguments are all primitives, the `GetArgs<T...>`
-  helper unpacks `context.Args` in order. It is used extensively in libraries such as
-  `system/math.shard.cpp`.
-
-```cpp
-// Read one primitive argument.
-auto [value] = GetArgs<double>(context);
-
-// Read two primitive arguments.
-auto [a, b] = GetArgs<double, double>(context);
-
-// Read mixed primitive arguments.
-auto [base, exponent] = GetArgs<double, int>(context);
-
-// Read self instance with mixed primitive arguments.
-auto [self, base, exponent] = GetArgs<ObjectInstance*, double, int>(context);
-
-double result = std::pow(base, static_cast<double>(exponent));
-return context.Collector.FromValue(result);
-```
+<Warning>
+When a handler serves an instance of a generic type, the argument's shape is the instantiated type, not the open type parameter `T`. Do not alias a `T`-typed parameter to a fixed primitive, and do not inspect the shape by comparing it with the symbol for `T`. Read `get_concrete_shape()` on the value when you need to know what was passed.
+</Warning>
 
 <Info>
-Structured bindings require the `auto` placeholder in C++. The actual types come from
-  the explicit template arguments to `GetArgs`, so the types are still fixed at compile
-  time.
+Every parameter carries an `EscapeContract`, and `add_parameter` defaults to `ESC_GLOBAL`. Declare the tightest claim the handler honours: `ESC_BORROW` when the handler only reads the argument for the call, `ESC_BOUNDED` when the value is stored into the receiver, and `ESC_GLOBAL` only when the handler keeps it beyond both. The contract is what lets the engine prove that a handler does not retain a call-scoped reference. See [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts).
 </Info>
 
-  **7. Put the pieces together in a single library.**
+### 5. Read a parameter list with `get_arguments<T...>()`
 
-  The following library registers a static class with several methods. Each method demonstrates one reading
-  pattern: primitives, null-safe strings, native pointers, and the `GetArgs` helper.
+When a static member has a short, fixed parameter list, `get_arguments<T...>()` reads every argument into a typed `std::tuple` in one call and verifies the arity for you. A count mismatch throws `std::invalid_argument` before any value is read.
 
-// argdemo.cpp
+Supported template arguments are `bool`, `std::int64_t`, `double`, `wchar_t`, `std::uint8_t`, `std::wstring_view`, `gmt::wstring`, `gmt::string`, `ObjectInstance`, and any native pointer `T*`.
+
+```cpp
+void weighted_sum(FuncCallState& state)
+{
+    std::tuple<double, std::int64_t, bool> args = state.get_arguments<double, std::int64_t, bool>();
+
+    double value = std::get<0>(args);
+    std::int64_t weight = std::get<1>(args);
+    bool enabled = std::get<2>(args);
+
+    if (!enabled)
+    {
+        state.set_return_float(value);
+        return;
+    }
+
+    state.set_return_float(value * static_cast<double>(weight));
+}
+```
+
+<Note>
+`get_arguments` deliberately rejects `const wchar_t*`, `std::wstring`, and `ObjectInstance*`: those types cannot be produced from the engine's storage without either a copy you did not ask for or a lifetime you cannot express. Use `std::wstring_view` for text and `ObjectInstance` for references.
+</Note>
+
+### 6. Put the pieces together in one library
+
+The library below registers a static `ArgDemo` type with four members: a pre-packed scalar list, a string length, a first-character reader that raises on an empty string, and a native-pointer test.
+
+`src/ArgDemo.cpp`:
+
 ```cpp
 #include <ShardScript.hpp>
 
-#include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <tuple>
 
 using namespace shard;
 
-static ObjectInstance* ReadPrimitives(const CallState& context)
+namespace
 {
-    // Args[0] is the first real argument because the method is LINK_STATIC.
-    std::int64_t integerValue   = context.Args[0]->AsInteger();
-    double       doubleValue    = context.Args[1]->AsDouble();
-    bool         booleanValue   = context.Args[2]->AsBoolean();
-    wchar_t      characterValue = context.Args[3]->AsCharacter();
-    std::uint8_t byteValue      = context.Args[4]->AsByte();
-
-    double result = static_cast<double>(integerValue) + doubleValue;
-
-    if (booleanValue)
+    void weighted_sum(FuncCallState& state)
     {
-        result = result + static_cast<double>(characterValue) + static_cast<double>(byteValue);
+        std::tuple<double, std::int64_t, bool> args = state.get_arguments<double, std::int64_t, bool>();
+
+        double value = std::get<0>(args);
+        std::int64_t weight = std::get<1>(args);
+        bool enabled = std::get<2>(args);
+
+        if (!enabled)
+        {
+            state.set_return_float(value);
+            return;
+        }
+
+        state.set_return_float(value * static_cast<double>(weight));
     }
 
-    return context.Collector.FromValue(result);
-}
-
-static ObjectInstance* SafeStringLength(const CallState& context)
-{
-    ObjectInstance* arg = context.Args[0];
-
-    if (arg == nullptr || arg == GarbageCollector::NullInstance)
+    void string_length(FuncCallState& state)
     {
-        // Return 0 for a null string instead of dereferencing it.
-        return context.Collector.FromValue(static_cast<std::int64_t>(0));
+        std::wstring_view text = state.get_string_argument(0);
+        state.set_return_integer(static_cast<std::int64_t>(text.size()));
     }
 
-    std::wstring text = arg->AsString();
-    std::int64_t length = static_cast<std::int64_t>(text.length());
-
-    return context.Collector.FromValue(length);
-}
-
-static ObjectInstance* PointerAddress(const CallState& context)
-{
-    ObjectInstance* arg = context.Args[0];
-
-    if (arg == nullptr || arg == GarbageCollector::NullInstance)
+    void first_char(FuncCallState& state)
     {
-        return context.Collector.FromValue(static_cast<std::int64_t>(0));
+        std::wstring_view text = state.get_string_argument(0);
+
+        if (text.empty())
+        {
+            state.throw_argument_out_of_range(L"text");
+            return;
+        }
+
+        state.set_return_char(text.front());
     }
 
-    void* pointer = arg->AsNint();
-
-    if (pointer == nullptr)
+    void pointer_is_set(FuncCallState& state)
     {
-        return context.Collector.FromValue(static_cast<std::int64_t>(0));
+        std::uintptr_t pointer = state.get_nint_argument(0);
+        state.set_return_boolean(pointer != 0);
     }
-
-    std::int64_t address = reinterpret_cast<std::int64_t>(pointer);
-    return context.Collector.FromValue(address);
 }
 
-static ObjectInstance* Power(const CallState& context)
+void register_argdemo(CompilationContext& context)
 {
-    auto [base, exponent] = GetArgs<double, int>(context);
+    SymbolTable& table = context.get_semantic_model().get_table();
+    NamespaceSymbol* demoNamespace = table.get_root_namespace()->lookup_or_create(L"argdemo", table);
 
-    double result = std::pow(base, static_cast<double>(exponent));
-    return context.Collector.FromValue(result);
+    SymbolBuilder<StructSymbol> builder(table, L"ArgDemo", demoNamespace);
+    builder.declare_global();
+    builder.get()->set_linking(LINK_STATIC);
+
+    // Every member is LINK_STATIC, so no receiver occupies argument index 0.
+    builder.add_method(L"weighted_sum", table.get_float_primitive(), LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"value", table.get_float_primitive(), ESC_BORROW)
+        .add_parameter(L"weight", table.get_integer_primitive(), ESC_BORROW)
+        .add_parameter(L"enabled", table.get_boolean_primitive(), ESC_BORROW)
+        .set_callback(&weighted_sum);
+
+    builder.add_method(L"string_length", table.get_integer_primitive(), LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"text", table.get_string_primitive(), ESC_BORROW)
+        .set_callback(&string_length);
+
+    builder.add_method(L"first_char", table.get_char_primitive(), LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"text", table.get_string_primitive(), ESC_BORROW)
+        .set_callback(&first_char);
+
+    builder.add_method(L"pointer_is_set", table.get_boolean_primitive(), LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"pointer", table.get_nint_primitive(), ESC_BORROW)
+        .set_callback(&pointer_is_set);
 }
 
-SHARDLIB_GETMETADATA
+SHARDLIB_GETMETADATA(lib)
 {
     lib.Name        = L"shard.argdemo";
     lib.Description = L"Argument reading demonstrations";
     lib.Version     = L"1.0.0";
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
-    SymbolBuilder<NamespaceSymbol> argDemo(context, L"argdemo");
-
-    argDemo.AddClass(L"ArgDemo", ACS_PUBLIC, LINK_STATIC, [](SymbolBuilder<ClassSymbol> type)
-    {
-        type.AddMethod(L"ReadPrimitives", TYPE_DOUBLE, LINK_STATIC, ACS_PUBLIC)
-            .AddParameter(L"i", TYPE_INT)
-            .AddParameter(L"d", TYPE_DOUBLE)
-            .AddParameter(L"b", TYPE_BOOL)
-            .AddParameter(L"c", TYPE_CHAR)
-            .AddParameter(L"y", TYPE_BYTE)
-            .SetCallback(&ReadPrimitives);
-
-        type.AddMethod(L"SafeStringLength", TYPE_INT, LINK_STATIC, ACS_PUBLIC)
-            .AddParameter(L"s", TYPE_STRING)
-            .SetCallback(&SafeStringLength);
-
-        type.AddMethod(L"PointerAddress", TYPE_INT, LINK_STATIC, ACS_PUBLIC)
-            .AddParameter(L"p", TYPE_NINT)
-            .SetCallback(&PointerAddress);
-
-        type.AddMethod(L"Power", TYPE_DOUBLE, LINK_STATIC, ACS_PUBLIC)
-            .AddParameter(L"base", TYPE_DOUBLE)
-            .AddParameter(L"exponent", TYPE_INT)
-            .SetCallback(&Power);
-    });
+    register_argdemo(context);
 }
 ```
+
+The namespace in the script is the one passed to the builder, `argdemo`, and the type is `ArgDemo`.
 
 ## Verification
 
-  Build the shared library from the source file above and load it with the `-l` flag.
-  The runtime loads any shared library that exports `ShardLib_GetMetadata` and
-  `ShardLib_EntryPoint`, whether the library lives inside
-  `ShardScript.Framework` or in its own directory.
+Build the shared library with your usual setup, then exercise each reader from script code.
 
-// app.shard
+`app.shard`:
+
 ```csharp
-using stdio;
 using argdemo;
+using stdio;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    double combined = ArgDemo.ReadPrimitives(10, 2.5, true, 'A', 5);
-    println("combined: " + combined);
+    total: float = ArgDemo.weighted_sum(2.5, 4, true);
+    println(total);
 
-    int stringLength = ArgDemo.SafeStringLength("ShardScript");
-    println("length: " + stringLength);
+    plain: float = ArgDemo.weighted_sum(2.5, 4, false);
+    println(plain);
 
-    int nullLength = ArgDemo.SafeStringLength(null);
-    println("null length: " + nullLength);
+    length: int = ArgDemo.string_length("ShardScript");
+    println(length);
 
-    nint ptr = cinterop.Alloc(64);
-    int address = ArgDemo.PointerAddress(ptr);
-    println("address non-zero: " + (address != 0));
+    letter: char = ArgDemo.first_char("Shard");
+    println(letter);
 
-    double powerResult = ArgDemo.Power(2.0, 8);
-    println("power: " + powerResult);
+    pointerSet: bool = ArgDemo.pointer_is_set(0);
+    println(pointerSet);
 }
 ```
 
-<Info>
-The `cinterop.Alloc` call above assumes the `shard.cinterop`
-  library is loaded. If it is not available in your environment, replace the pointer assignment with
-  `nint ptr = 0` and verify that `PointerAddress` returns 0.
-</Info>
-
-  Run the program with the path to your built shared library:
-
 ```bash
 # Windows
-shard app.shard -l build/argdemo.dll
+shard app.shard -l build/ArgDemo.dll
 
 # Linux
-shard app.shard -l build/libargdemo.so
+shard app.shard -l build/libArgDemo.so
 
 # macOS
-shard app.shard -l build/libargdemo.dylib
+shard app.shard -l build/libArgDemo.dylib
 ```
 
-  Expected output:
+Expected output:
 
 ```text
-combined: 82.5
-length: 11
-null length: 0
-address non-zero: true
-power: 256
+10
+2.5
+11
+S
+false
+```
+
+The empty-string case raises a managed exception instead of returning a character:
+
+```csharp
+using argdemo;
+using stdio;
+
+func Main() -> void
+{
+    try
+    {
+        letter: char = ArgDemo.first_char("");
+        println(letter);
+    }
+    catch ex: RuntimeException
+    {
+        println("raised: " + ex.message);
+    }
+}
 ```
 
 ## Troubleshooting
 
-  - **`AsString()` crashes.** The argument was probably `null`. Always check for `nullptr` and  `GarbageCollector::NullInstance` before calling `AsString()`.
-  - **Primitive values look corrupted.** Verify the method's  `SymbolLinking`. For instance methods, `Args[0]` is  `this`; for static methods, `Args[0]` is the first real argument. A mismatch shifts every index.
-  - **`GetArgs` throws or returns garbage.** Ensure the number and order of template arguments exactly match the registered parameter list. Mismatched types cause the readers to interpret the wrong object layout.
-  - **String data disappears after a GC call.**  `AsString()` returns a borrowed pointer into a managed object. Copy it into a  `std::wstring` if you keep it past the next allocation or collection point.
-  - **`AsNint()` returns an unexpected address.** Confirm the ShardScript side passed the pointer through a `nint` parameter, not an object reference. Native pointers are not subject to GC tracking, so type mismatches are not caught at runtime.
+- **A getter faults with a kind mismatch.** The index is off by one: an instance member's receiver occupies index `0`, while a static member's first parameter does. Check the `LINK_*` value passed to `add_method` against how the script calls the member.
+- **A string reads back as empty.** `get_string_argument` returns an empty view for a null or empty string. If the script passed text, confirm the parameter was declared with `table.get_string_primitive()` and that the argument was not consumed as a different kind.
+- **`get_arguments` throws `std::invalid_argument`.** The number of template arguments does not equal `get_argument_count()`. The message reports both numbers. Remember that the receiver counts as an argument.
+- **`get_arguments` fails to compile on a string type.** The helper accepts `std::wstring_view`, `gmt::wstring`, and `gmt::string`, not `const wchar_t*` or `std::wstring`. Switch the template argument to a view.
+- **Text is garbage after another allocation.** The view points into argument storage owned by the caller's frame, not into a buffer the handler owns. Copy into a `std::wstring` before handing the text to anything that outlives the call.
+- **A generic handler reads the wrong shape.** The argument carries the instantiated shape. Do not compare it against the open type parameter; use `get_concrete_shape()` on the value.
 
 ## See also
 
-  - `library-building/returning-values` — returning values to ShardScript.
-  - `library-building/working-with-objects` — working with object arguments.
-  - `library-building/native-callback-helpers` — helper functions for common conversions.
-  - `library-building/headers-quick-reference` — header locations.
+- [Returning Values](/library-building/how-to/returning-values) covers writing results back through the same call state.
+- [Working with Objects](/library-building/how-to/working-with-objects) covers reading fields and invoking managed members.
+- [`FuncCallState`](/library-building/reference/func-call-state) is the complete call-state reference.
+- [Native Callback Helpers](/library-building/reference/native-callback-helpers) documents `get_arguments` and the `wrap_native` shape.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts) covers choosing `ESC_BORROW`, `ESC_BOUNDED`, or `ESC_GLOBAL`.

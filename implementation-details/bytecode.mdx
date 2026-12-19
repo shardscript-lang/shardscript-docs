@@ -93,8 +93,7 @@ underflow/overflow.
 | `m_entryPoint` | `MethodSymbol*` | The method the VM starts at. |
 
 `LOADCONST_STRING` operands are ids into the literal table, not offsets. The runtime interns each
-literal once and reuses the instance per id, so the decoder never scans the data section with
-`wcslen`.
+literal once and reuses the instance per id, so the decoder does not scan the data section with `wcslen`.
 
 ### Opcode families
 
@@ -204,15 +203,15 @@ and `call println [ret 65535]` calls `println` with `ReturnSlotSentinel` because
 
 ## See also
 
-- [Compiler Pipeline](/implementation-details/compiler-pipeline) — how the image is produced.
-- [Virtual Machine Internals](/implementation-details/virtual-machine) — how the bytecode is executed.
-- [Garbage Collection](/syntax/resource-management/garbage-collection) — the write-barrier opcodes and deferred reference counting.
-- [Operators](/syntax/fundamentals/operators) — the language operators the arithmetic and comparison opcodes implement.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline): how the image is produced.
+- [Virtual Machine Internals](/implementation-details/virtual-machine): how the bytecode is executed.
+- [Garbage Collection](/syntax/resource-management/garbage-collection): the write-barrier opcodes and deferred reference counting.
+- [Operators](/syntax/fundamentals/operators): the language operators the arithmetic and comparison opcodes implement.
 
 ## Source
 
-- `ShardScript/include/shard/compilation/OperationCode.hpp` — the full opcode enum: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
-- `ShardScript/include/shard/compilation/VirtualProgramImage.hpp` — the image layout: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/VirtualProgramImage.hpp)
-- `ShardScript/src/compilation/ByteCodeEncoder.cpp` — operand encoding: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEncoder.cpp)
-- `ShardScript/include/shard/compilation/ByteCodeDecoder.hpp` — operand decoding: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/ByteCodeDecoder.hpp)
-- `ShardScript/src/compilation/ProgramDisassembler.cpp` — the `-d` listing format: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ProgramDisassembler.cpp)
+- `ShardScript/include/shard/compilation/OperationCode.hpp` (the full opcode enum): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
+- `ShardScript/include/shard/compilation/VirtualProgramImage.hpp` (the image layout): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/VirtualProgramImage.hpp)
+- `ShardScript/src/compilation/ByteCodeEncoder.cpp` (operand encoding): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEncoder.cpp)
+- `ShardScript/include/shard/compilation/ByteCodeDecoder.hpp` (operand decoding): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/ByteCodeDecoder.hpp)
+- `ShardScript/src/compilation/ProgramDisassembler.cpp` (the `-d` listing format): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ProgramDisassembler.cpp)

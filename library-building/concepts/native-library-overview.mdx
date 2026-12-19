@@ -5,7 +5,7 @@ description: What a ShardScript native library is, how the loader and entry poin
 
 ## Summary
 
-A **native library** is an ordinary shared library — `.dll` on Windows, `.so` on Linux, `.dylib` on macOS — written in C++ (or in any language that can consume the flat C ABI) and loaded by the compiler at run time. The only hard requirement is that the binary exports two C-linkage symbols: `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. Those two functions are how a library states its identity, declares its dependencies, and registers its types and functions into the semantic model.
+A native library is an ordinary shared library written in C++ (or in any language that can consume the flat C ABI) and loaded by the compiler at run time. On Windows it is a `.dll`, on Linux a `.so`, and on macOS a `.dylib`. The only hard requirement is that the binary exports two C-linkage symbols: `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. Those two functions are how a library states its identity, declares its dependencies, and registers its types and functions into the semantic model.
 
 ## What problem it solves
 
@@ -22,16 +22,16 @@ A native library is therefore the extension mechanism for the runtime, not an es
 
 ### Loading and discovery
 
-`shard.exe` (or an embedder) hands the compiler **one batch** of candidate libraries: every shared library under `<exe_dir>/system`, skipped when `--no-std` or `--exclude-std` is passed, plus every path given with `-l`/`--library`. An explicit path that does not exist is a hard error; a file that is not a ShardScript library is a warning and is skipped.
+`shard.exe` (or an embedder) hands the compiler one batch of candidate libraries: every shared library under `<exe_dir>/system`, skipped when `--no-std` or `--exclude-std` is passed, plus every path given with `-l`/`--library`. An explicit path that does not exist is a hard error; a file that is not a ShardScript library is a warning and is skipped.
 
 The compiler then, inside `CompilationContext::add_libraries`:
 
-1. loads each candidate and reads its metadata — a module that fails to load or lacks `ShardLib_GetMetadata` is skipped with a warning;
+1. loads each candidate and reads its metadata; a module that fails to load or lacks `ShardLib_GetMetadata` is skipped with a warning;
 2. matches every declared dependency against a semantic-version expression and picks the highest satisfying version; a missing dependency, a malformed expression, or an unsatisfied version is reported as a diagnostic;
 3. topologically sorts the resolved graph and reports a cycle as a diagnostic;
 4. calls the entry points **in that order**.
 
-Because load order is decided by the dependency graph before any entry point runs, a library never has to defend itself against a dependency that has not registered yet.
+Because load order is decided by the dependency graph before any entry point runs, a library does not have to defend itself against a dependency that has not registered yet.
 
 ### The two exports
 
@@ -52,14 +52,14 @@ namespace shard::mylib
 	}
 }
 
-SHARDLIB_GETMETADATA
+SHARDLIB_GETMETADATA(lib)
 {
 	lib.Name        = L"shard.mylib";
 	lib.Description = L"Short description of the library";
 	lib.Version     = L"1.0.0";
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
 	shard::mylib::register_mylib(context);
 }
@@ -70,7 +70,7 @@ SHARDLIB_ENTRYPOINT
 Declaring a dependency uses a static array, because the strings and the array must have static storage duration:
 
 ```cpp
-SHARDLIB_GETMETADATA
+SHARDLIB_GETMETADATA(lib)
 {
 	lib.Name        = L"shard.sockets";
 	lib.Description = L"Networking for ShardScript";
@@ -86,48 +86,48 @@ SHARDLIB_GETMETADATA
 }
 ```
 
-Every version must have all three numeric components: `1.2`, `~1.2`, and `1.2.0+build` all fail to parse. Constraints inside one expression are separated by whitespace or a comma with AND semantics, and there must be no space between an operator and its version (`>=1.0.0 <2.0.0`, never `>= 1.0.0`). There is no `||` and no build metadata.
+Every version must have all three numeric components: `1.2`, `~1.2`, and `1.2.0+build` all fail to parse. Constraints inside one expression are separated by whitespace or a comma with AND semantics, and there must be no space between an operator and its version (`>=1.0.0 <2.0.0` parses, `>= 1.0.0` does not). There is no `||` and no build metadata.
 
 <Info>
-`ShardLibMetadata::Name` is the library's identity for dependency resolution. The **script namespace** is a separate decision: `lookup_or_create(L"math", table)` creates whatever namespace the scripts should import with `using math;`. Pick one policy per library and document it.
+`ShardLibMetadata::Name` is the library's identity for dependency resolution. The script namespace is a separate decision: `lookup_or_create(L"math", table)` creates whatever namespace the scripts should import with `using math;`. Pick one policy per library and document it.
 </Info>
 
 ### Two halves, two vocabularies
 
 Registration code and callback code run at different times, receive different objects, and work with different types. Keeping them apart is the single most useful habit when writing a library.
 
-| | Registration — runs while libraries load | Callback — runs on every script call |
+| | Registration (runs while libraries load) | Callback (runs on every script call) |
 | --- | --- | --- |
 | When | once per compilation, as the library is loaded | on each call into the native |
 | Receives | `CompilationContext&` | `FuncCallState&` or `AsyncFuncCallState&` |
 | Works with | symbols: `StructSymbol`, `MethodSymbol`, `TypeShape` | boundary views and claims: `Borrowed`, `Bounded`, `Heaped`, `FieldView`, `ArrayView`, `ObjectInstance`, scalars |
 | Lives in | `src/<Lib>.cpp` and per-type registration files | `void fn(FuncCallState&)` free functions |
 
-Registration time means **library load time**, not C++ build time. The compiler loads the DLL, reads its metadata, and calls the entry point to build symbols into the current compilation's symbol table.
+Registration time means library load time, not C++ build time. The compiler loads the DLL, reads its metadata, and calls the entry point to build symbols into the current compilation's symbol table.
 
-The two halves share state only through **symbol caches**: file-scope statics (`StructSymbol* listStruct`), slot enums (`enum ListSlot`), or a registry class. Every symbol a callback needs should be cached during registration — never looked up by name in a hot path.
+The two halves share state only through symbol caches: file-scope statics (`StructSymbol* listStruct`), slot enums (`enum ListSlot`), or a registry class. Cache every symbol a callback needs during registration, then read it from the cache; do not look the symbol up by name in a hot path.
 
 ### Layering: `libframework` first, corelib last
 
 `<shard/libframework/*>` exists to give native libraries a safe boundary: it enforces ownership and escape rules in the type system (`Borrowed`, `Bounded`, `Heaped`), removes boilerplate (`FieldView`, `ArrayView`, `ScopedPin`, `PinBatch`, adapters), and hides frame, GC, and VM invariants (`FuncCallState`, `AsyncFuncCallState`, `AsyncToken`, `NativeWrapper`, `AsyncMutex`).
 
-Reach below it into `shard/runtime/*` or `shard/pragmatic/*` only when `libframework` genuinely has no wrapper for the operation — for example `PragmaticModel::declare_native_layout`, `state.get_vm().get_async()`, non-LIFO GC roots, or concrete-shape inspection. Raw calls accept unpinned locals, uncounted stores, and wrong-lifetime references without complaint, so they are the place bugs come from.
+Reach below it into `shard/runtime/*` or `shard/pragmatic/*` only when `libframework` has no wrapper for the operation, as with `PragmaticModel::declare_native_layout`, `state.get_vm().get_async()`, non-LIFO GC roots, or concrete-shape inspection. Raw calls accept unpinned locals, uncounted stores, and wrong-lifetime references without complaint, so they are the place bugs come from.
 
 ### Contracts a library declares
 
 Beyond naming symbols, registration is where a native method states how its values behave. These declarations are what the pragmatic phase of the compiler reads:
 
 - **`EscapeContract`** (`ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`) on every parameter and receiver. Borrowed values may be read or mutated during the call; bounded values may be stored into the receiver; global values may be stored anywhere.
-- **`Sink`** (`Borrowed`, `Bounded`, `Heaped`) on the callback side — the compile-time claim that mirrors the contract, with `Heaped` being a move-only refcount holder that promotes stack-pinned values onto the heap.
-- **Effect flags** via `MethodEffectSummary` and setters such as `set_may_throw`, `set_throws_type`, `set_mutates_instance`, `set_has_unknown_side_effects`, `set_instance_escape`, plus `promise_pure_function` for genuinely pure natives. Correct flags are what let the placement analyzer stack-place objects and reuse buffers.
+- **`Sink`** (`Borrowed`, `Bounded`, `Heaped`) on the callback side, the compile-time claim that mirrors the contract; `Heaped` is a move-only refcount holder that promotes stack-pinned values onto the heap.
+- **Effect flags** via `MethodEffectSummary` and setters such as `set_may_throw`, `set_throws_type`, `set_mutates_instance`, `set_has_unknown_side_effects`, `set_instance_escape`, plus `promise_pure_function` for pure natives. Correct flags are what let the placement analyzer stack-place objects and reuse buffers.
 - **`set_is_virtual(true)`** on every member of a custom interface. `implements()` records the contract but does not create vtable slots.
-- **`drop`** — a parameterless instance method returning `void`; the engine discovers it and uses it as the type's finalizer.
-- **Native layout** — `context.get_pragmatic_model().declare_native_layout(type, sizeof(T))` when a C API must take a POD struct by pointer.
-- **Fault behaviour** — callbacks report failure through `state.throw_runtime`, `throw_argument_null`, `throw_argument_out_of_range`, or `state.propagate(...)`, always followed by `return;`.
+- **`drop`**, a parameterless instance method returning `void`; the engine discovers it and uses it as the type's finalizer.
+- **Native layout** via `context.get_pragmatic_model().declare_native_layout(type, sizeof(T))` when a C API must take a POD struct by pointer.
+- **Fault behaviour**: callbacks report failure through `state.throw_runtime`, `throw_argument_null`, `throw_argument_out_of_range`, or `state.propagate(...)`, each followed by `return;`.
 
 ### Other languages
 
-C++ libraries use the headers under `ShardScript/include`. Libraries written in C, Rust, Zig, or C3 have their own binding frameworks layered over the flat C ABI in `<ShardScriptLibrary.h>` and `<ShardScriptExtern.h>`, which is generated by `tools/capi`. The conceptual model is identical — metadata, entry point, dependency graph, call-state handlers — but the surface is plain C.
+C++ libraries use the headers under `ShardScript/include`. Libraries written in C, Rust, Zig, or C3 have their own binding frameworks layered over the flat C ABI in `<ShardScriptLibrary.h>` and `<ShardScriptExtern.h>`, which is generated by `tools/capi`. The conceptual model is identical (metadata, entry point, dependency graph, call-state handlers), but the surface is plain C.
 
 ## Key ideas
 
@@ -137,11 +137,11 @@ C++ libraries use the headers under `ShardScript/include`. Libraries written in 
 
 **One DLL is one library, but not one source file.** The two exported functions may live in any translation unit of the project. Split registration by area, and keep one type or operator per dedicated source file rather than bundling unrelated types into a monolithic `Ops.cpp` with shared slot numbers and dispatch tables.
 
-**Only the compiler calls entry points.** A library must never call another library's `register_*` function. Declare the dependency in metadata and read the symbols the other library already published.
+**Only the compiler calls entry points.** A library must not call another library's `register_*` function. Declare the dependency in metadata and read the symbols the other library already published.
 
 **Resolve cross-library symbols at registration time and cache them.** Namespace `lookup` walks child namespaces only, so resolve by walking a namespace's `members`, or with the instance method `context.get_semantic_model().find_type_by_name(L"streams.IReadableStream")`. For two C++ libraries built with the same toolchain, the cheaper route is a versioned POD symbol block that the owner fills at registration and dependents read directly in callbacks.
 
-**There is no lazy symbol-resolution step.** Because the dependency graph is topologically sorted before any entry point runs, a dependency's symbols already exist when your entry point executes. Patterns that deferred lookups to the first call — per-callback `EnsureSymbols` helpers and similar — were a workaround for a load-order problem that v0.7 does not have: they hide typos, move failures from registration time to run time, and add a branch to every call.
+**There is no lazy symbol-resolution step.** Because the dependency graph is topologically sorted before any entry point runs, a dependency's symbols already exist when your entry point executes. Patterns that deferred lookups to the first call, such as per-callback `EnsureSymbols` helpers, worked around a load-order problem that v0.7 does not have. They hide typos and move failures from registration time to run time. They also add a branch to every call.
 
 **Use the engine's standard types, not string names.** `table.get_integer_primitive()`, `get_float_primitive()`, `get_string_primitive()`, `get_void_primitive()`, `table.find_or_create_array_type(tParam)`, `find_or_create_nullable_type(intType)`, `find_or_create_generic_type(iEnumerable, tParam)`, and `table.get_standard_type(StandardTypes::IPrintable)` return the canonical symbols. Note that the script-level floating-point type is `float`; on the C++ side it is carried as a `double` value (`get_float_primitive()`, `get_float_argument`, `set_return_float`).
 
@@ -165,7 +165,7 @@ Include `<ShardScript.hpp>` before anything that might pull in `Windows.h`. The 
 ## When not to use
 
 - The logic is ordinary application code. Plain `.shard` sources keep type checking, stack placement, and debugging on your side.
-- A capability you want is already reachable through an engine interface (`IPrintable`, `IEnumerable<T>`, `IDisposable`, `IThrowable`) — implement the interface instead of inventing a parallel API.
+- A capability you want is already reachable through an engine interface (`IPrintable`, `IEnumerable<T>`, `IDisposable`, `IThrowable`). Implement the interface instead of inventing a parallel API.
 - You only need to load an arbitrary shared library and call raw C exports. That is a different mechanism from registering a ShardScript library.
 
 <Note>
@@ -174,13 +174,13 @@ The libraries shipped in the ShardScript source tree (`ShardScript.Framework/`) 
 
 ## Related articles
 
-- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime) — how native types hold OS resources and when they are released.
-- [Callback Contract Overview](/library-building/concepts/callback-contract-overview) — what a native handler receives and how it returns values.
-- [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules) — pinning, stack placement, and the lifetime claims a library must respect.
-- [Design Best Practices](/library-building/concepts/design-best-practices) — file layout, naming, contracts, and review habits for a library surface.
-- [ShardLib Entrypoint Reference](/library-building/reference/shardlib-entrypoint) — the exact signatures and metadata fields of the two exports.
-- [Headers Quick Reference](/library-building/reference/headers-quick-reference) — which header provides which type.
-- [Runtime Architecture](/getting-started/runtime-architecture) — where libraries sit in the compilation and execution pipeline.
+- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime): how native types hold OS resources and when they are released.
+- [Callback Contract Overview](/library-building/concepts/callback-contract-overview): what a native handler receives and how it returns values.
+- [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules): pinning, stack placement, and the lifetime claims a library must respect.
+- [Design Best Practices](/library-building/concepts/design-best-practices): file layout, naming, contracts, and review habits for a library surface.
+- [ShardLib Entrypoint Reference](/library-building/reference/shardlib-entrypoint): the exact signatures and metadata fields of the two exports.
+- [Headers Quick Reference](/library-building/reference/headers-quick-reference): which header provides which type.
+- [Runtime Architecture](/getting-started/runtime-architecture): where libraries sit in the compilation and execution pipeline.
 
 <Note>
 The declarations behind this page live in `ShardScript/include/shard/LibraryMetadata.hpp` (metadata and the `SHARDLIB_*` macros), `ShardScript/include/shard/semantic/SymbolBuilder.hpp` (the registration DSL), `ShardScript/include/shard/ReferenceContract.hpp` and `ShardScript/include/shard/libframework/` (contracts and the boundary toolkit), and `ShardScript/include/ShardScriptLibrary.h` (the flat C ABI).

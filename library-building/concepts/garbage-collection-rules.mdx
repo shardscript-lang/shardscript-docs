@@ -3,10 +3,10 @@ title: Garbage Collection Rules for Native Libraries
 description: How the deferred reference-counting collector treats values a C++ callback creates, holds and returns, and when you must pin them.
 ---
 
-Native callbacks run inside a deferred reference-counting collector backed by a non-moving
-slab allocator. Almost every lifetime bug in a native library comes down to one fact: a
-managed value that is reachable only from a C++ local is invisible to the collector, and the
-next allocation can reclaim it. This article states the rules that follow from that fact.
+Native callbacks run inside a deferred reference-counting collector. Almost every lifetime bug
+in a native library comes down to one fact: a managed value that is reachable only from a C++
+local is invisible to the collector, and the next allocation can reclaim it. This article
+states the rules that follow from that fact.
 
 ## Summary
 
@@ -14,18 +14,18 @@ A native callback borrows its arguments, builds results through `FuncCallState`,
 anything it still needs across a later allocation alive with `ScopedPin`, `PinBatch`,
 `Heaped<ObjectInstance>` or a counted field store. The compile-time `EscapeContract` and
 `Sink` claims (`Borrowed`, `Bounded`, `Heaped`) encode how far a value may travel, so an
-unsafe store fails to compile instead of corrupting memory. Strong reference cycles are never
+unsafe store fails to compile instead of corrupting memory. Strong reference cycles are not
 reclaimed, so `weak` fields are the only way to break them.
 
 ## What problem it solves
 
 The runtime hands a callback values it does not count on your behalf. C++ has no way to
-declare "this local keeps a script object alive", so three classes of bug are always one
+declare "this local keeps a script object alive", so three classes of bug are one
 forgotten line away:
 
 - **Reclaim under a live local.** A callback allocates a value, does not store it yet, and
-  allocates something else. Allocating can reconcile the collector, and the first value —
-  reachable only from the C++ local — is gone.
+  allocates something else. Allocating can reclaim unreachable values, and the first value,
+  reachable only from the C++ local, is gone.
 - **Widening a claim that is not true.** A helper that only reads an argument and one that
   stores it into a long-lived field look identical at the call site. Without a claim the
   compiler cannot tell them apart.
@@ -40,36 +40,35 @@ requirement rather than a rare crash. Pre-v0.7 code solved the same problems wit
 
 ### What the collector is
 
-Objects the runtime hands out are laid out as a 16-byte `ObjectHeader` followed by the
-payload. The header holds the shape pointer, a 32-bit `control` word, and the payload size.
-The low 24 bits of `control` are the incoming reference count; above them sit the flags the
-collector uses to tell one storage state from another, including `YOUNG`,
-`LISTED_IN_ZCT`, `FINALIZED`, `MARKED`, `ENTRY_TAG` and `STACK_PINNED`.
+Primitives are inline values: an `int` field or an `int` local is not an object at all and
+does not enter this discussion. Heap objects have a fixed address for as long as they are alive:
+the collector does not move objects, so a raw address or a payload view stays valid while
+something keeps the object alive.
 
-Primitives are inline values — an `int` field or an `int` local is not an object at all and
-never enters this discussion. Heap cells come from a non-moving `SlabAllocator` (size-classed,
-backed by mimalloc); because the allocator never moves a payload, a raw address stays valid
-for as long as the object is alive.
+Reference counting is **deferred**. A count that drops to zero does not free the object at
+that instant; the runtime reclaims dead objects during a later collection, which can happen
+on a subsequent allocation. A collection keeps whatever is reachable from live call values,
+static fields, pinned values and registered roots, clears `weak` fields whose target died, and
+runs the `drop` finalizer of each dead object. Arguments and other values owned by an active
+call stay alive for the duration of that call.
 
-Reference counting is **deferred**. A count that drops to zero does not free anything
-immediately: the address is queued in `m_zeroCountTable`, fresh objects are recorded in
-`m_youngTable`, and `reconcile()` performs the pass — it marks from the roots, sweeps the
-zero-count table, graduates or frees the young table, clears the collected entries out of
-`m_weakSlots`, and runs each dead object's `drop` finalizer. Frame slots and eval-stack
-entries carry `STACK_PINNED`: they are never counted and never freed by the collector, since
-the frame owns their storage.
+<Note>
+The collector's internals are covered in
+[Virtual Machine](/implementation-details/virtual-machine). Native library code only needs the
+lifetime contracts above.
+</Note>
 
 ### What keeps a value alive
 
 | Mechanism | Lifetime it grants | Where it comes from |
 | --- | --- | --- |
-| A frame slot or an argument | The duration of the call | The VM pushes the frame before your handler runs |
+| An argument or receiver | The duration of the call | Passed to your handler by the runtime |
 | `ScopedPin(collector, value)` | Until the guard's scope exits (strictly LIFO) | `shard/libframework/ScopedPin.hpp` |
 | `PinBatch(collector)` + `add(value)` | Until the batch's scope exits; unpins every entry in reverse order | `shard/libframework/ScopedPin.hpp` |
 | `Bounded<ObjectInstance>` from `state.store_field(slot, value)` | While the receiver's field holds it | `FuncCallState.hpp`, `Sink.hpp` |
 | `Heaped<ObjectInstance>` from `state.heaped(value)` | Until the holder is destroyed or releases ownership | `Sink.hpp` |
-| A `nint` field holding a raw pointer | Nothing as far as script objects go: the pointer is a scalar the collector never follows | `SymbolTable::get_nint_primitive()` |
-| A `weak` field | Nothing: the collector records the slot and clears it when the target dies | `weak` in ShardScript source |
+| A `nint` field holding a raw pointer | Nothing as far as script objects go: the pointer is a scalar the collector does not follow | `SymbolTable::get_nint_primitive()` |
+| A `weak` field | Nothing: the field reads as null once the target is reclaimed | `weak` in ShardScript source |
 
 Nothing else does. A C++ local, a `std::vector` element, a `Borrowed<T>` and a
 `std::wstring_view` returned by `get_string_argument` are all views with no claim attached.
@@ -77,7 +76,7 @@ Nothing else does. A C++ local, a `std::vector` element, a `Borrowed<T>` and a
 ### Rule 1: pin before the next allocation
 
 This is the hazard that produces most v0.7 crashes. `ScopedPin` must be constructed
-**immediately after** the value it protects and **before** the next call that can allocate:
+immediately after the value it protects and before the next call that can allocate:
 
 ```cpp
 #include <ShardScript.hpp>
@@ -113,13 +112,13 @@ void list_grow_and_add(FuncCallState& state)
 }
 ```
 
-Pin **after** a second allocation and the first value may already be gone:
+If you pin after a second allocation, the first value may already be gone:
 
 ```cpp
 // `elementType` is a StructSymbol* cached at registration time.
 ObjectInstance first = state.allocate_array(elementType, 16);
 
-// WRONG: this allocation can reconcile before anything pins `first`.
+// WRONG: this allocation can reclaim `first` before anything pins it.
 ObjectInstance second = state.allocate_array(elementType, 32);
 
 ScopedPin tooLate(state.get_vm().get_collector(), first);
@@ -145,17 +144,17 @@ for (ObjectInstance element : ArrayAdapter(source))
 ```
 
 Both guards are move-only and strictly LIFO. They cannot outlive their stack frame, so they
-are never the right tool for an asynchronous continuation — use `Heaped<ObjectInstance>`
+are the wrong tool for an asynchronous continuation; use `Heaped<ObjectInstance>`
 (or corelib `collector.add_root` / `remove_root` for non-LIFO roots) there.
 
 ### Rule 2: arguments are borrowed, results are built by the state
 
 `state.borrow_argument(index)` returns a `Borrowed<ObjectInstance>`: a value valid for this
-call, carrying no count and releasing nothing. Never free, delete or reflect on the lifetime
-of an argument, and never store a `Borrowed<T>` anywhere that outlives the handler — the
-frame dies the moment you return.
+call, carrying no count and releasing nothing. Do not free, delete or reflect on the lifetime
+of an argument, and do not store a `Borrowed<T>` anywhere that outlives the handler; the
+argument's storage is released the moment you return.
 
-Values you produce go through `FuncCallState`, which allocates them, roots them for the
+Values you produce go through `FuncCallState`, which allocates them, keeps them alive for the
 duration of the call and writes them into the caller's storage:
 
 - Scalar returns: `set_return_integer`, `set_return_float`, `set_return_boolean`,
@@ -167,8 +166,9 @@ duration of the call and writes them into the caller's storage:
 
 Errors travel the same route: `state.throw_runtime(...)`, `state.throw_argument_null(...)`,
 `state.throw_argument_out_of_range(...)` and `state.propagate(exception)`, each followed by
-`return;`. The VM boundary catches `const std::exception&` but has no `catch (...)`, so any
-other C++ exception unwinds past `pop_frame()` and corrupts the call stack.
+`return;`. The runtime turns a thrown `std::exception` into a script error, but it does not
+catch any other C++ exception, so a throw that is not a `std::exception` unwinds out of the
+handler and corrupts the call stack.
 
 ### Rule 3: declare how far a value travels
 
@@ -177,12 +177,12 @@ parameter or receiver: how far may the value the caller passes in travel inside 
 
 | Constant | Meaning |
 | --- | --- |
-| `ESC_BORROW` | Read or mutate during the call only; never stored (`BORROWED_REFERENCE`) |
+| `ESC_BORROW` | Read or mutate during the call only; not stored (`BORROWED_REFERENCE`) |
 | `ESC_BOUNDED` | May be stored in the receiver's own fields (`INSTANCE_BOUNDED`) |
 | `ESC_GLOBAL` | May be stored anywhere: a global, another object, a long-lived native structure (`GLOBAL`) |
 
-Managed code declares nothing — the sink analysis infers the contract from the method body.
-A native declares it explicitly, and the default is the loosest one:
+Managed code declares nothing; the compiler infers the contract from the method body. A
+native declares it explicitly, and the default is the loosest one:
 
 ```cpp
 SymbolBuilder<MethodSymbol>& add_parameter(std::wstring_view name, StructSymbol* type,
@@ -191,8 +191,8 @@ SymbolBuilder<MethodSymbol>& add_parameter(std::wstring_view name, StructSymbol*
 
 That default matters. A native that only reads its argument but is registered without
 `ESC_BORROW` tells the compiler the value may be stored globally, which silently permits
-callers to hand it values the compiler would otherwise have kept in a frame slot. Annotate
-every parameter, and set the receiver with `set_instance_escape(...)`:
+callers to hand it values the compiler would otherwise have been able to keep short-lived.
+Annotate every parameter, and set the receiver with `set_instance_escape(...)`:
 
 ```cpp
 builder.add_method(L"length", floatType, LINK_INSTANCE, ACS_PUBLIC)
@@ -210,22 +210,21 @@ its storage supports:
 | `Bounded<T>` | Outlives the call because the receiver's field holds it, and is not counted by you | `state.store_field(slot, value)` (explicit constructor otherwise) |
 | `Heaped<T>` | Counted, move-only, and released when the holder dies | `state.heaped(value)` or `InvokeResult::take_owned()` |
 
-A stronger claim satisfies a weaker one; the reverse never compiles. `sink_upcast<Target>`
-is the single deliberate exception, because it acquires the count it claims — its
+A stronger claim satisfies a weaker one; the reverse does not compile. `sink_upcast<Target>`
+is the single deliberate exception, because it acquires the count it claims. Its
 documented purpose is promoting a `Borrowed<T>` into a `Bounded<T>`/`Heaped<T>` safely.
-`Heaped<ObjectInstance>` promotes a frame-resident value onto the heap before retaining it,
-since retaining a `STACK_PINNED` payload would mint a claim that is not true.
+`Heaped<ObjectInstance>` makes its own counted copy of a value that may live only for the
+current call, so the holder can outlive the call.
 
 ### Rule 4: cycles are yours to break
 
 Reference counting cannot reclaim a cycle, and the collector does not run a cycle detector.
 Two instances that hold each other, a parent that holds children which hold the parent back,
-a cache that points at its own entries — all of these stay alive until the process exits.
+a cache that points at its own entries. All of these stay alive until the process exits.
 
-The remedy in script code is the `weak` field: it does not contribute a count, and the
-collector records the slot in `m_weakSlots`, clearing it during `reconcile()` when the target
-is swept. Register the weak side of every back-reference, and treat every cleared weak slot
-as "may read as null at any time".
+The remedy in script code is the `weak` field: it does not contribute a count, and it is
+cleared to null when its target is reclaimed. Register the weak side of every back-reference,
+and treat every weak field as "may read as null at any time".
 
 ### Rule 5: release native resources from `drop`
 
@@ -238,10 +237,10 @@ builder.add_method(L"drop", voidType, LINK_INSTANCE, ACS_PUBLIC)
     .set_callback(&handle_close);
 ```
 
-The collector runs `drop` at most once per object — the header's `FINALIZED` flag is set
-before the callback runs, so a second reclamation pass cannot repeat it. Stack-placed
-instances run `drop` at scope exit or on reassignment; heap instances run it on reclamation.
-Static fields never get an automatic `drop`, so a native resource held in one needs explicit
+The collector runs `drop` at most once per object: once `drop` has started for an object, no
+later collection can run it again. Stack-placed instances run `drop` at scope exit or on
+reassignment; heap instances run it when they are reclaimed.
+Static fields do not get an automatic `drop`, so a native resource held in one needs explicit
 teardown at VM shutdown.
 
 Native libraries own *their* resources, not script objects: a registered `drop` must release
@@ -251,14 +250,14 @@ callback shape in full.
 
 ### Rule 6: prove it with `--gc-stress`
 
-The interpreter's `--gc-stress` flag forces a reconcile before every single allocation, which
-turns "usually the reconcile happens later" into a deterministic failure:
+The interpreter's `--gc-stress` flag runs a collection before each allocation, which
+turns "usually reclamation happens later" into a deterministic failure:
 
 ```bash
 ./shard.exe -l MyLibrary.dll --gc-stress tests/alloc_churn.shard
 ```
 
-Run every library test twice — once plain, once with `--gc-stress` — and diff the output.
+Run every library test twice, once plain and once with `--gc-stress`, and diff the output.
 AddressSanitizer does not catch these bugs; it sees valid, still-allocated memory. A missing
 pin is exactly the class of defect it cannot see.
 
@@ -272,20 +271,20 @@ thread-pool continuation. For those, hold the value in `Heaped<ObjectInstance>`,
 ## Key ideas
 
 **Allocation is the only event that matters.** Not "the GC runs eventually" but "this call
-allocates, so a reconcile can happen here". Every rule above is a special case of "what
+allocates, so the collector can reclaim here". Every rule above is a special case of "what
 still keeps this value alive at the next allocating call?".
 
 **Claims are compile-time, counts are runtime.** `Borrowed` / `Bounded` / `Heaped` and
 `ESC_BORROW` / `ESC_BOUNDED` / `ESC_GLOBAL` stop a value from being stored in storage it
-cannot reach. They do not keep anything alive themselves — only a pin, a frame slot, a
+cannot reach. They do not keep anything alive themselves; only a pin, a call argument, a
 counted field, a `Heaped` holder or a root does that.
 
-**Deferred RC is not tracing.** The allocator never moves a payload, so raw addresses stay
-valid, but there is no mark-and-sweep of unreachable cycles. If your library builds a graph
-the script can no longer reach, that graph leaks.
+**Reference counting does not collect cycles.** Because objects do not move, raw addresses
+stay valid while an object lives, but unreachable cycles are not reclaimed. If your library
+builds a graph the script can no longer reach, that graph leaks.
 
-**`drop` is at most once, and never automatic for statics.** The `FINALIZED` flag guarantees
-the callback runs a single time; it does not guarantee a time. Anything that must be released
+**`drop` is at most once, and not automatic for statics.** The runtime guarantees the
+callback runs a single time; it does not guarantee a time. Anything that must be released
 deterministically needs an explicit `Dispose`/`close` path sharing the same body.
 
 ## When to use
@@ -305,19 +304,19 @@ deterministically needs an explicit `Dispose`/`close` path sharing the same body
   `drop` and `weak` are documented in the resource-management articles.
 - Your callback reads scalars, computes, and returns a scalar without allocating. There is
   nothing to pin and nothing to record.
-- The value is a raw native pointer stored in a `nint` field. `nint` is a plain scalar — the
-  collector has no opinion about what it points at, and never frees it for you.
+- The value is a raw native pointer stored in a `nint` field. `nint` is a plain scalar: the
+  collector has no opinion about what it points at, and does not free it for you.
 - A framework library already documents the lifetime for you. The standard-library libraries
   are not documented yet; do not treat their current code as the contract.
 
 ## Related articles
 
-- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime) — the idempotent `drop` / `Dispose` / `close` pattern for types that own OS resources.
-- [What a Native Library Is](/library-building/concepts/native-library-overview) — loading, metadata and the registration/callback split.
-- [Design Best Practices](/library-building/concepts/design-best-practices) — where pinning and contracts fit in a well-shaped library.
-- [`ScopedPin` and `PinBatch`](/library-building/reference/scoped-pin) — the reference for the two pinning guards.
-- [`Sink` and Escape Contracts](/library-building/reference/sink-and-escape-contracts) — `Borrowed`, `Bounded`, `Heaped` and `ESC_*` in full.
-- [`FuncCallState`](/library-building/reference/func-call-state) — arguments, views, allocation, returns and fault raising.
-- [Garbage Collection](/syntax/resource-management/garbage-collection) — the same collector from the script perspective.
-- [`drop` and `weak`](/syntax/resource-management/drop-and-weak) — deterministic finalization and cycle breaking in ShardScript.
-- [Troubleshooting](/library-building/how-to/troubleshooting) — symptoms to expect when a pin or a contract is wrong.
+- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime): the idempotent `drop` / `Dispose` / `close` pattern for types that own OS resources.
+- [What a Native Library Is](/library-building/concepts/native-library-overview): loading, metadata and the registration/callback split.
+- [Design Best Practices](/library-building/concepts/design-best-practices): where pinning and contracts fit in a well-shaped library.
+- [`ScopedPin` and `PinBatch`](/library-building/reference/scoped-pin): the reference for the two pinning guards.
+- [`Sink` and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `Borrowed`, `Bounded`, `Heaped` and `ESC_*` in full.
+- [`FuncCallState`](/library-building/reference/func-call-state): arguments, views, allocation, returns and fault raising.
+- [Garbage Collection](/syntax/resource-management/garbage-collection): the same collector from the script perspective.
+- [`drop` and `weak`](/syntax/resource-management/drop-and-weak): deterministic finalization and cycle breaking in ShardScript.
+- [Troubleshooting](/library-building/how-to/troubleshooting): symptoms to expect when a pin or a contract is wrong.

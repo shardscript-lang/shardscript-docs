@@ -50,7 +50,7 @@ The declaration forms are:
 - **Access:** `.`
 
 <Info>
-`and` and `or` are overloadable keywords; `&&` and `||` are not lexed at all. The single-character `|` and `&` operators are overloadable, but they are not short-circuiting and do not apply to `bool` operands. `|=` and `&=` are not overloadable, `=` is plain assignment, and `++`/`--` always resolve to the built-in increment and decrement, never to an operator method.
+`and` and `or` are overloadable keywords; `&&` and `||` are not lexed at all. The single-character `|` and `&` operators are overloadable, but they are not short-circuiting and do not apply to `bool` operands. `|=` and `&=` are not overloadable, `=` is plain assignment, and `++`/`--` resolve to the built-in increment and decrement rather than an operator method.
 </Info>
 
 ## Parameters / Arguments
@@ -74,38 +74,38 @@ Parameter types are matched against the operand types by exact type equality, so
 
 ## Exceptions / Errors
 
-- **Not public** — `Operator overloads must be declared public`.
-- **Wrong linking** — `Operator overloads must be declared static`, reported for any token other than `.`.
-- **Outside a type** — `Operators cannot be declared outside of Structures`.
-- **Inside an interface** — `Operators cannot be declared inside an interface`.
-- **In a static type** — `Cannot declare an operator overload in a static Type`, reported for any token other than `.`.
-- **No body** — `Operator overload should have a Body`; an operator declaration ending in `;` without a body is rejected.
-- **Generic operator** — `Operators cannot declare generic type parameters`.
-- **Unknown token** — `Expected overloadable operator token`.
-- **Unresolvable operand** — `Operator '<token>' is not defined for type '<type>'`, reported when no overload matches and no built-in applies.
-- **Access operator shape** — `Access operator ('.') must take exactly one parameter`, `Access operator ('.') cannot return 'void'`, `Type can only declare one access operator ('.') overload`, and `Type declaring access operator ('.') cannot have public fields`.
-- **Conversion operator shape** — `Conversion operator 'as' must be static` and `Conversion operator 'as' must take exactly one parameter`.
-- **Ambiguous cast** — `Ambiguous cast from '<source>' to '<target>'. Multiple user-defined 'operator as' conversions are available`.
+- **Not public.** `Operator overloads must be declared public`.
+- **Wrong linking.** `Operator overloads must be declared static`, reported for any token other than `.`.
+- **Outside a type.** `Operators cannot be declared outside of Structures`.
+- **Inside an interface.** `Operators cannot be declared inside an interface`.
+- **In a static type.** `Cannot declare an operator overload in a static Type`, reported for any token other than `.`.
+- **No body.** `Operator overload should have a Body`; an operator declaration ending in `;` without a body is rejected.
+- **Generic operator.** `Operators cannot declare generic type parameters`.
+- **Unknown token.** `Expected overloadable operator token`.
+- **Unresolvable operand.** `Operator '<token>' is not defined for type '<type>'`, reported when no overload matches and no built-in applies.
+- **Access operator shape.** `Access operator ('.') must take exactly one parameter`, `Access operator ('.') cannot return 'void'`, `Type can only declare one access operator ('.') overload`, and `Type declaring access operator ('.') cannot have public fields`.
+- **Conversion operator shape.** `Conversion operator 'as' must be static` and `Conversion operator 'as' must take exactly one parameter`.
+- **Ambiguous cast.** `Ambiguous cast from '<source>' to '<target>'. Multiple user-defined 'operator as' conversions are available`.
 
 ## Remarks
 
-**Resolution order.** When an operator is applied to non-primitive operands, the binder first searches the left operand's type for a matching `operator` overload, then the right operand's type. For primitive operands the built-in operators are tried first, so a user overload on a primitive type is not consulted. If nothing matches, analysis reports that the operator is not defined for the type rather than silently falling back.
+**Resolution order.** When an operator is applied to non-primitive operands, the compiler first searches the left operand's type for a matching `operator` overload, then the right operand's type. For primitive operands the built-in operators are tried first, so a user overload on a primitive type is not consulted. If nothing matches, the compiler reports that the operator is not defined for the type rather than silently falling back.
 
 **Static, except the access operator.** Binary, comparison, compound-assignment, unary, and conversion operators are static: both operands are explicit and there is no implicit receiver. The access operator `.` may be declared static or as an instance member; when it is an instance member the receiver is passed implicitly.
 
 **Logical operators.** `and` and `or` short-circuit and require `bool` operands only for the built-in form. On a non-primitive type an overloaded `operator and` / `operator or` is resolved like any other binary operator and behaves as an ordinary method call.
 
-**Conversion operators are bidirectional.** For a cast `value as T`, the binder looks for an `as` operator declared on the source type and on the target type, and uses whichever matches. Declared in source, an `as` operator takes exactly one parameter — the value being converted — and declares the target type as its return type; native libraries may also register a parameterless `as` operator on the target type. If both the source and the target type provide a conversion, the cast is reported as ambiguous. Nullable re-tagging, reference casts, and numeric conversions are handled separately, so an `as` overload is only needed for genuinely user-defined conversions.
+**Conversion operators are bidirectional.** For a cast `value as T`, the compiler looks for an `as` operator declared on the source type and on the target type, and uses whichever matches. Declared in source, an `as` operator takes exactly one parameter (the value being converted) and declares the target type as its return type; a native library may also provide a parameterless `as` operator on the target type. If both the source and the target type provide a conversion, the cast is reported as ambiguous. Nullable re-tagging, reference casts, and numeric conversions are handled separately, so an `as` overload is only needed for user-defined conversions.
 
-**The access operator intercepts missing members.** `.` is consulted only when the receiver type declares no field, property, or method with the requested name; existing members always win. The member identifier is passed to the operator as a `string`, which enables name-based dynamic access. Because the operator stands in for the type's member set, a type that declares `.` may not declare public fields, and its own members may not invoke its own access operator.
+**The access operator intercepts missing members.** `.` is consulted only when the receiver type declares no field, property, or method with the requested name; existing members win. The member identifier is passed to the operator as a `string`, which enables name-based dynamic access. Because the operator stands in for the type's member set, a type that declares `.` may not declare public fields, and its own members may not invoke its own access operator.
 
-**Indexers are not operators.** The `[ ]` access form is not part of the overloadable token set. It is provided by indexer members such as `Name[index: int] -> T { get; set; }`, which the binder resolves through a separate indexer lookup. See [Fields and Properties](/syntax/object-oriented/fields-and-properties).
+**Indexers are not operators.** The `[ ]` access form is not part of the overloadable token set. It is provided by indexer members such as `Name[index: int] -> T { get; set; }`, which are resolved separately from operators. See [Fields and Properties](/syntax/object-oriented/fields-and-properties).
 
 **`nil` and lifted operators.** For nullable operands, lifted built-in operators and nullable comparison rules are applied before user overloads; an overload whose parameter types are non-nullable is only selected for non-null operands.
 
 ## Examples
 
-**Binary arithmetic.**
+### Binary arithmetic
 
 ```csharp
 using stdio;
@@ -147,7 +147,7 @@ func Main() -> void
 }
 ```
 
-**Comparison.**
+### Comparison
 
 ```csharp
 using stdio;
@@ -184,7 +184,7 @@ func Main() -> void
 }
 ```
 
-**Unary.**
+### Unary
 
 ```csharp
 using stdio;
@@ -223,7 +223,7 @@ func Main() -> void
 }
 ```
 
-**Conversion with `as`.**
+### Conversion with `as`
 
 ```csharp
 using stdio;
@@ -262,7 +262,9 @@ func Main() -> void
 }
 ```
 
-**Access operator.** The struct has no public fields, so member lookups that miss fall through to `.`:
+### Access operator
+
+The struct has no public fields, so member lookups that miss fall through to `.`. The requested member name reaches the operator as a `string`.
 
 ```csharp
 using stdio;
@@ -291,7 +293,9 @@ func Main() -> void
 }
 ```
 
-**Indexer.** An indexer is a member, not an operator overload, but it is the way to make `record[index]` work:
+### Indexer
+
+An indexer is a member, not an operator overload, but it is the way to make `record[index]` work:
 
 ```csharp
 using stdio;
@@ -324,12 +328,12 @@ Declaring `operator +` does not provide `operator +=`, and the reverse is also t
 
 ## See also
 
-- [Methods](/syntax/object-oriented/methods) — declaration, visibility, and linking of members.
-- [Structs](/syntax/object-oriented/structs) — the only type that can declare operator overloads.
-- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — properties and indexers, including the `Name[...] -> T` form.
-- [Extension Methods](/syntax/object-oriented/extension-methods) — the other compile-time sugar over static functions.
-- [Operators](/syntax/fundamentals/operators) — the built-in behavior of every operator token.
-- [Generics](/syntax/object-oriented/generics) — declaring overloads on generic structs.
+- [Methods](/syntax/object-oriented/methods): declaration, visibility, and linking of members.
+- [Structs](/syntax/object-oriented/structs): the only type that can declare operator overloads.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties): properties and indexers, including the `Name[...] -> T` form.
+- [Extension Methods](/syntax/object-oriented/extension-methods): the other form of compile-time sugar over static functions.
+- [Operators](/syntax/fundamentals/operators): the built-in behavior of every operator token.
+- [Generics](/syntax/object-oriented/generics): declaring overloads on generic structs.
 
 ## Source
 

@@ -1,667 +1,670 @@
 ---
-title: 'Example: HTTP Client/Server'
+title: "Example: Async HTTP Client and Server"
+description: Follow the v0.7 async HTTP design, where HttpServer serves routes from the virtual machine's own libuv loop and a handler maps HttpRequest to HttpResponse.
 ---
 
-## Summary
+ShardScript's HTTP library is one of the clearest examples of the v0.7 async model. There is no blocking `Listen(host, port)` that pumps an event loop on the calling thread, and no separate worker thread that reaches into the virtual machine. A server binds with libuv on the loop the runtime already runs, hands control back to the interpreter, and serves each request by invoking a managed delegate on that same loop thread.
 
-  The `shard.http` library in
-  `ShardScript.Framework/system/http.shard.cpp` implements a synchronous HTTP client,
-  a blocking HTTP server, and a response value type. `HttpClient` wraps an
-  `httplib::Client` pointer stored as a transient `nint` and exposes
-  `Get` and `Post` methods that return an
-  `HttpResponse`. `HttpServer` wraps an
-  `httplib::Server` pointer and uses libuv to marshal incoming requests from worker threads
-  onto the owning `ApplicationDomain`'s event loop. The server route handler is registered as a
-  delegate of type `ServerGetCallback(requestBody: string) -> string`.
+This tutorial follows the design of `ShardScript.Framework/HttpLib`: the `http` namespace, the `HttpHandler` delegate, the `HttpRequest`/`HttpResponse` pair, and the async `Listen`/`Stop` lifecycle. It then shows how a client consumes the same surface and how to build such a library without duplicating the engine's libuv or allocator.
 
-## Syntax
+<Warning>
+`HttpLib` is present in the repository but not built in v0.7.0: its `add_subdirectory(HttpLib)` line is commented out in `ShardScript.Framework/CMakeLists.txt`. Treat everything below as the current in-tree design target, not as a released component you can load from a v0.7.0 install.
+</Warning>
 
-  From ShardScript, consume the types through the `net` namespace:
+## Prerequisites
 
-// http_demo.shard
+- A native library project. See [Your First ShardScript C++ Library](/library-building/tutorials/your-first-shard-cpp-library) and [Library Build Setup](/library-building/how-to/library-build-setup).
+- The async completion model from [Example: Async I/O in a Native Library](/library-building/tutorials/example-async-io), especially `AsyncFuncCallState` and `AsyncToken`.
+- ShardScript lambdas and delegates from [Lambda Expressions](/syntax/functional/lambda-expressions) and [Functions and Delegates](/syntax/functional/functions-and-delegates).
+
+## Scenario
+
+You want a server that exposes two routes and a client that queries them:
+
 ```csharp
 using stdio;
-using net;
+using http;
 
 namespace demo;
 
 public static func Main() -> void
 {
-    // Synchronous client bound to a base URL.
-    defer client := new HttpClient("http://localhost:8080");
-    response: HttpResponse = client.Get("/status");
-    println("Client status: " + response.StatusCode);
+    endpoint: HttpClient = new HttpClient("http://127.0.0.1:8080");
 
-    // Blocking server with a delegate route handler.
-    defer server := new HttpServer();
-    server.Get("/", lambda(requestBody: string) -> string
+    defer
     {
-        return "Hello from ShardScript";
-    });
+        endpoint.Dispose();
+    }
 
-    println("Listening on http://127.0.0.1:8080");
-    server.Listen("127.0.0.1", 8080);
+    response: HttpResponse = endpoint.Get("/status");
+    println("status " + response.Status);
+    println(response.Body);
 }
 ```
 
-| Method | Parameters | Returns | Description |
-| --- | --- | --- | ---
-| `new HttpClient(baseUrl)` | `baseUrl: string` | `HttpClient` | Binds a client to the supplied base URL. |
-| `HttpClient.Get(path)` | `path: string` | `HttpResponse` | Performs a synchronous HTTP GET. |
-| `HttpClient.Post(path, jsonPayload)` | `path: string`, `jsonPayload: string` | `HttpResponse` | Performs a synchronous HTTP POST with Content-Type application/json. |
-| `new HttpServer()` | None | `HttpServer` | Creates a new native HTTP server. |
-| `HttpServer.Get(path, handler)` | `path: string`, `handler: ServerGetCallback` | `void` | Registers a GET route handler. |
-| `HttpServer.Listen(host, port)` | `host: string`, `port: int` | `void` | Binds and blocks until the server is stopped. |
-| `HttpResponse.StatusCode` | None | `int` | HTTP status code from the server. |
-| `HttpResponse.Body` | None | `string` | Response payload as a string. |
+The server side registers an `HttpHandler` for each route, where the handler receives an `HttpRequest` and returns an `HttpResponse`. The delegate signature is fixed:
 
-  In C++, the library is registered as a normal shared library with the two required exports:
+```csharp
+delegate HttpHandler(request: HttpRequest) -> HttpResponse;
+```
 
-// http.shard.cpp
+The rest of this page builds the pieces behind that signature.
+
+## Step-by-Step Instructions
+
+### 1. Register the metadata and namespace
+
+The library is named `shard.http` and registers a single `http` namespace. Dependency resolution is topological, so resolve symbols while the entry point runs, not lazily inside a callback.
+
 ```cpp
 #include <ShardScript.hpp>
 
-#include <string>
-#include <thread>
-#include <mutex>
-#include <condition_variable>
-#include <deque>
-#include <atomic>
-#include <cstdint>
+#include <shard/LibraryMetadata.hpp>
+#include <shard/semantic/SymbolBuilder.hpp>
+#include <shard/libframework/AsyncFuncCallState.hpp>
+#include <shard/libframework/FuncCallState.hpp>
 
-#include <uv.h>
-#include "httplib.h"
+#include <ShardScript/third-party/libuv/include/uv.h>
+#include <httplib.h>
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
 
 using namespace shard;
 
-SHARDLIB_GETMETADATA
+SHARDLIB_GETMETADATA(lib)
 {
-    lib.Name        = L"shard.http";
-    lib.Description = L"Native HTTP client and server";
-    lib.Version     = L"1.0.0";
+    lib.Name = L"shard.examplehttp";
+    lib.Description = L"Async HTTP client and server example";
+    lib.Version = L"1.0.0";
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
-    SymbolBuilder<NamespaceSymbol> httpNamespace(context, L"net");
-
-    // HttpResponse, HttpClient, and HttpServer are registered here.
+    register_example_http(context);
 }
 ```
 
-## Parameters / Arguments
+### 2. Register the request type
 
-| Parameter | Type | Description |
-| --- | --- | ---
-| `baseUrl` | string | Scheme, host, and optional port used by every request from the client. |
-| `path` | string | Request path, relative to baseUrl for clients or absolute for server routes. |
-| `jsonPayload` | string | Body sent with a POST request; the implementation sets Content-Type to application/json. |
-| `handler` | ServerGetCallback | Delegate that receives the request body and returns the response body. |
-| `host` | string | Bind address such as "127.0.0.1" or "0.0.0.0". |
-| `port` | int | TCP port on which the server listens. |
+`HttpRequest` is a short-lived value: it is valid only for the duration of the handler that receives it. Its fields mirror what the native request exposes, and its header accessors read a native header map that the dispatcher releases after the call.
 
-## Returns
-
-| Member / Call | Return type | Description |
-| --- | --- | ---
-| `new HttpClient(baseUrl)` | `HttpClient` | A client instance that implements IDisposable. |
-| `HttpClient.Get(path)` | `HttpResponse` | The server response, including status code and body. |
-| `HttpClient.Post(path, jsonPayload)` | `HttpResponse` | The server response, including status code and body. |
-| `new HttpServer()` | `HttpServer` | A server instance that implements IDisposable. |
-| `HttpServer.Get(path, handler)` | `void` | No value; the handler is registered for later invocation. |
-| `HttpServer.Listen(host, port)` | `void` | Blocks until the server is stopped. |
-| `ServerGetCallback` | `string` | The response body sent to the HTTP client. |
-
-## Exceptions / Errors
-
-  - **Namespace import required** — The  `net` namespace must be imported with `using net;` before any of the HTTP types are referenced.
-  - **Client disposed** — Calling  `Get` or `Post` after `Dispose()`  throws `"HttpClient: Client is disposed."`.
-  - **Server disposed** — Calling `Get` or  `Listen` on a disposed server throws  `"HttpServer: Server is disposed."`.
-  - **Connection or request failure** — Network errors, timeouts, or invalid paths throw a runtime exception whose message comes from the underlying httplib client.
-  - **Handler returned null or threw** — If a route handler throws or returns `null`, the server responds with HTTP 500 and the error text as  `text/plain; charset=utf-8`.
-  - **HTTP-level errors are not exceptions** — Status codes such as 404 and 500 are returned normally in `HttpResponse`; inspect  `StatusCode` to distinguish outcomes.
-
-## Remarks
-
-<Info title="Native library shape">
-A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see `native-library-overview.mdx`.
-</Info>
-
-  **HttpResponse as a plain data object.** The response class stores its values in backing
-  fields and exposes them through read-only properties. This keeps the managed surface simple and avoids
-  custom getter logic.
-
-  **HttpClient stores a transient native pointer.** The constructor allocates an
-  `httplib::Client` and stores it in an `nint` field with
-  `isTransient = true` so the garbage collector does not try to free the underlying
-  C++ object. `Dispose` deletes the client and clears the field.
-
-  **Server route handlers are delegates.** The entry point fabricates a delegate type with
-  `SymbolFactory::Delegate` and registers it as the second parameter of
-  `HttpServer.Get`. At runtime the handler object holds the method symbol in
-  `DelegateTarget` and the captured receiver, if any, on the delegate instance.
-
-  **Threading and event-loop marshalling.** The VM and garbage collector are not thread-safe,
-  so an incoming HTTP request must not run its ShardScript handler on httplib's worker thread. The server
-  context creates a libuv `uv_async_t` on the domain's event loop. When a request
-  arrives, the worker thread enqueues the request, calls `uv_async_send` to wake the
-  loop, and then waits on a condition variable. The async callback, which runs on the event-loop thread,
-  dequeues the work, invokes the delegate through the VM, fills in the response, and signals the worker
-  thread to continue.
-
-  **Registering a route keeps the delegate alive.** When
-  `HttpServer.Get` is called, the handler delegate's reference count is incremented
-  and the pointer is stored in the context's `Handlers` vector. The context destructor
-  decrements the references so the GC can reclaim the handler after the server shuts down.
-
-  **Listen pumps the event loop on the calling thread.**
-  `HttpServer.Listen` starts the native listener on a background thread and then runs
-  the domain event loop on the thread that called `Listen`. The call does not return
-  until the server is stopped, so the server must be shut down from another thread or from a handler.
-  `Dispose` stops the listener and the event loop, then releases the native server
-  context.
-
-<Info>
-The request handler always executes on the domain event-loop thread, so it can safely allocate objects,
-  invoke other managed methods, and touch GC handles. The worker thread only performs the blocking network
-  I/O and the cross-thread wait.
-</Info>
-
-<Warning title="Not implemented">
-This example only exposes GET routes, plain-text responses, and synchronous client methods. POST support
-  exists on the client but custom headers, other HTTP methods, query-string access, and async request methods
-  are not shown.
-</Warning>
-
-## Examples
-
-  **Register the response type.** The response class stores its values in backing fields and
-  exposes them through read-only properties.
-
-// http.shard.cpp
 ```cpp
-// --- class HttpResponse ---
-SymbolBuilder<ClassSymbol> respClass = httpNamespace.AddClass(L"HttpResponse");
-shard_HttpResponse = respClass;
-
-SymbolBuilder<PropertySymbol> statusCodeProp = respClass.AddProperty(
-    L"StatusCode", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC);
-shard_HttpResponse_StatusField = statusCodeProp.AddBackingField();
-
-statusCodeProp.AddGetter()
-    .SetCallback([](const CallState& context)
-    {
-        return context.Args[0]->GetField(shard_HttpResponse_StatusField->SlotIndex);
-    });
-
-SymbolBuilder<PropertySymbol> bodyProp = respClass.AddProperty(
-    L"Body", TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC);
-shard_HttpResponse_BodyField = bodyProp.AddBackingField();
-
-bodyProp.AddGetter()
-    .SetCallback([](const CallState& context)
-    {
-        return context.Args[0]->GetField(shard_HttpResponse_BodyField->SlotIndex);
-    });
-```
-
-  **Register the client.** The constructor allocates an `httplib::Client`
-  and stores it in a transient `nint` field. `Get` performs a
-  synchronous request and forwards the result to the response constructor.
-
-// http.shard.cpp
-```cpp
-static ObjectInstance* shard_http_Client_Init(const CallState& context) noexcept(false)
+StructSymbol* register_request_type(SymbolTable& table, NamespaceSymbol* httpNamespace)
 {
-    ObjectInstance* instance = context.Args[0];
-    std::wstring wideBaseUrl = context.Args[1]->AsString();
+    StructSymbol* intType = table.get_integer_primitive();
+    StructSymbol* boolType = table.get_boolean_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
+    StructSymbol* nintType = table.get_nint_primitive();
+    EnumSymbol* methodType = get_http_method_enum();
 
-    std::string u8BaseUrl = strings::WideToUtf8(wideBaseUrl);
-    httplib::Client* client = new httplib::Client(u8BaseUrl);
+    SymbolBuilder<StructSymbol> request(table, L"HttpRequest", httpNamespace);
+    request.declare_global();
 
-    client->set_connection_timeout(std::chrono::seconds(5));
-    client->set_read_timeout(std::chrono::seconds(5));
+    request.add_field(L"_method", methodType, LINK_INSTANCE, ACS_PRIVATE);
+    request.add_field(L"_path", stringType, LINK_INSTANCE, ACS_PRIVATE);
+    request.add_field(L"_body", stringType, LINK_INSTANCE, ACS_PRIVATE);
+    request.add_field(L"_headers", nintType, LINK_INSTANCE, ACS_PRIVATE);
 
-    instance->SetField(
-        shard_HttpClient_ClientPtrField->SlotIndex,
-        context.Collector.FromNint(client, true));
+    request.add_property(L"Method", methodType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&request_get_method);
 
-    return instance;
-}
+    request.add_property(L"Path", stringType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&request_get_path);
 
-static ObjectInstance* shard_http_Client_Get(const CallState& context) noexcept(false)
-{
-    ObjectInstance* instance = context.Args[0];
-    std::wstring widePath = context.Args[1]->AsString();
+    request.add_property(L"Body", stringType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&request_get_body);
 
-    httplib::Client* client = GetClientPtr(instance);
-    if (client == nullptr)
-    {
-        throw std::runtime_error("HttpClient: Client is disposed.");
-    }
+    request.add_method(L"GetHeader", stringType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"name", stringType, ESC_GLOBAL)
+        .set_callback(&request_get_header);
 
-    std::string u8Path = strings::WideToUtf8(widePath);
-    httplib::Result res = client->Get(u8Path);
-    if (res == nullptr)
-    {
-        throw std::runtime_error("HTTP Request Failed: " + httplib::to_string(res.error()));
-    }
+    request.add_method(L"HasHeader", boolType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"name", stringType, ESC_GLOBAL)
+        .set_callback(&request_has_header);
 
-    ObjectInstance* responseInstance = context.Collector.AllocateInstance(shard_HttpResponse);
-    ObjectInstance* statusVal = context.Collector.FromValue(static_cast<int64_t>(res->status));
-    ObjectInstance* bodyVal = context.Collector.FromValue(strings::Utf8ToWide(res->body));
-
-    // Forward to the response constructor to populate the backing fields.
-    CallState initContext = context;
-    ObjectInstance* newargs[] = { responseInstance, statusVal, bodyVal };
-    initContext.Args = newargs;
-    shard_http_Response_Init(initContext);
-
-    return responseInstance;
+    return request.get();
 }
 ```
 
-  **Register the server type.** The entry point fabricates a delegate type and registers
-  `Get` and `Listen` methods.
+<Note>
+`HttpMethod` is a plain enum with `Get`, `Post`, `Put`, `Patch`, `Delete`, `Head`, and `Options`. Values are registered in that order because the runtime stores the method as an integer.
+</Note>
 
-// http.shard.cpp
+### 3. Register the response type
+
+`HttpResponse` carries a status, a body, and a native header map. It implements `IDisposable`, and its `Dispose` frees the header map; the dispatcher releases a response it produced even if the caller ignores it.
+
 ```cpp
-SymbolBuilder<ClassSymbol> serverClass = httpNamespace.AddClass(L"HttpServer");
-shard_HttpServer = serverClass.Implements(TRAIT_DISPOSABLE);
+StructSymbol* register_response_type(SymbolTable& table, NamespaceSymbol* httpNamespace)
+{
+    StructSymbol* intType = table.get_integer_primitive();
+    StructSymbol* boolType = table.get_boolean_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
+    StructSymbol* nintType = table.get_nint_primitive();
+    StructSymbol* voidType = table.get_void_primitive();
+    StructSymbol* disposableType = static_cast<StructSymbol*>(table.get_standard_type(StandardTypes::IDisposable));
 
-shard_HttpServer_ClientPtrField = serverClass
-    .AddField(L"_nativeServer", TYPE_NINT, LINK_INSTANCE, ACS_PRIVATE);
+    SymbolBuilder<StructSymbol> response(table, L"HttpResponse", httpNamespace);
+    response.declare_global();
+    response.implements(disposableType);
 
-serverClass.AddInit()
-    .SetCallback(&shard_http_Server_Init);
+    response.add_field(L"_status", intType, LINK_INSTANCE, ACS_PRIVATE);
+    response.add_field(L"_body", stringType, LINK_INSTANCE, ACS_PRIVATE);
+    response.add_field(L"_headers", nintType, LINK_INSTANCE, ACS_PRIVATE);
+    response.add_field(L"_isDisposed", boolType, LINK_INSTANCE, ACS_PRIVATE);
 
-SymbolFactory& factory = serverClass.GetFactory();
-std::vector<ParameterSymbol*> params = { factory.Parameter(L"requestBody", TYPE_STRING) };
-DelegateTypeSymbol* delegate = factory.Delegate(L"ServerGetCallback", TYPE_STRING, params);
+    response.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"status", intType, ESC_GLOBAL)
+        .add_parameter(L"body", stringType, ESC_GLOBAL)
+        .set_callback(&response_ctor);
 
-serverClass.AddMethod(L"Get", TYPE_VOID, LINK_INSTANCE)
-    .AddParameter(L"path", TYPE_STRING)
-    .AddParameter(L"handler", delegate)
-    .SetCallback(&shard_http_Server_Get);
+    response.add_property(L"Status", intType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&response_get_status);
 
-serverClass.AddMethod(L"Listen", TYPE_VOID, LINK_INSTANCE)
-    .AddParameter(L"host", TYPE_STRING)
-    .AddParameter(L"port", TYPE_INT)
-    .SetCallback(&shard_http_Server_Listen);
+    response.add_property(L"Body", stringType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&response_get_body);
 
-serverClass.AddMethod(L"Dispose", TYPE_VOID, LINK_INSTANCE, ACS_PUBLIC)
-    .SetCallback(&shard_http_Server_Dispose)
-    .IsImplementationOf(TRAIT_DISPOSABLE_Dispose);
+    response.add_property(L"IsSuccess", boolType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&response_get_is_success);
+
+    response.add_property(L"ContentType", stringType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&response_get_content_type);
+
+    response.add_method(L"Dispose", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_callback(&response_dispose);
+
+    return response.get();
+}
 ```
 
-  **Server request context.** The request context queues incoming requests and synchronizes
-  between httplib's worker thread and the VM's event-loop thread.
+### 4. Register the `HttpHandler` delegate
 
-// http.shard.cpp
+A delegate type is created directly in the semantic table. The handler takes the request type and returns the response type; the server method that accepts it therefore needs no per-route callback registration.
+
 ```cpp
-struct HttpServerRequest
+DelegateTypeSymbol* register_handler_type(
+    SymbolTable& table,
+    NamespaceSymbol* httpNamespace,
+    StructSymbol* requestType,
+    StructSymbol* responseType)
 {
-    ObjectInstance* Handler = nullptr;
-    std::string RequestBody;
-    httplib::Response* Response = nullptr;
+    auto* handlerType = table.emplace<DelegateTypeSymbol>(L"HttpHandler", httpNamespace);
+    handlerType->set_accesibility(ACS_PUBLIC);
+    handlerType->set_return_type(responseType);
 
-    std::mutex Mutex;
-    std::condition_variable CV;
-    bool Done = false;
-    bool ResponseWritten = false;
+    auto* requestParam = table.emplace<ParameterSymbol>(L"request", handlerType);
+    requestParam->set_type(requestType);
+    handlerType->set_parameters({ requestParam });
 
-    bool Faulted = false;
-    int StatusCode = 200;
-    std::string ErrorMessage;
-    std::string ResponseBody;
-};
-
-struct HttpServerContext
-{
-    ApplicationDomain* Domain = nullptr;
-    httplib::Server* Server = nullptr;
-    uv_async_t WakeHandle ;
-
-    std::mutex Mutex;
-    std::condition_variable CV;
-    std::deque<std::shared_ptr<HttpServerRequest>> Pending;
-
-    std::atomic<bool> Stopped{ false };
-    std::thread ListenThread;
-
-    std::vector<ObjectInstance*> Handlers;
-
-    ~HttpServerContext()
-    {
-        for (ObjectInstance* handler : Handlers)
-        {
-            if (handler != nullptr && handler != GarbageCollector::NullInstance)
-            {
-                handler->DecrementReference();
-            }
-        }
-    }
-};
-
-static void ProcessServerRequest(HttpServerContext* ctx, HttpServerRequest* request)
-{
-    VirtualMachine& vm = ctx->Domain->GetVirtualMachine();
-    GarbageCollector& gc = ctx->Domain->GetGarbageCollector();
-
-    ObjectInstance* bodyObj = gc.FromValue(strings::Utf8ToWide(request->RequestBody));
-
-    MethodSymbol* handlerMethod = request->Handler->DelegateTarget;
-    CallStackFrame* rootFrame = vm.PushFrame(handlerMethod);
-    rootFrame->PushStack(request->Handler);
-
-    ObjectInstance* responseBody = nullptr;
-    try
-    {
-        ObjectInstance* handlerArgs[] = { bodyObj };
-        responseBody = vm.InvokeMethod(handlerMethod, handlerArgs, 1);
-    }
-    catch (const std::exception& ex)
-    {
-        request->Faulted = true;
-        request->ErrorMessage = ex.what();
-    }
-
-    vm.PopFrame();
-
-    if (!request->Faulted && responseBody != nullptr)
-    {
-        request->ResponseBody = strings::WideToUtf8(responseBody->AsString());
-        request->StatusCode = 200;
-        gc.DestroyInstance(responseBody);
-    }
-    else if (!request->Faulted)
-    {
-        request->Faulted = true;
-        request->ErrorMessage = "HTTP handler did not return a response body";
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(request->Mutex);
-        request->Done = true;
-        request->CV.notify_one();
-    }
+    httpNamespace->members.push_back(handlerType);
+    return handlerType;
 }
+```
 
-static void ServerWakeCallback(uv_async_t* handle)
+### 5. Register the server and its async `Listen`
+
+The server keeps a native handle and the configuration properties `Host` and `Port`. `Listen` takes no arguments and is registered as an async method: awaiting it parks the caller until the server stops.
+
+```cpp
+void register_server(
+    SymbolTable& table,
+    NamespaceSymbol* httpNamespace,
+    StructSymbol* handlerType)
 {
-    HttpServerContext* ctx = static_cast<HttpServerContext*>(handle->data);
-    if (ctx == nullptr)
+    StructSymbol* intType = table.get_integer_primitive();
+    StructSymbol* boolType = table.get_boolean_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
+    StructSymbol* nintType = table.get_nint_primitive();
+    StructSymbol* voidType = table.get_void_primitive();
+    StructSymbol* disposableType = static_cast<StructSymbol*>(table.get_standard_type(StandardTypes::IDisposable));
+
+    SymbolBuilder<StructSymbol> server(table, L"HttpServer", httpNamespace);
+    server.declare_global();
+    server.implements(disposableType);
+
+    server.add_field(L"_handle", nintType, LINK_INSTANCE, ACS_PRIVATE);
+    server.add_field(L"_host", stringType, LINK_INSTANCE, ACS_PRIVATE);
+    server.add_field(L"_port", intType, LINK_INSTANCE, ACS_PRIVATE);
+    server.add_field(L"_isRunning", boolType, LINK_INSTANCE, ACS_PRIVATE);
+    server.add_field(L"_routeCount", intType, LINK_INSTANCE, ACS_PRIVATE);
+    server.add_field(L"_isDisposed", boolType, LINK_INSTANCE, ACS_PRIVATE);
+
+    server.add_constructor(ACS_PUBLIC)
+        .set_callback(&server_ctor);
+
+    server.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"port", intType, ESC_GLOBAL)
+        .set_callback(&server_ctor_port);
+
+    server.add_property(L"Host", stringType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&server_get_host);
+
+    server.add_property(L"Port", intType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&server_get_port);
+
+    server.add_property(L"IsRunning", boolType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&server_get_is_running);
+
+    server.add_property(L"RouteCount", intType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&server_get_route_count);
+
+    server.add_method(L"Get", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"path", stringType, ESC_GLOBAL)
+        .add_parameter(L"handler", handlerType, ESC_GLOBAL)
+        .set_callback(&server_get_route);
+
+    server.add_method(L"Post", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"path", stringType, ESC_GLOBAL)
+        .add_parameter(L"handler", handlerType, ESC_GLOBAL)
+        .set_callback(&server_post_route);
+
+    // Awaiting this parks the caller; Stop completes the token.
+    server.add_method(L"Listen", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_async_handler(&server_listen_async);
+
+    server.add_method(L"Stop", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_callback(&server_stop);
+
+    server.add_method(L"Dispose", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_callback(&server_dispose);
+}
+```
+
+### 6. Serve from the VM's loop
+
+`Listen` does not create a thread and does not pump the loop. It binds the native listener on the engine's `uv_loop_t*` with a libuv-aware listen call, then hands the task back by deferring it. The `uv_stopped_handler` completes that task when the listener shuts down.
+
+```cpp
+void server_listen_async(AsyncFuncCallState& state)
+{
+    ObjectInstance self = state.get_argument(0);
+
+    ServerState* server = get_state(self);
+    if (server == nullptr)
     {
+        state.fail(L"ObjectDisposedException: the HTTP server has been disposed");
         return;
     }
 
-    std::deque<std::shared_ptr<HttpServerRequest>> requests;
+    if (server->running)
     {
-        std::lock_guard<std::mutex> lock(ctx->Mutex);
-        requests = std::move(ctx->Pending);
+        state.fail(L"InvalidOperationException: the server is already listening");
+        return;
     }
 
-    for (std::shared_ptr<HttpServerRequest>& req : requests)
+    const std::string host = to_utf8(self.get_field(ServerSlot_Host).as_string());
+    const int port = static_cast<int>(self.get_field(ServerSlot_Port).as_integer());
+
+    VirtualMachine& vm = state.get_vm();
+    uv_loop_t* loop = static_cast<uv_loop_t*>(vm.get_async().get_event_loop().get_native_loop());
+
+    if (!server->listener.listen_uv(loop, host, port))
     {
-        ProcessServerRequest(ctx, req.get());
+        state.fail(L"HttpRequestException: cannot bind the requested endpoint");
+        return;
     }
+
+    server->running = true;
+    server->listenToken = state.defer();
+
+    ServerState* serverPtr = server;
+    server->listener.set_uv_stopped_handler([serverPtr]()
+    {
+        if (serverPtr->listenToken.is_valid())
+        {
+            serverPtr->listenToken.complete();
+        }
+
+        serverPtr->running = false;
+    });
+
+    self.get_field(ServerSlot_IsRunning).write_boolean(true);
 }
 ```
 
-  **Route handler callback.** The `Get` callback pins the delegate,
-  registers the route with httplib, and waits for the event-loop thread to process the request.
+`Stop` asks the listener to stop; the stopped handler above finishes the pending `Listen` task.
 
-// http.shard.cpp
 ```cpp
-static ObjectInstance* shard_http_Server_Get(const CallState& context) noexcept(false)
+void server_stop(FuncCallState& state)
 {
-    ObjectInstance* instance = context.Args[0];
-    ObjectInstance* widePathObj = context.Args[1];
-    ObjectInstance* shardCallback = context.Args[2];
+    ObjectInstance self = state.get_argument(0);
 
-    HttpServerContext* ctx = GetServerContext(instance);
-    if (ctx == nullptr || ctx->Server == nullptr)
+    ServerState* server = get_state(self);
+    if (server == nullptr)
     {
-        throw std::runtime_error("HttpServer: Server is disposed.");
+        state.throw_runtime(L"ObjectDisposedException: the HTTP server has been disposed");
+        return;
     }
 
-    shardCallback->IncrementReference();
-    ctx->Handlers.push_back(shardCallback);
-
-    std::string path = strings::WideToUtf8(widePathObj->AsString());
-
-    ctx->Server->Get(path, [ctx, shardCallback](const httplib::Request& req, httplib::Response& res)
-    {
-        std::shared_ptr<HttpServerRequest> request = std::make_shared<HttpServerRequest>();
-        request->Handler = shardCallback;
-        request->RequestBody = req.body;
-        request->Response = &res;
-
-        {
-            std::lock_guard<std::mutex> lock(ctx->Mutex);
-            ctx->Pending.push_back(request);
-        }
-
-        uv_async_send(&ctx->WakeHandle);
-
-        std::unique_lock<std::mutex> lock(request->Mutex);
-        request->CV.wait(lock, [request] { return request->Done; });
-
-        if (request->Faulted)
-        {
-            res.status = 500;
-            res.set_content(request->ErrorMessage, "text/plain; charset=utf-8");
-        }
-        else
-        {
-            res.status = request->StatusCode;
-            res.set_content(request->ResponseBody, "text/plain; charset=utf-8");
-        }
-
-        request->ResponseWritten = true;
-    });
-
-    return nullptr;
+    server->listener.request_stop_uv();
 }
 ```
 
-  **Listen callback.** `Listen` starts the native listener on a
-  background thread and pumps the event loop on the calling thread until the server is stopped.
+<Info>
+The loop thread is the only thread allowed to allocate managed objects or invoke managed code, so the request trampoline runs there. Nothing in the server spawns a worker thread to call the handler.
+</Info>
 
-// http.shard.cpp
+### 7. Dispatch a request to a managed delegate
+
+A registered route pins its handler's delegate so the capture box cannot be collected while the route exists. `DelegateRef` holds that pin; invoking the target goes through `VirtualMachine::try_invoke`, which reports a managed exception instead of throwing across the C++ boundary.
+
 ```cpp
-static ObjectInstance* shard_http_Server_Listen(const CallState& context) noexcept(false)
+void dispatch(ServerState& server, std::size_t routeIndex, const httplib::Request& request, httplib::Response& response)
 {
-    ObjectInstance* instance = context.Args[0];
-    ObjectInstance* hostObj = context.Args[1];
-    ObjectInstance* portObj = context.Args[2];
+    Route& route = server.routes[routeIndex];
+    VirtualMachine& vm = *server.vm;
 
-    HttpServerContext* ctx = GetServerContext(instance);
-    if (ctx == nullptr || ctx->Server == nullptr)
+    ObjectInstance requestInstance = create_request(vm, route.method, request);
+    const ObjectInstance arguments[] = { route.callable.get_instance(), requestInstance };
+
+    ObjectInstance exception = ObjectInstance::null();
+    ObjectInstance result = vm.try_invoke(route.target, arguments, exception);
+    release_request(requestInstance);
+
+    if (exception != nullptr)
     {
-        throw std::runtime_error("HttpServer: Server is disposed.");
+        response.status = 500;
+        response.set_content(
+            "HttpHandlerException: " + to_utf8(exception_message(vm, exception)),
+            "text/plain");
+        return;
     }
 
-    std::string host = strings::WideToUtf8(hostObj->AsString());
-    int64_t port = portObj->AsInteger();
-
-    ctx->Stopped = false;
-    ctx->ListenThread = std::thread([ctx, host, port]()
+    if (result == nullptr)
     {
-        ctx->Server->listen(host, static_cast<int>(port));
-    });
-
-    // Pump the event loop on this thread; request handlers run here.
-    ctx->Domain->GetEventLoop().Run();
-
-    if (ctx->ListenThread.joinable())
-    {
-        ctx->ListenThread.join();
+        response.status = 500;
+        response.set_content("handler returned no response", "text/plain");
+        return;
     }
 
-    instance->SetField(
-        shard_HttpServer_ClientPtrField->SlotIndex,
-        GarbageCollector::NullInstance);
-
-    uv_close(reinterpret_cast<uv_handle_t*>(&ctx->WakeHandle), [](uv_handle_t* handle)
-    {
-        HttpServerContext* ctx = static_cast<HttpServerContext*>(handle->data);
-        if (ctx != nullptr)
-        {
-            delete ctx->Server;
-            delete ctx;
-        }
-    });
-
-    return nullptr;
+    write_response(result, response);
 }
 ```
 
-  **Building the library as a standalone shared library.** The example below is a normal CMake
-  shared-library target. It links the ShardScript runtime, includes headers from
-  `ShardScript/include`, and links libuv for event-loop integration. httplib is
-  assumed to be available as a header-only dependency in `third_party/`.
+Registering a route stores both the delegate pin and the resolved target:
 
-// CMakeLists.txt
+```cpp
+void server_get_route(FuncCallState& state)
+{
+    ObjectInstance self = state.get_argument(0);
+    const std::string path = to_utf8(state.get_string_argument(1));
+    ObjectInstance handler = state.get_argument(2);
+
+    ServerState* server = get_state(self);
+    VirtualMachine& vm = state.get_vm();
+
+    MethodSymbol* target = resolve_delegate_target(vm, handler);
+    if (target == nullptr)
+    {
+        state.throw_runtime(L"ArgumentException: the route handler is not callable");
+        return;
+    }
+
+    Route route;
+    route.method = HttpMethod::Get;
+    route.path = path;
+    route.callable = DelegateRef(vm, handler);
+    route.target = target;
+
+    const std::size_t index = server->routes.size();
+    server->routes.push_back(std::move(route));
+
+    ServerState* serverPtr = server;
+    server->listener.Get(path, [serverPtr, index](const httplib::Request& request, httplib::Response& response)
+    {
+        dispatch(*serverPtr, index, request, response);
+    });
+}
+```
+
+<Warning>
+Routes cannot be added while the server is listening, and a route path must start with `/`. A handler that throws produces status 500 with `HttpHandlerException: <message>`; a handler that returns no response produces status 500 with `handler returned no response`. The default response content type is `text/plain`.
+</Warning>
+
+### 8. Expose the synchronous client surface
+
+While the server is async, `HttpClient` is deliberately synchronous: each request returns an `HttpResponse` and throws a runtime exception when the transport fails. HTTP status codes are not exceptions: inspect `Status` or `IsSuccess`.
+
+```cpp
+void register_client(SymbolTable& table, NamespaceSymbol* httpNamespace, StructSymbol* responseType)
+{
+    StructSymbol* intType = table.get_integer_primitive();
+    StructSymbol* boolType = table.get_boolean_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
+    StructSymbol* nintType = table.get_nint_primitive();
+    StructSymbol* voidType = table.get_void_primitive();
+    StructSymbol* disposableType = static_cast<StructSymbol*>(table.get_standard_type(StandardTypes::IDisposable));
+
+    SymbolBuilder<StructSymbol> client(table, L"HttpClient", httpNamespace);
+    client.declare_global();
+    client.implements(disposableType);
+
+    client.add_field(L"_handle", nintType, LINK_INSTANCE, ACS_PRIVATE);
+    client.add_field(L"_headers", nintType, LINK_INSTANCE, ACS_PRIVATE);
+    client.add_field(L"_baseUrl", stringType, LINK_INSTANCE, ACS_PRIVATE);
+    client.add_field(L"_timeout", intType, LINK_INSTANCE, ACS_PRIVATE);
+    client.add_field(L"_followRedirects", boolType, LINK_INSTANCE, ACS_PRIVATE);
+    client.add_field(L"_isClosed", boolType, LINK_INSTANCE, ACS_PRIVATE);
+
+    client.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"baseUrl", stringType, ESC_GLOBAL)
+        .set_callback(&client_ctor_url);
+
+    client.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"host", stringType, ESC_GLOBAL)
+        .add_parameter(L"port", intType, ESC_GLOBAL)
+        .set_callback(&client_ctor_host_port);
+
+    client.add_property(L"BaseUrl", stringType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_callback(&client_get_base_url);
+
+    client.add_property(L"Timeout", intType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .add_setter(ACS_PUBLIC)
+        .set_callback(&client_timeout_accessor);
+
+    client.add_method(L"SetHeader", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"name", stringType, ESC_GLOBAL)
+        .add_parameter(L"value", stringType, ESC_GLOBAL)
+        .set_callback(&client_set_header);
+
+    client.add_method(L"Get", responseType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"path", stringType, ESC_GLOBAL)
+        .set_callback(&client_get);
+
+    client.add_method(L"Post", responseType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"path", stringType, ESC_GLOBAL)
+        .add_parameter(L"body", stringType, ESC_GLOBAL)
+        .set_callback(&client_post);
+
+    client.add_method(L"Dispose", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_callback(&client_dispose);
+}
+```
+
+### 9. Add the namespace-level quick requests
+
+The library also registers four static helpers that skip the client object entirely: `Get(url)`, `Post(url, body)`, `Download(url, path)`, and `IsUrlValid(url)`. They are ordinary `LINK_STATIC` methods on the namespace.
+
+```cpp
+void register_quick_requests(SymbolTable& table, NamespaceSymbol* httpNamespace, StructSymbol* responseType)
+{
+    StructSymbol* boolType = table.get_boolean_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
+
+    SymbolBuilder<MethodSymbol>(table, L"Get", responseType, LINK_STATIC, ACS_PUBLIC, httpNamespace)
+        .add_parameter(L"url", stringType, ESC_GLOBAL)
+        .set_callback(&quick_get);
+
+    SymbolBuilder<MethodSymbol>(table, L"Post", responseType, LINK_STATIC, ACS_PUBLIC, httpNamespace)
+        .add_parameter(L"url", stringType, ESC_GLOBAL)
+        .add_parameter(L"body", stringType, ESC_GLOBAL)
+        .set_callback(&quick_post);
+
+    SymbolBuilder<MethodSymbol>(table, L"Download", boolType, LINK_STATIC, ACS_PUBLIC, httpNamespace)
+        .add_parameter(L"url", stringType, ESC_GLOBAL)
+        .add_parameter(L"path", stringType, ESC_GLOBAL)
+        .set_callback(&quick_download);
+
+    SymbolBuilder<MethodSymbol>(table, L"IsUrlValid", boolType, LINK_STATIC, ACS_PUBLIC, httpNamespace)
+        .add_parameter(L"url", stringType, ESC_GLOBAL)
+        .set_callback(&quick_is_url_valid);
+}
+```
+
+### 10. Build against the engine's libuv and allocator
+
+The server uses the VM's native loop, so the library consumes the libuv that the engine already links. Include the engine's libuv headers and, on Windows, define `USING_UV_SHARED` so uv symbols are imported from `ShardScript.dll` rather than a second static build. Do not add `find_package(libuv)` or a `uv` link target of your own.
+
 ```cmake
-cmake_minimum_required(VERSION 3.20)
-project(MyHttpShard CXX)
+cmake_minimum_required(VERSION 3.30)
+project(examplehttp CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(SHARDSCRIPT_ROOT "\${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
-    CACHE PATH "Root of the ShardScript repository or install prefix")
+set(SHARDSCRIPT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
+    CACHE PATH "Root of the ShardScript checkout")
 
-find_library(SHARDSCRIPT_LIB
-    NAMES ShardScript libShardScript
-    PATHS "\${SHARDSCRIPT_ROOT}/build/bin" "\${SHARDSCRIPT_ROOT}/lib"
-    NO_DEFAULT_PATH
-    REQUIRED
+add_library(shard.examplehttp SHARED
+    src/ExampleHttpLib.cpp
 )
 
-find_package(libuv CONFIG REQUIRED)
-
-add_library(shard.http SHARED
-    http.cpp
-    http_client.cpp
-    http_server.cpp
+target_include_directories(shard.examplehttp PRIVATE
+    "${SHARDSCRIPT_ROOT}/ShardScript/include"
+    "${SHARDSCRIPT_ROOT}/ShardScript/third-party/string-intern/include"
+    "${SHARDSCRIPT_ROOT}/ShardScript/third-party/libuv/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 
-set_target_properties(shard.http PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
-)
+# allocations route through the mimalloc exported by ShardScript
+target_compile_definitions(shard.examplehttp PRIVATE MI_SHARED_LIB)
 
-target_include_directories(shard.http PRIVATE
-    "\${SHARDSCRIPT_ROOT}/ShardScript/include"
-    "\${CMAKE_CURRENT_SOURCE_DIR}/third_party"
-)
-
-target_link_libraries(shard.http PRIVATE
-    \${SHARDSCRIPT_LIB}
-    uv
-)
+if(WIN32)
+    target_compile_definitions(shard.examplehttp PRIVATE USING_UV_SHARED)
+endif()
 ```
-
-  Configure and build the same way as any other CMake project:
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ```
 
-  Load the resulting shared library with the `-l` flag:
+The framework's own `HttpLib/CMakeLists.txt` applies exactly these two definitions (`MI_SHARED_LIB`, and `USING_UV_SHARED` on Windows) and lists `ShardScript` as its only ShardScript link dependency.
 
-```bash
-# Windows
-shard app.shard -l build/shard.http.dll
+### 11. Run a server and a client
 
-# Linux
-shard app.shard -l build/libshard.http.so
+A handler receives the request, decides the response, and returns it. The pipe-lambda form is the only lambda syntax in v0.7:
 
-# macOS
-shard app.shard -l build/libshard.http.dylib
-```
-
-  **Smoke test: client and server together.** The following program starts a server in one
-  scope and, in a real deployment, a separate process or task would query it with
-  `HttpClient`. The two snippets show the expected consumption patterns.
-
-// http_smoke_test.shard
 ```csharp
 using stdio;
-using net;
+using http;
 
 namespace demo;
 
-public static func RunServer() -> void
+public static func Main() -> void
 {
-    defer server := new HttpServer();
+    server: HttpServer = new HttpServer(8080);
+    server.Host = "127.0.0.1";
 
-    server.Get("/echo", lambda(requestBody: string) -> string
+    server.Get("/status", |request| =>
     {
-        if (requestBody == "")
-        {
-            return "(empty body)";
-        }
-
-        return "Echo: " + requestBody;
+        return new HttpResponse(200, "ready");
     });
 
-    println("Server listening on http://127.0.0.1:8080");
-    server.Listen("127.0.0.1", 8080);
-}
+    server.Get("/echo", |request| =>
+    {
+        if (request.Body == "")
+        {
+            return new HttpResponse(200, "(empty body)");
+        }
 
-public static func QueryServer() -> void
-{
-    defer client := new HttpClient("http://127.0.0.1:8080");
+        return new HttpResponse(200, "Echo: " + request.Body);
+    });
 
-    response: HttpResponse = client.Get("/echo");
-    println("Status: " + response.StatusCode);
-    println(response.Body);
-}
-```
+    server.Post("/greet", |request| =>
+    {
+        return new HttpResponse(201, "Hello, " + request.Body);
+    });
 
-  **Minimal standalone native library skeleton.** If you are building a brand-new HTTP library
-  rather than studying the framework file, the same registration pattern works in any project:
+    // Stopping from a route lets the pending Listen task finish.
+    server.Get("/shutdown", |request| =>
+    {
+        HttpResponse closing = new HttpResponse(200, "stopping");
+        server.Stop();
+        return closing;
+    });
 
-// http.shard.cpp
-```cpp
-SHARDLIB_GETMETADATA
-{
-    lib.Name        = L"shard.http";
-    lib.Description = L"Native HTTP client and server";
-    lib.Version     = L"1.0.0";
-}
+    println("listening on " + server.Host + ":" + server.Port);
 
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> httpNamespace(context, L"net");
-
-    SymbolBuilder<ClassSymbol> clientClass = httpNamespace.AddClass(L"HttpClient");
-    clientClass.Implements(TRAIT_DISPOSABLE);
-
-    clientClass.AddField(L"_clientPtr", TYPE_NINT, LINK_INSTANCE, ACS_PRIVATE);
-
-    clientClass.AddInit()
-        .AddParameter(L"baseUrl", TYPE_STRING)
-        .SetCallback(&shard_http_Client_Init);
-
-    clientClass.AddMethod(L"Get", TYPE_STRING, LINK_INSTANCE)
-        .AddParameter(L"path", TYPE_STRING)
-        .SetCallback(&shard_http_Client_Get);
-
-    // Register HttpResponse, HttpServer, and Dispose implementations the same way.
+    await server.Listen();
 }
 ```
 
-## See also
+A client queries the running server from another process:
 
-  - [`library-building/example-async-io`](/library-building/tutorials/example-async-io) — async I/O patterns.
-  - [`library-building/example-native-handle-wrapper`](/library-building/tutorials/example-native-handle-wrapper) — wrapping C++ handles with IDisposable.
-  - [`library-building/working-with-objects`](/library-building/how-to/working-with-objects) — working with managed objects in callbacks.
+```csharp
+using stdio;
+using http;
 
-## Source
+namespace demo;
 
-  The example implementation lives in `ShardScript.Framework/system/http.shard.cpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript.Framework/system/http.shard.cpp`.
+public static func Main() -> void
+{
+    client: HttpClient = new HttpClient("http://127.0.0.1:8080");
+
+    defer
+    {
+        client.Dispose();
+    }
+
+    client.SetHeader("Accept", "text/plain");
+
+    response: HttpResponse = client.Get("/status");
+    if (response.IsSuccess)
+    {
+        println("status " + response.Status + ": " + response.Body);
+    }
+
+    else
+    {
+        println("request failed with status " + response.Status);
+    }
+
+    created: HttpResponse = client.Post("/greet", "ShardScript");
+    println("created " + created.Status + ": " + created.Body);
+}
+```
+
+## Expected Output
+
+With both programs running, the server logs its bind address and the client prints the route results:
+
+```text
+listening on 127.0.0.1:8080
+status 200: ready
+created 201: Hello, ShardScript
+```
+
+Pointing the client at a closed port raises an `HttpRequestException` carrying the transport error instead of returning a response. A route that throws returns status 500, and the client observes that as a normal `HttpResponse`.
+
+## What's next?
+
+- Read [Async Func Call State](/library-building/reference/async-func-call-state) to see every `complete`, `fail`, and `defer` overload used by `Listen`.
+- Read [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts) to understand the `ESC_GLOBAL` annotations on the handler and string parameters.
+- Read [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime) to make the native server handle survive `Dispose`, `drop`, and collection.

@@ -1,310 +1,270 @@
 ---
-title: Generic Types & Type Parameters
+title: Generic Types and Type Parameters
+description: Register a generic struct from a native library, reuse one callback for every construction, and read a receiver's concrete type arguments at call time.
 ---
-
-This how-to guide shows how to register a generic class from a native C++ ShardScript library. You
-  will create a raw generic class symbol, add a `TypeParameterSymbol`, use
-  `SymbolFactory::GenericType` to describe constructed generic types, read runtime
-  type arguments from `context.Frame->TypeArguments`, and allocate concrete
-  instances with `AllocateGeneric`. The guide is built as a standalone shared
-  library, because any shared library that exports
-  `ShardLib_GetMetadata` and `ShardLib_EntryPoint` can be a
-  ShardScript native library, no matter how many source files it contains or where it lives.
 
 ## Prerequisites
 
-  - A working C++20 toolchain and CMake 3.20 or later.
-  - The ShardScript runtime shared library and headers from  `ShardScript/include`.
-  - A ShardScript interpreter that can load a shared library with the `-l` flag.
-  - Familiarity with registering classes, fields, methods, and constructors through  `SymbolBuilder<ClassSymbol>`.
+- A C++20 toolchain and a built ShardScript runtime shared library with headers in `ShardScript/include`.
+- `#include <ShardScript.hpp>` as the first include in every translation unit; it must not be preceded by `<Windows.h>`.
+- A native library project that already builds and loads. See [Library Build Setup](/library-building/how-to/library-build-setup).
+- Familiarity with `SymbolBuilder<StructSymbol>` and how it adds fields, constructors, and methods to a struct. See [Struct Symbol Builder](/library-building/reference/struct-symbol-builder) and [Method Symbol Builder](/library-building/reference/method-symbol-builder).
+- Familiarity with ShardScript generics from [Generics](/syntax/object-oriented/generics).
 
 ## Goal
 
-  Implement a generic `Container<T>` class in C++ that stores one value of
-  type `T`, exposes `GetValue` and
-  `SetValue`, and can clone itself into a new
-  `Container<T>`. The clone callback must know the concrete type argument at
-  runtime so it can allocate the correct constructed generic instance.
+Register a generic `Container<T>` struct from C++, give it a field, a constructor, a property, and two members that depend on `T`, and recover `T` at call time so a single native handler serves `Container<int>`, `Container<string>`, and any other construction.
 
 ## Step-by-Step Instructions
 
-  **1. Create a standalone project directory.**
+### 1. Understand what "generic" means across the boundary
 
-  A native library is a normal shared library. It can be one file or many, and it can live anywhere on
-  disk. This example uses a single `container.shard.cpp` file plus a CMake build
-  script in a separate directory.
+A native library registers a generic type once, as a definition with one or more type parameters. It does not register a handler for each construction, and there is no per-frame type-argument array to read.
 
-```bash
-mkdir generic-container-library
-cd generic-container-library
-```
-
-  **2. Add a CMake build script.**
-
-  The script builds a shared library the same way any other C++ project would. It points the include
-  path at `ShardScript/include` and links the ShardScript runtime shared library.
-
-// CMakeLists.txt
-```cmake
-cmake_minimum_required(VERSION 3.20)
-project(GenericContainer CXX)
-
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-set(SHARDSCRIPT_ROOT "\${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
-    CACHE PATH "Root of the ShardScript checkout or install prefix")
-
-find_library(SHARDSCRIPT_LIB
-    NAMES ShardScript libShardScript
-    PATHS "\${SHARDSCRIPT_ROOT}/build/bin" "\${SHARDSCRIPT_ROOT}/lib"
-    NO_DEFAULT_PATH
-    REQUIRED
-)
-
-add_library(generic_container SHARED container.shard.cpp)
-
-set_target_properties(generic_container PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
-)
-
-target_include_directories(generic_container PRIVATE "\${SHARDSCRIPT_ROOT}/ShardScript/include")
-target_link_libraries(generic_container PRIVATE \${SHARDSCRIPT_LIB})
-```
-
-  **3. Include the generic-registration headers.**
-
-  In addition to the usual authoring headers, include the symbol factory and generic-type symbol headers
-  so you can build `Container<T>` and
-  `T[]`-shaped types at registration time.
-
-// container.shard.cpp
-```cpp
-#include <ShardScript.hpp>
-#include <shard/semantic/SymbolFactory.hpp>
-#include <shard/semantic/symbols/GenericTypeSymbol.hpp>
-
-using namespace shard;
-```
-
-  **4. Declare raw symbol placeholders.**
-
-  Store the raw generic class symbol, its type parameter, and any fields you need to access inside
-  callbacks. The raw class symbol is the generic definition; the concrete type arguments are supplied at
-  runtime.
-
-// container.shard.cpp
-```cpp
-static ClassSymbol* containerClass_raw = nullptr;
-static TypeParameterSymbol* container_T = nullptr;
-static FieldSymbol* container_valueField = nullptr;
-```
-
-  **5. Register the generic class and its type parameter.**
-
-  Call `AddClass` to create the raw class definition, then call
-  `AddTypeParameter(L&quot;T&quot;)`. The returned
-  `TypeParameterSymbol*` is a placeholder you can use for field types, parameter
-  types, and return types during registration.
-
-// container.shard.cpp
-```cpp
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> ns(context, L"genericsdemo");
-    SymbolFactory factory(context.GetSemanticModel().Table.get());
-
-    SymbolBuilder<ClassSymbol> containerClass = ns.AddClass(L"Container", ACS_PUBLIC, LINK_INSTANCE);
-
-    container_T = containerClass.AddTypeParameter(L"T");
-    containerClass_raw = containerClass.Get();
-
-    // Registration continues in the next steps.
-}
-```
-
-  **6. Use the type parameter for fields, parameters, and constructed return types.**
-
-  Fields and method parameters can directly use `container_T`. To express a return
-  type of `Container<T>`, call
-  `SymbolFactory::GenericType` with the raw class symbol and a mapping from the
-  parameter name to the `TypeParameterSymbol`. For the standard
-  `IEnumerable<T>` interface, use
-  `SymbolFactory::EnumerableOf(elementType)` instead of constructing it manually.
-
-// container.shard.cpp
-```cpp
-    container_valueField = containerClass
-        .AddField(L"_value", container_T, LINK_INSTANCE, ACS_PRIVATE)
-        .Get();
-
-    containerClass.AddInit()
-        .AddParameter(L"value", container_T)
-        .SetCallback(&container_init);
-
-    containerClass.AddMethod(L"GetValue", container_T, LINK_INSTANCE, ACS_PUBLIC)
-        .SetCallback(&container_GetValue);
-
-    containerClass.AddMethod(L"SetValue", TYPE_VOID, LINK_INSTANCE, ACS_PUBLIC)
-        .AddParameter(L"value", container_T)
-        .SetCallback(&container_SetValue);
-
-    GenericTypeSymbol* containerOfT = factory.GenericType(
-        containerClass_raw,
-        { { L"T", container_T } });
-
-    containerClass.AddMethod(L"Clone", containerOfT, LINK_INSTANCE, ACS_PUBLIC)
-        .SetCallback(&container_Clone);
-}
-```
-
-  **7. Implement callbacks that read runtime type arguments.**
-
-  Inside a generic method, `context.Frame->TypeArguments` holds the concrete
-  substitutions in the same order as the `AddTypeParameter` calls. For
-  `Container<int>`, index `0` is the integer type
-  symbol. Use it to allocate arrays or other generic instances whose element type matches the caller's
-  type argument.
-
-// container.shard.cpp
-```cpp
-static ObjectInstance* container_init(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* value = context.Args[1];
-
-    self->SetField(container_valueField->SlotIndex, value);
-
-    return self;
-}
-
-static ObjectInstance* container_GetValue(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-
-    return self->GetField(container_valueField->SlotIndex);
-}
-
-static ObjectInstance* container_SetValue(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* value = context.Args[1];
-
-    self->SetField(container_valueField->SlotIndex, value);
-
-    return nullptr;
-}
-
-static ObjectInstance* container_Clone(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* value = self->GetField(container_valueField->SlotIndex);
-
-    TypeSymbol* concreteT = context.Frame->TypeArguments[0];
-    ObjectInstance* clone = context.Collector.AllocateGeneric(containerClass_raw, { concreteT });
-
-    clone->SetField(container_valueField->SlotIndex, value);
-
-    return clone;
-}
-```
+- `Container<int>` is a *type shape*: the same `StructSymbol` definition plus a concrete argument list.
+- The method registered on `Container` is a single `void (*)(FuncCallState&)`. The virtual machine calls it for every construction, with the receiver as argument `0`.
+- The handler learns its argument types from the receiver's concrete shape, not from a registration-time template.
 
 <Info>
-Always index `TypeArguments` in the same order as the type parameters were
-  registered. For `Dictionary<K, V>`, index `0` is K
-  and index `1` is V.
+The compiler does not instantiate natives per generic. It emits no monomorphized native entry point and no type-argument array on the frame; the shape of the instance you were handed is the only source of truth.
 </Info>
 
-  **8. Add library metadata.**
+### 2. Register the definition and its type parameter
 
-  Every native library must export `ShardLib_GetMetadata`. Declare the library name,
-  description, and version so the runtime loader can identify and load it.
+Build the struct, publish it, then add `T`. The returned `TypeParameterSymbol*` is the placeholder you will use everywhere a member's type depends on the argument:
 
-// container.shard.cpp
 ```cpp
-SHARDLIB_GETMETADATA
+#include <ShardScript.hpp>
+#include <shard/libframework/ScopedPin.hpp>
+
+using namespace shard;
+
+static StructSymbol* g_containerType = nullptr;
+static TypeParameterSymbol* g_elementParameter = nullptr;
+static FieldSymbol* g_valueField = nullptr;
+
+SHARDLIB_ENTRYPOINT(context)
 {
-    lib.Name = L"shard.genericsdemo";
-    lib.Description = L"How-To demo for generic native types.";
+    SymbolTable& table = context.get_semantic_model().get_table();
+    NamespaceSymbol* containers = table.get_root_namespace()->lookup_or_create(L"containers", table);
+
+    SymbolBuilder<StructSymbol> container(table, L"Container", containers);
+    container.declare_global();
+    g_containerType = container.get();
+
+    g_elementParameter = container.add_type_parameter(L"T").get();
+}
+```
+
+`add_type_parameter` returns a builder whose `get()` is the placeholder. Keep the raw pointer: `add_field`, `add_parameter`, `add_method`, and `add_indexator` all accept it wherever they accept a `StructSymbol*`.
+
+### 3. Use the placeholder for members
+
+Fields, parameters, returns, and indexator types may name `T` directly. Arrays of `T` need the array type built from the placeholder, not from the container:
+
+```cpp
+    StructSymbol* voidType = table.get_void_primitive();
+
+    g_valueField = container.add_field(L"_value", g_elementParameter, LINK_INSTANCE, ACS_PRIVATE).get();
+
+    container.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"value", g_elementParameter, ESC_BOUNDED)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&container_ctor);
+
+    container.add_property(L"Value", g_elementParameter, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&container_value_get);
+
+    ArrayTypeSymbol* elementArray = table.find_or_create_array_type(g_elementParameter);
+
+    container.add_method(L"Repeat", elementArray, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"count", table.get_integer_primitive(), ESC_BORROW)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&container_repeat);
+```
+
+### 4. Declare a member whose type is a construction
+
+To return `Container<T>` from a method, build the constructed symbol at registration time with `find_or_create_generic_type`. It takes the definition and the argument list in declaration order, and caches the result, so repeated calls return the same symbol:
+
+```cpp
+    GenericTypeSymbol* containerOfElement = table.find_or_create_generic_type(g_containerType, g_elementParameter);
+
+    container.add_method(L"Clone", containerOfElement, LINK_INSTANCE, ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&container_clone);
+```
+
+<Note>
+The variadic overload accepts the arguments directly. For two parameters such as `Pair<TKey, TValue>`, pass both in the order they were added: `find_or_create_generic_type(g_pairType, g_keyParameter, g_valueParameter)`.
+</Note>
+
+### 5. Read the concrete arguments inside a handler
+
+The receiver's concrete shape carries the substitutions. Read `get_concrete_shape()` on argument `0`, not the declared shape of the slot:
+
+```cpp
+static void container_repeat(FuncCallState& state)
+{
+    ObjectInstance self = state.get_argument(0);
+    const TypeShape* shape = self.get_concrete_shape();
+
+    if (shape == nullptr || shape->get_generic_arguments().empty())
+    {
+        state.throw_runtime(L"Container was not constructed with a type argument");
+        return;
+    }
+
+    StructSymbol* elementType = shape->get_generic_arguments().front();
+    std::int64_t count = state.get_integer_argument(1);
+
+    if (count < 0)
+    {
+        state.throw_argument_out_of_range(L"count must be non-negative");
+        return;
+    }
+
+    ObjectInstance result = state.allocate_array(elementType, count);
+    ScopedPin pinned(state.get_vm().get_collector(), result);
+
+    ObjectInstance value = self.get_field(g_valueField);
+
+    for (std::int64_t i = 0; i < count; ++i)
+    {
+        result.set_array_element(i, value);
+    }
+
+    state.set_return(result);
+}
+```
+
+The elements are indexed in the same order the type parameters were added, so index `0` of a two-parameter type is the first parameter. `allocate_array` resolves the array shape from the element type you pass, which is why the argument read from the shape is exactly what a `T[]` return needs.
+
+### 6. Allocate a new instance with the same construction
+
+`Clone` must produce the same construction, so it reuses the receiver's shape rather than the definition. Allocating against `g_containerType` would produce an instance with no arguments:
+
+```cpp
+static void container_clone(FuncCallState& state)
+{
+    ObjectInstance self = state.get_argument(0);
+    const TypeShape* shape = self.get_concrete_shape();
+
+    if (shape == nullptr)
+    {
+        state.throw_runtime(L"Container has no type shape");
+        return;
+    }
+
+    ObjectInstance clone = state.get_vm().get_collector().allocate_instance(shape);
+    ScopedPin pinned(state.get_vm().get_collector(), clone);
+
+    clone.set_field(g_valueField, self.get_field(g_valueField));
+    state.set_return(clone);
+}
+```
+
+### 7. Write the simple accessors
+
+The remaining handlers only read and write the receiver. The constructor's parameter is declared `ESC_BOUNDED` because the value is stored into the receiver, which is what makes it outlive the call:
+
+```cpp
+static void container_ctor(FuncCallState& state)
+{
+    ObjectInstance self = state.get_argument(0);
+    self.set_field(g_valueField, state.get_argument(1));
+}
+
+static void container_value_get(FuncCallState& state)
+{
+    state.set_return(state.get_argument(0).get_field(g_valueField));
+}
+```
+
+<Warning title="Open placeholders are not types">
+`T` exists only during registration. Do not compare a runtime type against `g_elementParameter`; no instance has the placeholder as its type. Compare against the arguments read from the concrete shape, or against a definition plus its arguments.
+</Warning>
+
+### 8. Export metadata and use the type from ShardScript
+
+```cpp
+SHARDLIB_GETMETADATA(lib)
+{
+    lib.Name = L"shard.genericdemo";
+    lib.Description = L"Generic container demo";
     lib.Version = L"1.0.0";
 }
 ```
 
-  **9. Build the shared library.**
+The script sees an ordinary generic struct:
 
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-```
-
-  The build emits a platform-specific shared library in `build/`:
-
-  - Windows: `build/generic_container.dll`
-  - Linux: `build/libgeneric_container.so`
-  - macOS: `build/libgeneric_container.dylib`
-
-## Verification
-
-  Write a ShardScript program that constructs, reads, and clones the generic container. If the type
-  parameter flows correctly through registration and runtime allocation, both containers hold the same
-  value and the clone has the same concrete type as the original.
-
-// app.shard
 ```csharp
 using stdio;
-using genericsdemo;
+using containers;
 
 namespace demo;
 
 public static func Main() -> void
 {
-    first: Container<int> = new Container<int>(42);
-    second: Container<int> = first.Clone();
+    box: Container<int> = new Container<int>(42);
+    println(box.Value);
+    println(box.Repeat(3).Length);
 
-    println(first.GetValue());   // 42
-    println(second.GetValue());  // 42
+    copy: Container<int> = box.Clone();
+    println(copy.Value);
 
-    second.SetValue(99);
-
-    println(first.GetValue());   // 42
-    println(second.GetValue());  // 99
+    label: Container<string> = new Container<string>("hello");
+    println(label.Value);
 }
 ```
 
-  Run the program with the `-l` flag pointing at the shared library you built:
+`Container<int>` and `Container<string>` reach the same `container_ctor`, `container_value_get`, `container_repeat`, and `container_clone` handlers. The element type differs only in the shape the handlers read.
+
+## Verification
+
+Build and load the library:
 
 ```bash
-# Windows
-shard app.shard -l build/generic_container.dll
-
-# Linux
-shard app.shard -l build/libgeneric_container.so
-
-# macOS
-shard app.shard -l build/libgeneric_container.dylib
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+shard app.shard -l build/libgenericdemo.so
 ```
 
-  Expected output:
+Use the platform suffix that matches your build (`genericdemo.dll` on Windows, `libgenericdemo.so` on Linux, `libgenericdemo.dylib` on macOS). The program prints:
 
 ```text
 42
+3
 42
-42
-99
+hello
 ```
+
+Three checks separate a correct registration from a plausible one:
+
+1. `box.Repeat(3).Length` is `3`. If the array came back with a different length, the `count` parameter was read from the wrong argument index.
+2. `copy.Value` is `42` even though `Clone` allocated a fresh object. If it is `0`, the clone was allocated against the definition instead of the receiver's shape.
+3. The `Container<string>` call prints `hello`. If it faults or prints `0`, a handler assumed `int` instead of reading the argument from the shape.
 
 ## Troubleshooting
 
-  - **Type argument index is wrong.** If  `context.Frame->TypeArguments[0]` returns the wrong concrete type, verify that you read the arguments in the same order as the `AddTypeParameter` calls. For multi-parameter generics such as `Dictionary<K, V>`, K is index 0 and V is index 1.
-  - **Clone returns a raw generic definition.** Use  `AllocateGeneric(containerClass_raw, { concreteT })`, not  `AllocateInstance(containerClass_raw)`. The latter creates an instance of the raw definition and loses the caller's concrete type argument.
-  - **Field type does not match the type argument.** Register generic fields with the `TypeParameterSymbol` placeholder, not with a concrete type. If you register the field as `TYPE_INT`, every constructed instance of the generic class will still treat the field as `int`.
-  - **Generic interface implementation fails.** When a class implements `IWrapper<T>`, construct the interface type with  `{'factory.GenericType(wrapperInterface_raw, { { L"T", container_T } })'}` so the interface's type parameter is mapped to the class's type parameter.
-  - **Callback is not invoked.** Confirm that every method has a matching `.SetCallback(...)` call and that the linking mode matches the call site. Instance methods on a generic class are still invoked through an instance and receive  `this` as `context.Args[0]`.
+- **`get_generic_arguments()` is empty.** The value is a raw definition instance, or the handler read `get_shape()` where the declared slot type was the generic definition. Read `get_concrete_shape()` on the receiver instead.
+- **The receiver is null and the shape dereference faults.** Extra guard `is_null()` before touching the receiver. A constructor still runs with a receiver that is allocated but not yet initialized.
+- **A field registered with a concrete type holds the wrong value for some constructions.** Registering `_value` as `int` freezes the field for every `Container<T>`. Fields that depend on the parameter must be declared with the `TypeParameterSymbol`.
+- **`Clone` returns a definition instance and the next call faults.** `allocate_instance(g_containerType)` loses the arguments. Use the receiver's `get_concrete_shape()`.
+- **The compiler rejects the return type of `Repeat`.** `table.find_or_create_array_type(g_elementParameter)` is required; `find_or_create_array_type(g_containerType)` builds `Container[]`, which is a different type.
+- **A nullable argument cannot be expressed.** Build it with `table.find_or_create_nullable_type(g_elementParameter)` and declare the field or parameter with that symbol. Nullable construction is a distinct shape, not a flag on the type parameter.
+- **`implements` fails for a generic interface.** Implement the *construction*: `container.implements(table.find_or_create_generic_type(interfaceDefinition, g_elementParameter))`. Passing the bare interface definition leaves its parameter unbound.
+- **A stored argument is collected or the callsite reports an escape-contract error.** A value kept by the receiver must be declared `ESC_BOUNDED`; a value only read during the call is `ESC_BORROW`; the default `ESC_GLOBAL` promises the value may be kept anywhere and is the strictest claim on the caller.
+- **An array of newly allocated elements is freed while it is being filled.** Hold it with `ScopedPin` across the loop, as `container_repeat` does. Element writes may allocate.
 
 ## See also
 
-  - `library-building/example-generic-collections` — generic collections example.
-  - `library-building/inter-library-dependencies` — cross-library generic construction.
-  - `library-building/reflection-style-lookups` — reflection-style symbol lookups.
-  - `library-building/invoking-generic-methods` — calling generic methods from native callbacks.
-  - `library-building/class-symbol-builder` — registering generic classes.
+- [Example: Generic Collections](/library-building/tutorials/example-generic-collections): a generic container built in full.
+- [Inter-Library Dependencies](/library-building/how-to/inter-library-dependencies): using a type that another library registered.
+- [Working with Arrays](/library-building/how-to/working-with-arrays): `allocate_array`, `ArrayView`, and element writes.
+- [Array and Field Views](/library-building/reference/array-and-field-views): the view types used while filling containers.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `ESC_BORROW`, `ESC_BOUNDED`, and `ESC_GLOBAL`.
+- [Scoped Pin](/library-building/reference/scoped-pin): keeping native-held values alive across allocations.
+- [Generic Constraints](/syntax/object-oriented/generic-constraints): the script-side `where` clauses that restrict an argument.

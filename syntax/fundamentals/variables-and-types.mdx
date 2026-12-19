@@ -1,19 +1,19 @@
---- 
+---
 title: Variables and Types
-description: How ShardScript binds names to values: explicit type annotations, inference with :=, lexical block scoping, and the built-in type vocabulary.
+description: "How ShardScript binds names to values: explicit type annotations, inference with :=, lexical block scoping, and the built-in type vocabulary."
 ---
 
 ## Summary
 
-A variable in ShardScript is a named slot whose type is resolved once, at compile time, and never changes. The language has exactly two declaration forms — `name: Type = value;` and `name := value;` — and no type-first or implicitly typed alternatives.
+A variable in ShardScript is a named binding whose type is fixed at compile time. The language has exactly two declaration forms: `name: Type = value;` and `name := value;`. There is no type-first or implicitly typed form.
 
 ## What problem it solves
 
-Every operation the compiler emits depends on knowing the exact type of each operand: which overload to call, which operator to apply, and how many bytes the value occupies in the frame. ShardScript fixes that knowledge at the declaration site instead of at run time. The result is that assignment compatibility, operator resolution, and dispatch are all decided before the program runs, and a mistyped value is a compile error rather than a runtime surprise.
+Every operation depends on the exact type of its operands: which overload to call and which operator to apply. ShardScript fixes the type at the declaration site instead of at run time. Assignment compatibility, operator resolution, and dispatch are all decided before the program runs, so a mistyped value is a compile error rather than a runtime surprise.
 
 ## How it works
 
-A declaration introduces a name, an optional explicit type, and a mandatory initializer. The parser recognizes a declaration by two-token lookahead: an identifier followed by `:` or `:=`.
+A declaration introduces a name, an optional explicit type, and a mandatory initializer. A declaration is recognized by the identifier followed by `:` or `:=`.
 
 | Form | Meaning |
 | --- | --- |
@@ -23,7 +23,7 @@ A declaration introduces a name, an optional explicit type, and a mandatory init
 | `Type name = value;` | Rejected. ShardScript is name-first; there is no C-style declaration. |
 | `name: Type;` | Rejected. Every local declaration requires an initializer. |
 
-The initializer is always required, including for nullable and reference types. Declare a starting value that fits the type — `0`, `false`, `""`, or `nil` for a nullable type.
+The initializer is required even for nullable and reference types. Declare a starting value that fits the type: `0`, `false`, `""`, or `nil` for a nullable type.
 
 ### Built-in types
 
@@ -38,12 +38,12 @@ The initializer is always required, including for nullable and reference types. 
 | `string` | Primitive reference | Immutable sequence of wide characters (`wchar_t`). |
 | `T[]` | Array | Fixed-length array whose elements are of type `T`. |
 | `T?` | Nullable | Either a `T` value or `nil`. See [Nullability](/syntax/fundamentals/nullability). |
-| `void` | No value | Marks the absence of a value; valid as a return type (`-> void`). No expression has type `void`, so a `void` binding can never be initialized. |
+| `void` | No value | Marks the absence of a value; valid as a return type (`-> void`). No expression has type `void`, so a `void` binding cannot be initialized. |
 
 `null` and its alias `nil` form the null literal. They are values, not types, and are assignable only to a nullable type.
 
 <Note>
-Integer values widen into wider integer types implicitly, but converting an integer to a `float` needs an explicit `as float` (or an expression that already contains a `float` operand). An implicit integer-to-`float` assignment compiles without converting the payload.
+Integer values widen into wider integer types implicitly, but converting an integer to a `float` needs an explicit `as float` (or an expression that already contains a `float` operand). Write `as float` when you need the converted value; an implicit integer-to-`float` assignment is accepted without converting it.
 </Note>
 
 Names for user-defined types come from `struct`, `interface`, `enum`, and `delegate` declarations. A binding can hold a `struct` instance, an interface reference, an enum member, a delegate, or a generic construction such as `Box<int>`.
@@ -60,11 +60,11 @@ Names for user-defined types come from `struct`, `interface`, `enum`, and `deleg
 
 **Only declarations bind names.** Fields, parameters, properties, and return types use their own syntax rather than the local declaration forms above. See [Fields and Properties](/syntax/object-oriented/fields-and-properties), [Methods](/syntax/object-oriented/methods), and [Constructors](/syntax/object-oriented/constructors).
 
-**Storage is decided by the compiler.** Primitive values are inline scalars held in frame slots. Strings, arrays, and struct instances are references; the `PragmaticAnalyzer` phase may place a non-escaping instance in the frame or in the caller's return buffer instead of the heap. See [Compiler Pipeline](/implementation-details/compiler-pipeline) and [Object Lifetime](/syntax/resource-management/object-lifetime).
+**Values and references.** Primitive values are stored inline in the variable, so assigning one copies the value. Strings, arrays, and struct instances are references, so assigning one copies the reference to the same object. How long an object stays alive is covered in [Object Lifetime](/syntax/resource-management/object-lifetime).
 
 ## When to use / When not to use
 
-- Use `name: Type = value;` when the type carries information the initializer does not show — an interface, or a nullable type where inference would have chosen the non-nullable underlying type.
+- Use `name: Type = value;` when the type carries information the initializer does not show: an interface, or a nullable type where inference would have chosen the non-nullable underlying type.
 - Use `name := value;` when the initializer makes the type obvious: a literal, a constructor call, or a well-named factory method.
 - Do not reach for either form outside local declarations. Members, parameters, and return types have dedicated syntax.
 - Do not use `var` or a type-first declaration; neither is part of the language.
@@ -221,9 +221,9 @@ public static func Main() -> void
 
 ## Related articles
 
-- [Nullability](/syntax/fundamentals/nullability) — `T?` bindings, `nil`, `??`, and flow-sensitive checks.
-- [Type Inference](/syntax/fundamentals/type-inference) — how `:=` resolves a type.
-- [Primitive Types](/syntax/fundamentals/primitive-types) — literal syntax and value ranges.
-- [Operators](/syntax/fundamentals/operators) — assignment, compound assignment, and widening in expressions.
-- [Arrays](/syntax/fundamentals/arrays) — `T[]` storage and `Length`.
-- [Structs](/syntax/object-oriented/structs) — the unified reference-semantics type model.
+- [Nullability](/syntax/fundamentals/nullability): `T?` bindings, `nil`, `??`, and flow-sensitive checks.
+- [Type Inference](/syntax/fundamentals/type-inference): how `:=` resolves a type.
+- [Primitive Types](/syntax/fundamentals/primitive-types): literal syntax and value ranges.
+- [Operators](/syntax/fundamentals/operators): assignment, compound assignment, and widening in expressions.
+- [Arrays](/syntax/fundamentals/arrays): `T[]` storage and `Length`.
+- [Structs](/syntax/object-oriented/structs): the unified reference-semantics type model.

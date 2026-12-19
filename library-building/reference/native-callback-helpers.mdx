@@ -1,179 +1,276 @@
 ---
 title: Native Callback Helpers
+description: "Argument-extraction helpers for native ShardScript handlers in v0.7 — get_arguments, the individual typed and nullable getters, and wrap_native."
 ---
 
 ## Summary
 
-  `GetArgs<T...>` is a variadic template helper declared in
-  `<shard/runtime/NativeHelpers.hpp>` that unpacks the borrowed
-  arguments in a `CallState` into a typed
-  `std::tuple<T...>`. It checks the argument count, guards against
-  null pointers, and dispatches each element to the correct `ObjectInstance`
-  reader for the requested C++ type.
+ShardScript v0.7 replaces the deleted `<shard/runtime/NativeHelpers.hpp>` header and its `shard::GetArgs<T...>` template with three mechanisms that live on the current callback surface: `FuncCallState::get_arguments<T...>()` for unpacking a fixed parameter list into a typed tuple, the individual typed and nullable argument getters on `FuncCallState`, and the `wrap_native<Func>` template that adapts an ordinary C++ function directly into a `FuncHandler`.
 
 ## Syntax
 
-// NativeHelpers.hpp
-```cpp
-#include <shard/runtime/NativeHelpers.hpp>
+`get_arguments` is a member of `FuncCallState`. `wrap_native` is a variable template in `<shard/libframework/NativeWrapper.hpp>`.
 
-std::tuple<TArgs...> shard::GetArgs<TArgs...>(const shard::CallState& context);
+```cpp
+// <shard/libframework/FuncCallState.hpp>
+template<typename... TArgs>
+std::tuple<TArgs...> FuncCallState::get_arguments() const;
+
+// <shard/libframework/NativeWrapper.hpp>
+template<auto Func>
+inline constexpr FuncHandler wrap_native;
+```
+
+Individual argument getters on `FuncCallState`:
+
+```cpp
+std::size_t get_argument_count() const;
+ObjectInstance get_argument(std::size_t index) const;
+Borrowed<ObjectInstance> borrow_argument(std::size_t index) const;
+
+bool get_boolean_argument(std::size_t index) const;
+std::int64_t get_integer_argument(std::size_t index) const;
+double get_float_argument(std::size_t index) const;
+std::uintptr_t get_nint_argument(std::size_t index) const;
+wchar_t get_char_argument(std::size_t index) const;
+std::wstring_view get_string_argument(std::size_t index) const;
+
+bool is_nullable_argument(std::size_t index) const;
+bool get_nullable_has_value(std::size_t index) const;
+ObjectInstance get_nullable_argument(std::size_t index) const;
 ```
 
 ## Parameters / Arguments
 
-  The `context` argument is the callback state passed to every native method.
-  The template parameters `TArgs...` must be a supported type combination and
-  must appear in the same order as the registered parameters.
+`get_arguments<TArgs...>()` takes no call arguments. Its template parameters are read from argument index `0` upward, one slot per template argument, in registration order. For an instance member, index `0` is the receiver, so the template list must begin with the receiver's type.
 
-| Template parameter | C++ type | ShardScript type | How it is read |
-| --- | --- | --- | ---
-| `bool` | `bool` | `bool` | `AsBoolean()` |
-| `std::int64_t` | `std::int64_t` | `int` | `AsInteger()` |
-| `double` | `double` | `double` | `AsDouble()` |
-| `wchar_t` | `wchar_t` | `char` | `AsCharacter()` |
-| `std::uint8_t` | `std::uint8_t` | `byte` | `AsByte()` |
-| `const wchar_t*` | `const wchar_t*` | `string` | `AsString()` |
-| `std::wstring` | `std::wstring` | `string` | ['Copies ', `AsString()`, ' into a new ', `std::wstring`] |
-| `ObjectInstance*` | `shard::ObjectInstance*` | any reference type | Returns the argument pointer as-is |
-| `T*` | any native pointer type | `nint` | ['Casts ', `AsNint()`, ' to ', `T*`] |
+| Template type | ShardScript source | How it is read | Null behavior |
+| --- | --- | --- | --- |
+| `bool` | `bool` | `ObjectInstance::as_boolean()` | Frame fault |
+| `std::int64_t` | `int` or a widening integer | `ObjectInstance::as_integer()` | Frame fault |
+| `double` | `float` | `ObjectInstance::as_float()` | Frame fault |
+| `wchar_t` | `char` | `ObjectInstance::as_char()` | Frame fault |
+| `std::uint8_t` | `byte` | `as_integer()` narrowed to `std::uint8_t` | Frame fault |
+| `std::wstring_view` | `string` | View over the engine's string payload | Empty view |
+| `gmt::wstring` | `string` | Owning copy of the wide payload | Empty string |
+| `gmt::string` | `string` | Owning UTF-8 conversion of the payload | Empty string |
+| `ObjectInstance` | any reference type | Value handle returned as-is | Null handle preserved |
+| `T*` | `nint` | `reinterpret_cast<T*>(value.as_pointer())` | `nullptr` |
+
+Only these types are accepted. Other arithmetic types (for example `int` or `std::uint32_t`) have no `unwrap_arg` overload and fail to compile. These types are deliberately rejected: `const wchar_t*` and other character pointers, `std::wstring`, and `ObjectInstance*`. Use `std::wstring_view` for text and `ObjectInstance` for references.
+
+`wrap_native<Func>` takes the address of a free function (or a function pointer constant) as its non-type template parameter. The wrapped function may return `void`, any arithmetic type, an enum, a string form (`std::wstring_view`, `std::wstring`, `std::string_view`, `std::string`, `const wchar_t*`, `char*`, and friends), `ObjectInstance`, or any native pointer. It may take the same kinds of arguments. Unsupported parameter or return types are rejected at compile time by `static_assert`.
+
+The individual getters take a zero-based argument index:
+
+| Getter | C++ result | ShardScript parameter |
+| --- | --- | --- |
+| `get_boolean_argument(i)` | `bool` | `bool` |
+| `get_integer_argument(i)` | `std::int64_t` | `int` |
+| `get_float_argument(i)` | `double` | `float` |
+| `get_nint_argument(i)` | `std::uintptr_t` | `nint` |
+| `get_char_argument(i)` | `wchar_t` | `char` |
+| `get_string_argument(i)` | `std::wstring_view` | `string` |
+| `get_nullable_argument(i)` | `ObjectInstance` | a nullable parameter with a value |
+
+The nullable getters take the same index and inspect the declared parameter type; `is_nullable_argument(i)` reports whether that slot was declared `T?`.
 
 ## Returns
 
-  Returns a `std::tuple<TArgs...>` whose elements are in the same order
-  as `context.Args` and the template arguments. Extract the values with
-  `std::tie` or `std::get`. The returned values are
-  borrowed from the caller; they are not owned by the helper.
+`get_arguments<TArgs...>()` returns a `std::tuple<TArgs...>` in template-argument order. String elements are either views (`std::wstring_view`) or owned copies (`gmt::wstring`, `gmt::string`). Elements extracted by `get_arguments`, by the individual getters, or through `wrap_native` are borrowed from the current call frame and are valid only for the duration of the callback; they are not owned by the helper.
+
+`wrap_native<Func>` evaluates to a `FuncHandler` (`void (*)(FuncCallState&)`) suitable for `set_callback` or `set_handler`. At invocation it calls `Func`, then writes the result onto the frame through the matching `set_return_*` setter: `bool` through `set_return_boolean`, signed and enum values through `set_return_integer`, floating point through `set_return_float`, `wchar_t` through `set_return_char`, strings through `set_return_string` (narrow strings are converted to UTF-8 and back), `ObjectInstance` through `set_return`, and native pointers as an opaque integer handle through `set_return_integer`. A `void` function writes no return.
 
 ## Exceptions / Errors
 
-  - Throws `std::runtime_error` when the number of template arguments does not match `context.Args.size()`.
-  - Throws `std::runtime_error` when an argument index is out of range.
-  - Throws `std::runtime_error` when an argument pointer is  `nullptr`.
-  - Throws `std::runtime_error` when a value-type argument resolves to  `GarbageCollector::NullInstance`. Only  `ObjectInstance*` and native pointer types allow null.
+- `get_arguments<TArgs...>()` throws `std::invalid_argument` when the argument count does not equal the number of template arguments. The message has the form `expected N arguments, got M`. The arity check runs before any value is read.
+- `wrap_native<Func>` throws the same `std::invalid_argument` on an argument-count mismatch at call time.
+- `get_argument` and every getter that delegates to it throw `std::out_of_range` when the index is at or past `get_argument_count()`.
+- `get_nullable_has_value` and `get_nullable_argument` throw `std::invalid_argument` when the indexed parameter is not declared nullable.
+- Reading a value through a getter for a different primitive kind faults on the frame (the engine's `require_kind` path).
+- A null string reads as an empty view; it does not throw.
+- An unsupported `wrap_native` argument or return type is a compile-time `static_assert` failure, not a runtime error.
 
 ## Remarks
 
-  `GetArgs` is a convenience wrapper around the manual readers on
-  `ObjectInstance`. It does not change ownership: arguments remain borrowed from
-  the caller, and the returned tuple contains raw pointers or primitive copies.
+### Relationship to the deleted `GetArgs`
 
-  Use `GetArgs` for simple static callbacks whose parameters are all primitive
-  values in registration order. For instance methods, do not use it for the real parameters, because
-  `context.Args[0]` is `this`. The template types would
-  shift by one position and read the wrong objects.
+`<shard/runtime/NativeHelpers.hpp>`, `shard::GetArgs<T...>`, and the `CallState`-based helpers no longer exist. `get_arguments<T...>()` is the direct replacement for the tuple-unpacking use case, but it is a member of `FuncCallState`, reads through the frame's argument slots, and throws `std::invalid_argument` for an arity mismatch instead of `std::runtime_error`.
 
-  Do not use `GetArgs` for reference-typed arguments that may be null and need
-  special handling. A `const wchar_t*` or `std::wstring`
-  argument throws if the script passes `null`. Read such arguments manually so
-  you can return a safe default or a meaningful error.
+### `get_arguments` versus the individual getters
 
-  The `std::wstring` overload copies the string payload, so the copy is safe to
-  keep after the callback returns. The `const wchar_t*` overload returns a view
-  into GC-managed memory; do not store that pointer past the next allocation or collection point.
+`get_arguments` is a thin loop over `get_argument` with per-type unwrapping. Use it for static members with a short, fixed parameter list when every parameter is one of the supported types. Use the individual getters when you need a per-argument error message, when an argument is nullable, or when you want to inspect a reference argument as `ObjectInstance` or a borrowed claim.
 
-<Info title="Native library shape">
-A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see `native-library-overview.mdx`.
-</Info>
+For instance members, remember that argument index `0` is the receiver. `get_arguments<ObjectInstance, std::int64_t>()` reads the receiver handle and the first declared parameter; `get_arguments<std::int64_t>()` on a one-parameter instance method reads the receiver slot as an integer and faults.
 
-<Info>
-Native pointer extraction casts `AsNint()` to the requested type. The
-  ShardScript side must actually pass a `nint` value; the helper does not
-  validate that the pointer belongs to the expected C++ type.
-</Info>
+### Nullability
+
+`get_arguments` has no nullable template type. For a nullable parameter, read it through the nullable getters (`is_nullable_argument`, `get_nullable_has_value`, `get_nullable_argument`), or read the slot directly with `get_argument` and test for null. `wrap_native` passes a null reference argument as a null `ObjectInstance` or `nullptr`; a null string arrives as an empty string.
+
+### `wrap_native` details
+
+`wrap_native` requires a constant expression function pointer, so write `wrap_native<&my_function>`. If the function is overloaded, resolve the overload first (for example through a typed function pointer constant) or wrap a distinct function per signature.
+
+String arguments are stored in owning buffers for the whole native call, so a wrapped function that takes `const wchar_t*` or `std::wstring_view` receives a buffer that stays alive until it returns. Narrow strings are UTF-8 converted on the way in and back on the way out. Pointer arguments and pointer returns travel as `nint`-style integer handles and are not type-checked against the script side.
+
+`wrap_native` does not catch C++ exceptions. A wrapped function that wants to report a script-visible failure should throw through the engine rather than letting a C++ exception escape; use a `FuncCallState&` handler for that.
+
+### Header and includes
+
+`wrap_native` is declared in `<shard/libframework/NativeWrapper.hpp>`, which the umbrella header `<ShardScript.hpp>` includes. `get_arguments` is declared and defined through `<shard/libframework/FuncCallState.hpp>` and its `.impl.hpp`. Include `<ShardScript.hpp>` first: it has a hard `#error` if `<Windows.h>` was included before it.
 
 ## Examples
 
-  Read two `double` arguments for a static method.
+### Read a parameter list with `get_arguments`
 
-// mathdemo.cpp
 ```cpp
 #include <ShardScript.hpp>
-#include <shard/runtime/NativeHelpers.hpp>
+
+#include <cstdint>
+#include <string_view>
+#include <tuple>
+
+using namespace shard;
+
+namespace
+{
+    void scale_and_shift(FuncCallState& state)
+    {
+        std::tuple<double, std::int64_t, std::wstring_view> args =
+            state.get_arguments<double, std::int64_t, std::wstring_view>();
+
+        double value = std::get<0>(args);
+        std::int64_t factor = std::get<1>(args);
+        std::wstring_view label = std::get<2>(args);
+
+        if (label.empty())
+        {
+            state.throw_argument_null(L"label");
+            return;
+        }
+
+        state.set_return_float(value * static_cast<double>(factor));
+    }
+}
+```
+
+### Adapt a plain C++ function with `wrap_native`
+
+`hypotenuse` and `repeat_count` are plain C++ functions. `wrap_native<&hypotenuse>` and `wrap_native<&repeat_count>` adapt them for `set_callback`.
+
+```cpp
+#include <ShardScript.hpp>
 
 #include <cmath>
 
 using namespace shard;
 
-static ObjectInstance* hypotenuse(const CallState& context)
+namespace
 {
-    double a = 0.0;
-    double b = 0.0;
+    double hypotenuse(double a, double b)
+    {
+        return std::sqrt((a * a) + (b * b));
+    }
 
-    std::tie(a, b) = GetArgs<double, double>(context);
+    std::int64_t repeat_count(std::int64_t value, bool twice)
+    {
+        if (twice)
+        {
+            return value * 2;
+        }
 
-    double result = std::sqrt((a * a) + (b * b));
-    return context.Collector.FromValue(result);
+        return value;
+    }
 }
 
-SHARDLIB_GETMETADATA
+void register_mathdemo(CompilationContext& context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    NamespaceSymbol* demoNamespace = table.get_root_namespace()->lookup_or_create(L"mathdemo", table);
+
+    SymbolBuilder<StructSymbol> type(table, L"Math", demoNamespace);
+    type.declare_global();
+    type.get()->set_linking(LINK_STATIC);
+
+    type.add_method(L"hypotenuse", table.get_float_primitive(), LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"a", table.get_float_primitive(), ESC_BORROW)
+        .add_parameter(L"b", table.get_float_primitive(), ESC_BORROW)
+        .set_callback(wrap_native<&hypotenuse>);
+
+    type.add_method(L"repeat", table.get_integer_primitive(), LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"value", table.get_integer_primitive(), ESC_BORROW)
+        .add_parameter(L"twice", table.get_boolean_primitive(), ESC_BORROW)
+        .set_callback(wrap_native<&repeat_count>);
+}
+
+SHARDLIB_GETMETADATA(lib)
 {
     lib.Name        = L"shard.mathdemo";
-    lib.Description = L"GetArgs demonstration";
+    lib.Description = L"Callback helper demonstrations";
     lib.Version     = L"1.0.0";
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
-    SymbolBuilder<NamespaceSymbol> ns(context, L"mathdemo");
-
-    ns.AddClass(L"Math", ACS_PUBLIC, LINK_STATIC, [](SymbolBuilder<ClassSymbol> type)
-    {
-        type.AddMethod(L"Hypotenuse", TYPE_DOUBLE, LINK_STATIC, ACS_PUBLIC)
-            .AddParameter(L"a", TYPE_DOUBLE)
-            .AddParameter(L"b", TYPE_DOUBLE)
-            .SetCallback(&hypotenuse);
-    });
+    register_mathdemo(context);
 }
 ```
 
-  Read mixed primitive types in the order they were registered.
+The ShardScript side calls the registered members like ordinary library functions:
 
-// mathdemo.cpp
-```cpp
-static ObjectInstance* power(const CallState& context)
-{
-    double base = 0.0;
-    std::int64_t exponent = 0;
-
-    std::tie(base, exponent) = GetArgs<double, std::int64_t>(context);
-
-    double result = std::pow(base, static_cast<double>(exponent));
-    return context.Collector.FromValue(result);
-}
-```
-
-  The following ShardScript program loads the library and calls the static methods.
-
-// app.shard
 ```csharp
 using stdio;
 using mathdemo;
 
-namespace app;
-
-public class Program
+func Main() -> void
 {
-    public static func Main() -> void
-    {
-        double h = Math.Hypotenuse(3.0, 4.0);
-        println("hypotenuse: " + h);
+    float h = Math.hypotenuse(3.0, 4.0);
+    println(h);
 
-        double p = Math.Power(2.0, 8);
-        println("power: " + p);
-    }
+    int repeated = Math.repeat(21, true);
+    println(repeated);
 }
 ```
 
+### Read a nullable argument
+
+```cpp
+void optional_scale(FuncCallState& state)
+{
+    if (!state.is_nullable_argument(0))
+    {
+        state.throw_argument_null(L"scale");
+        return;
+    }
+
+    if (!state.get_nullable_has_value(0))
+    {
+        state.set_return_float(1.0);
+        return;
+    }
+
+    ObjectInstance scale = state.get_nullable_argument(0);
+    state.set_return_float(static_cast<double>(scale.as_integer()));
+}
+```
+
+<Info title="Native library shape">
+A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ files, live inside `ShardScript.Framework` or in a separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see [Native Library Overview](/library-building/concepts/native-library-overview).
+</Info>
+
 ## See also
 
-  - [`library-building/native-helpers-reference`](/library-building/reference/native-helpers-reference) — other helpers in  `<shard/runtime/NativeHelpers.hpp>` for object construction, method calls, fields, and properties.
-  - [`library-building/callback-contract-overview`](/library-building/concepts/callback-contract-overview) — the native callback contract.
-  - [`library-building/reading-arguments`](/library-building/how-to/reading-arguments) — reading arguments.
-  - [`library-building/returning-values`](/library-building/how-to/returning-values) — returning values.
-  - [`library-building/headers-quick-reference`](/library-building/reference/headers-quick-reference) — header locations.
+- [FuncCallState](/library-building/reference/func-call-state): the reference for the call state every handler receives, including the typed, nullable, and tuple getters.
+- [Reading Arguments](/library-building/how-to/reading-arguments): task-oriented guide to reading every argument category.
+- [Callback Contract Overview](/library-building/concepts/callback-contract-overview): how synchronous and asynchronous handlers are shaped and invoked.
+- [Returning Values](/library-building/how-to/returning-values): writing results through `set_return_*` and understanding return placement.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `Borrowed`, `Bounded`, `Heaped`, and the `EscapeContract` values used on parameters.
+- [Headers Quick Reference](/library-building/reference/headers-quick-reference): header locations for the `libframework` helpers.
 
 ## Source
 
-  The native side of this API is implemented in `shard/runtime/NativeHelpers.hpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/runtime/NativeHelpers.hpp`.
+- `ShardScript/include/shard/libframework/FuncCallState.hpp`: `FuncCallState` declarations, including `get_arguments`.
+- `ShardScript/include/shard/libframework/FuncCallState.impl.hpp`: `get_arguments<T...>()` and its `unwrap_arg` overloads.
+- `ShardScript/include/shard/libframework/NativeWrapper.hpp`: `wrap_native<Func>` and the argument/return conversion rules.
+
+View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/FuncCallState.hpp`, `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/FuncCallState.impl.hpp`, and `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/NativeWrapper.hpp`.

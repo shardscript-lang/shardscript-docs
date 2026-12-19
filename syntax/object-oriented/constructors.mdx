@@ -1,17 +1,17 @@
 ---
 title: Constructors and Initialization
-description: Declare constructors with new(...), initialize fields, use expression bodies, and understand how ShardScript decides where a new instance lives in v0.7.0.
+description: Declare constructors with new(...), run field initializers, use expression bodies and overloads, and understand instance creation in ShardScript v0.7.0.
 ---
 
 ## Summary
 
-A constructor is a member declared with the `new` keyword. Writing `new TypeName(arguments)` creates an instance and runs the matching constructor to initialize it. A struct may declare several constructor overloads, or none at all — in that case a public parameterless constructor is synthesized.
+A constructor is a member declared with the `new` keyword. Writing `new TypeName(arguments)` creates an instance and runs the matching constructor to initialize it. A struct may declare several constructor overloads, or none at all. In that case a public parameterless constructor is synthesized.
 
-A `new` expression does not always allocate on the garbage-collected heap. The compiler's placement pass decides per construction site whether the instance lives in a frame slot, in the caller's return slot, or on the heap, and only the heap case emits a collector allocation.
+A `new` expression may or may not allocate its instance on the garbage-collected heap. When the new instance cannot escape the function that creates it, the runtime may keep it off the heap; the value still behaves as an ordinary reference.
 
 ## Syntax
 
-A constructor is declared with `new` instead of `func`. It has a parameter list, no return type, and a body — either a braced block or a single expression after `=>`:
+A constructor is declared with `new` instead of `func`. It has a parameter list, no return type, and a body, either a braced block or a single expression after `=>`:
 
 | Form | Shape |
 | --- | --- |
@@ -48,24 +48,24 @@ A constructor declares no return type and produces no value of its own. The `new
 | `new Point(3, 4)` | An initialized `Point` built by the matching overload. |
 | `new Box<int>(5)` | An initialized `Box<int>`. |
 
-The instance is a reference value; all structs in ShardScript have reference semantics. Whether the bytes sit in the current frame, in the caller's return slot, or on the heap is a placement decision that does not change the source-level type.
+The instance is a reference value; all structs in ShardScript have reference semantics. Where the instance is stored (off the heap when it cannot escape, or in the collector-managed heap when it can) does not change its source-level type.
 
 ## Exceptions / Errors
 
-- **Return type** — `new(...) -> Type` reports `Constructors cannot declare a return type`.
-- **Generic parameters** — `new<T>(...)` reports `Constructors cannot declare generic type parameters`.
-- **Static constructor** — `static new(...)` reports `Type Constructors' cannot be static`.
-- **Missing body** — a constructor without a body reports `Constructor should have a Body, as it's not marked as 'extern' or 'abstract'`.
-- **Inside an interface** — a constructor declared in an interface reports `Constructors cannot be declared inside an interface`.
-- **No matching overload** — `new Type(args)` with no fitting constructor reports `No constructor of 'Type' accepts the supplied arguments (...)`.
-- **Throwing constructor** — a constructor whose body may throw makes every ordinary call site report `Call to 'new' may throw 'ExceptionType'`; handle it or propagate it with `try`.
-- **Chaining syntax** — `new(...) : this(...)` is not valid and fails while parsing the body.
+- **Return type.** `new(...) -> Type` reports `Constructors cannot declare a return type`.
+- **Generic parameters.** `new<T>(...)` reports `Constructors cannot declare generic type parameters`.
+- **Static constructor.** `static new(...)` reports `Type Constructors' cannot be static`.
+- **Missing body.** A constructor without a body reports `Constructor should have a Body, as it's not marked as 'extern' or 'abstract'`.
+- **Inside an interface.** A constructor declared in an interface reports `Constructors cannot be declared inside an interface`.
+- **No matching overload.** `new Type(args)` with no fitting constructor reports `No constructor of 'Type' accepts the supplied arguments (...)`.
+- **Throwing constructor.** A constructor whose body may throw makes every ordinary call site report `Call to 'new' may throw 'ExceptionType'`; handle it or propagate it with `try`.
+- **Chaining syntax.** `new(...) : this(...)` is not valid and fails while parsing the body.
 
 ## Remarks
 
 **Synthesized constructor.** A struct that declares no constructor at all receives a public parameterless constructor. That synthesized constructor runs every instance field initializer and then does nothing else. Declaring any constructor removes the synthesized one, so a parameterless overload must be written explicitly if it is still needed.
 
-**Field initializers.** A field may carry an initializer, `public Size: int = 16;`. Initializers run at the start of every constructor — both an explicit one and the synthesized one — before the body executes. A field that the body does not touch keeps its initialized value:
+**Field initializers.** A field may carry an initializer, `public Size: int = 16;`. Initializers run at the start of every constructor (both an explicit one and the synthesized one) before the body executes. A field that the body does not touch keeps its initialized value:
 
 ```csharp
 using stdio;
@@ -91,23 +91,15 @@ func Main() -> void
 
 This prints `20` and `buffer`.
 
-**Where a new instance lives.** The `PlacementAnalyzer` assigns each construction site one of three verdicts:
-
-| Verdict | Storage |
-| --- | --- |
-| `Stack` | A slot in the current frame, for an instance that does not escape the frame. |
-| `ReturnSlot` | The caller's buffer, for an instance this frame builds and returns. |
-| `Heap` | A collector allocation, for an instance that escapes or outlives the frame. |
-
-Only the `Heap` verdict emits `ALLOC_HEAP`. `Stack` and `ReturnSlot` build the instance directly in frame storage, so a local that is created and consumed in the same function does not touch the collector at all. Arrays are the exception: array storage is always materialized by the collector.
+**Where a new instance lives.** Storage is an optimization the language does not expose. An instance that cannot escape the function that creates it may be kept off the heap entirely; an instance a function returns can be constructed directly for the caller; an instance that is stored somewhere reachable or outlives the function is allocated on the collector-managed heap. In every case the instance behaves as a reference, and arrays are allocated on the heap.
 
 **`this` during construction.** Inside a constructor, `this` already refers to the instance being initialized, and field writes go through it. Passing `this` to another method or storing it somewhere reachable before all fields are set is legal but exposes a partially initialized object; avoid it.
 
 **No constructor chaining.** Constructors cannot call one another with `: this(...)` or `: base(...)`. Factor shared setup into a private method and call it from each overload.
 
-**Accessibility.** `public` and `private` are parsed on a constructor and recorded on its symbol, but `new` currently resolves overloads by argument list only. Do not rely on `private` to restrict construction.
+**Accessibility.** `public` and `private` are accepted on a constructor, but `new` currently resolves overloads by argument list only. Do not rely on `private` to restrict construction.
 
-**Several overloads.** Each overload initializes the same fields in a different way. Overload resolution scores each candidate by the conversions its arguments need and keeps the best-scoring one. Unlike methods, constructor resolution does not report an ambiguity: when two candidates score equally, the first declared one is used.
+**Several overloads.** Each overload initializes the same fields in a different way. Overload resolution picks the candidate whose parameters match the arguments with the fewest conversions. Unlike methods, constructor resolution does not report an ambiguity: when two candidates match equally well, the first declared one is used.
 
 ## Examples
 
@@ -231,7 +223,7 @@ func Main() -> void
 }
 ```
 
-A returned instance is built in the caller's return slot:
+A function that returns a new instance:
 
 ```csharp
 using stdio;
@@ -263,13 +255,13 @@ func Main() -> void
 
 ## See also
 
-- [Methods](/syntax/object-oriented/methods) — instance, static, generic, and async members.
-- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — field declarations, initializers, and `Name -> Type` accessors.
-- [Interfaces](/syntax/object-oriented/interfaces) — the contracts a struct implements; interfaces declare no constructors.
-- [Operator Overloading](/syntax/object-oriented/operator-overloading) — operators declared as static members.
-- [Object Lifetime](/syntax/resource-management/object-lifetime) and [Garbage Collection](/syntax/resource-management/garbage-collection) — how instances are owned and reclaimed.
-- [Drop and Weak](/syntax/resource-management/drop-and-weak) — finalizers and weak references.
-- [Compiler Pipeline](/implementation-details/compiler-pipeline) — the pragmatic placement pass in context.
+- [Methods](/syntax/object-oriented/methods): instance, static, generic, and async members.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties): field declarations, initializers and `Name -> Type` accessors.
+- [Interfaces](/syntax/object-oriented/interfaces): the contracts a struct implements; interfaces declare no constructors.
+- [Operator Overloading](/syntax/object-oriented/operator-overloading): operators declared as static members.
+- [Object Lifetime](/syntax/resource-management/object-lifetime) and [Garbage Collection](/syntax/resource-management/garbage-collection): how instances are owned and reclaimed.
+- [Drop and Weak](/syntax/resource-management/drop-and-weak): finalizers and weak references.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline): the compilation stages in context.
 
 ## Source
 

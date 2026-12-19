@@ -1,303 +1,310 @@
 ---
 title: Inter-Library Dependencies
+description: Declare versioned dependencies between native ShardScript libraries, rely on topological load order, and resolve another library's symbols once during registration.
 ---
 
-A ShardScript native library is any shared library (`.dll`,
-  `.so`, or `.dylib`) that exports the two C-linkage symbols
-  `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be
-  built from one C++ source file or many, and it can live inside
-  `ShardScript.Framework` or in a completely separate project. This guide shows how
-  a standalone library declares that it needs symbols from another native library, and how to look those
-  symbols up lazily so the loader order does not introduce crashes.
+A native ShardScript library declares what it needs from other native libraries in `SHARDLIB_GETMETADATA`. The loader reads that declaration, chooses a matching version, sorts all loaded libraries topologically, and only then calls each `SHARDLIB_ENTRYPOINT`, dependencies first. A library can therefore look up its dependency's symbols during registration and cache them for its handlers.
+
+This guide builds two libraries from scratch: `shard.base`, which publishes a type, and `shard.textutils`, which depends on it.
 
 ## Prerequisites
 
-  - A working C++20 toolchain, CMake 3.20 or later, and a built ShardScript runtime shared library with headers in `ShardScript/include`.
-  - A library you depend on is already built and loadable. This guide uses  `shard.collections` as the dependency.
-  - Familiarity with `SHARDLIB_GETMETADATA`,  `SHARDLIB_ENTRYPOINT`, and the `SymbolBuilder<T>`  registration API.
+- A built ShardScript v0.7 runtime shared library and the headers in `ShardScript/include`.
+- The `string-intern` headers from `ShardScript/third-party/string-intern/include`.
+- A C++20 toolchain and CMake 3.30 or later.
+- Familiarity with `SHARDLIB_GETMETADATA`, `SHARDLIB_ENTRYPOINT`, `SymbolBuilder<T>`, and `FuncCallState`. See [Native Library Overview](/library-building/concepts/native-library-overview).
 
 ## Goal
 
-  Build a standalone native library named `shard.textutils` that depends on
-  `shard.collections`. The library will register a static method that returns a new
-  `List<string>` and another method that checks whether an object is a
-  `collections.List` at runtime. The dependency is declared in metadata, and the
-  cross-library type is resolved lazily through an `EnsureSymbols` helper.
+- `shard.base` version `1.2.0` registers `base.Messenger` with a static `Greeting() -> string`.
+- `shard.textutils` version `1.0.0` declares a dependency on `shard.base` with the expression `^1.0.0`, resolves `base.Messenger.Greeting` in its entry point, and exposes `textutils.TextUtils.BaseGreeting() -> string`, which invokes the dependency.
+- Running a script with both libraries on the command line prints the greeting.
 
 ## Step-by-Step Instructions
 
-  **1. Create the project layout.**
+1. **Write the dependency library.**
 
-  Place the library in its own directory. A single source file is enough for this example, but the same
-  patterns work when the code is split across multiple files.
+   `shard.base` needs no dependencies of its own. Its metadata supplies the name and version that dependents match against; its entry point publishes the namespace and type.
 
-| Path | Purpose |
-| --- | ---
-| textutils/CMakeLists.txt | Build script that produces the shared library. |
-| textutils/textutils.cpp | Metadata, symbol registration, and callback bodies. |
-| textutils/app.shard | ShardScript program that consumes the library. |
-
-  **2. Declare the dependency in `SHARDLIB_GETMETADATA`.**
-
-  Fill a `shard::ShardLibDependencyInfo` array and assign it to
-  `lib.Dependencies`. The runtime loader uses this list to enforce load order before
-  your entry point runs. Version strings can be exact versions or use common semver prefixes such as
-  `^` and `>=`.
-
-// textutils.cpp
 ```cpp
 #include <ShardScript.hpp>
 
 using namespace shard;
 
-SHARDLIB_GETMETADATA
+namespace
 {
-    lib.Name        = L"shard.textutils";
-    lib.Description = L"Text helpers that reuse collections";
-    lib.Version     = L"1.0.0";
-
-    static const shard::ShardLibDependencyInfo deps[] =
+    void messenger_greeting(FuncCallState& state)
     {
-        { L"shard.collections", L"0.3.0" },
-        { L"shard.streams",     L"^0.2.0" }
+        state.set_return_string(L"hello from shard.base");
+    }
+}
+
+SHARDLIB_GETMETADATA(lib)
+{
+    lib.Name = L"shard.base";
+    lib.Description = L"Base symbols consumed by other native libraries";
+    lib.Version = L"1.2.0";
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* stringType = table.get_string_primitive();
+
+    SymbolBuilder<NamespaceSymbol> baseNamespace(context, L"base");
+
+    SymbolBuilder<StructSymbol> messenger = baseNamespace.add_struct(L"Messenger", LINK_STATIC, ACS_PUBLIC);
+
+    messenger.add_method(L"Greeting", stringType, LINK_STATIC, ACS_PUBLIC)
+        .set_callback(&messenger_greeting);
+}
+```
+
+2. **Declare the dependency and its version range.**
+
+   `ShardLibDependencyInfo` holds the dependency's metadata name and a version expression. The loader resolves the expression before any entry point runs. The completed file in step 3 contains this block.
+
+```cpp
+// Inside SHARDLIB_GETMETADATA(lib) for shard.textutils.
+static const ShardLibDependencyInfo dependencies[] =
+{
+    { L"shard.base", L"^1.0.0" },
+};
+
+lib.Dependencies = dependencies;
+lib.DependenciesLength = 1;
+```
+
+   Version expressions use the runtime's strict `SemanticVersion` grammar:
+
+| Expression | Satisfied by | Notes |
+| --- | --- | --- |
+| `1.2.0` | `1.2.0` | Exact; three numeric components are mandatory. |
+| `^1.0.0` | `>=1.0.0` and `<2.0.0` | For `0.x`, the compatible range narrows to the next minor. |
+| `~1.2.3` | `>=1.2.3` and `<1.3.0` | Patch-level compatibility. |
+| `>=1.0.0 <2.0.0` | Both constraints | Space- or comma-separated constraints are ANDed. |
+| empty string | any version | The loader substitutes `*`. |
+
+   The exact spelling matters:
+
+- `1.0` and `1` are rejected; all three components are required.
+- Operators bind directly to the version: write `>=1.0.0`, not `>= 1.0.0`. A space splits the text into two constraints, and `>=` alone is invalid.
+- `||` is not an operator and makes the whole expression invalid. Space- or comma-separated constraints are ANDed, so they cannot express an either/or alternative.
+- Build metadata such as `1.0.0+build.7` is rejected. A prerelease suffix such as `1.0.0-rc.1` is accepted.
+- An expression the parser rejects is reported as `invalid version expression` and no library entry point runs.
+
+3. **Resolve the dependency during registration.**
+
+   Store the symbols in file-scope pointers, fill them in `SHARDLIB_ENTRYPOINT`, and use them from handlers. Because `shard.base` is earlier in the topological order, its entry point has already published `base.Messenger`.
+
+```cpp
+#include <ShardScript.hpp>
+
+#include <span>
+
+using namespace shard;
+
+SHARDLIB_GETMETADATA(lib)
+{
+    lib.Name = L"shard.textutils";
+    lib.Description = L"Text helpers built on shard.base";
+    lib.Version = L"1.0.0";
+
+    static const ShardLibDependencyInfo dependencies[] =
+    {
+        { L"shard.base", L"^1.0.0" },
     };
 
-    lib.Dependencies = deps;
-    lib.DependenciesLength = sizeof(deps) / sizeof(deps[0]);
+    lib.Dependencies = dependencies;
+    lib.DependenciesLength = 1;
 }
-```
 
-<Warning title="Avoid eager static initialization">
-Do not assign cross-library symbol pointers during static initialization. The load order between libraries
-  is not guaranteed, so the other library&apos;s types may not exist when your static constructors run.
-</Warning>
-
-```cpp
-// BAD: this pointer may be null or point to an incomplete symbol table.
-static ClassSymbol* g_listClass =
-    SemanticModel::FindTypeByName(nullptr, L"collections.List");
-
-// GOOD: leave the pointer null and resolve it later inside EnsureSymbols.
-static ClassSymbol* g_listClass = nullptr;
-```
-
-  **3. Register your own symbols.**
-
-  Use `SHARDLIB_ENTRYPOINT` to create the `textutils`
-  namespace and register the static class. The callbacks are defined in the same file in this example, but
-  they can just as easily live in a separate translation unit.
-
-// textutils.cpp
-```cpp
-// Forward declarations for the callbacks defined later in the file.
-static ObjectInstance* TextUtils_CreateStringList(const CallState& context);
-static ObjectInstance* TextUtils_IsList(const CallState& context);
-
-SHARDLIB_ENTRYPOINT
+namespace
 {
+    MethodSymbol* s_greeting = nullptr;
+
+    StructSymbol* find_struct(NamespaceSymbol* ns, std::wstring_view name)
+    {
+        if (ns == nullptr)
+        {
+            return nullptr;
+        }
+
+        for (SyntaxSymbol* member : ns->members)
+        {
+            if (member != nullptr && member->get_name() == name)
+            {
+                return static_cast<StructSymbol*>(member);
+            }
+        }
+
+        return nullptr;
+    }
+
+    MethodSymbol* find_method(StructSymbol* type, std::wstring_view name)
+    {
+        if (type == nullptr)
+        {
+            return nullptr;
+        }
+
+        for (MethodSymbol* method : type->methods)
+        {
+            if (method != nullptr && method->get_name() == name)
+            {
+                return method;
+            }
+        }
+
+        return nullptr;
+    }
+
+    void base_greeting(FuncCallState& state)
+    {
+        if (s_greeting == nullptr)
+        {
+            state.throw_runtime(L"shard.base was not resolved during registration");
+            return;
+        }
+
+        const std::span<const ObjectInstance> noArguments;
+        InvokeResult result = state.try_invoke_method(s_greeting, noArguments);
+
+        if (!result)
+        {
+            state.propagate(result.get_exception());
+            return;
+        }
+
+        state.set_return(result.get_value());
+    }
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+
+    NamespaceSymbol* baseNamespace = table.get_root_namespace()->lookup(L"base");
+    StructSymbol* messengerType = find_struct(baseNamespace, L"Messenger");
+    s_greeting = find_method(messengerType, L"Greeting");
+
+    if (s_greeting == nullptr)
+    {
+        context.get_diagnostics().report_error(
+            SyntaxToken(),
+            L"shard.textutils requires base.Messenger.Greeting from shard.base");
+        return;
+    }
+
+    StructSymbol* stringType = table.get_string_primitive();
+
     SymbolBuilder<NamespaceSymbol> textutils(context, L"textutils");
 
-    textutils.AddClass(L"TextUtils", ACS_PUBLIC, LINK_STATIC, [](SymbolBuilder<ClassSymbol> type)
-    {
-        type.AddMethod(L"CreateStringList", TYPE_ANY, LINK_STATIC)
-            .SetCallback(&TextUtils_CreateStringList);
+    SymbolBuilder<StructSymbol> textUtils = textutils.add_struct(L"TextUtils", LINK_STATIC, ACS_PUBLIC);
 
-        type.AddMethod(L"IsList", TYPE_BOOL, LINK_STATIC)
-            .AddParameter(L"value", TYPE_ANY)
-            .SetCallback(&TextUtils_IsList);
-    });
+    textUtils.add_method(L"BaseGreeting", stringType, LINK_STATIC, ACS_PUBLIC)
+        .set_callback(&base_greeting);
 }
 ```
 
-  **4. Add a lazy lookup helper.**
+<Warning title="Resolve in the entry point, not in metadata or a static constructor">
+`SHARDLIB_GETMETADATA` runs during the metadata pass, before any dependency entry point, and file-scope constructors run when the shared library is mapped. Neither point can see the symbol table. Registration is the first moment when the dependency's symbols exist.
+</Warning>
 
-  Store the looked-up symbol in a static pointer and resolve it on first use. The helper takes a
-  `SymbolTable*` from the current call context, so it works regardless of which
-  library finished loading first.
+4. **Build both libraries.**
 
-// textutils.cpp
-```cpp
-static ClassSymbol* g_listClass = nullptr;
+   The dependency relationship is a loader concern, not a link-time one: `textutils` links only the ShardScript runtime.
 
-static void EnsureSymbols(SymbolTable* table)
-{
-    if (g_listClass != nullptr)
-    {
-        return;
-    }
-
-    TypeSymbol* listType = SemanticModel::FindTypeByName(table, L"collections.List");
-    if (listType == nullptr)
-    {
-        return;
-    }
-
-    g_listClass = dynamic_cast<ClassSymbol*>(listType);
-}
-```
-
-  **5. Use the looked-up type in callbacks.**
-
-  Call `EnsureSymbols` at the start of every callback that needs the symbol. If the
-  dependency is missing, fail gracefully instead of dereferencing a null pointer. The first callback
-  allocates a generic `List<string>` instance; the second checks the runtime
-  type of an arbitrary object.
-
-// textutils.cpp
-```cpp
-static ObjectInstance* TextUtils_CreateStringList(const CallState& context)
-{
-    EnsureSymbols(context.GetSemanticModel().Table.get());
-
-    if (g_listClass == nullptr)
-    {
-        // collections.List is not available; return null so the caller can react.
-        return GarbageCollector::NullInstance;
-    }
-
-    // AllocateGeneric constructs List<string> from the raw List<T> definition.
-    return context.Collector.AllocateGeneric(g_listClass, { TYPE_STRING });
-}
-
-static ObjectInstance* TextUtils_IsList(const CallState& context)
-{
-    EnsureSymbols(context.GetSemanticModel().Table.get());
-
-    ObjectInstance* value = context.Args[0];
-    if (value == nullptr || value == GarbageCollector::NullInstance)
-    {
-        return context.Collector.FromValue(false);
-    }
-
-    // For generic instances, getInfo() returns the raw generic definition.
-    ClassSymbol* runtimeType = value->getInfo();
-    bool isList = (runtimeType != nullptr && runtimeType == g_listClass);
-
-    return context.Collector.FromValue(isList);
-}
-```
-
-  **6. Write the build script.**
-
-  The CMake target is a normal shared library. It links against the ShardScript runtime shared library and
-  points the include path at `ShardScript/include`. Because this library depends on
-  `shard.collections`, both shared libraries must be loaded at runtime.
-
-// CMakeLists.txt
 ```cmake
-cmake_minimum_required(VERSION 3.20)
-project(TextUtils CXX)
+cmake_minimum_required(VERSION 3.30)
+project(InterLibraryDemo CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(SHARDSCRIPT_ROOT "\${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
+set(SHARDSCRIPT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
     CACHE PATH "Root of the ShardScript repository or install prefix")
 
 find_library(SHARDSCRIPT_LIB
-    NAMES ShardScript libShardScript
+    NAMES ShardScript
     PATHS
-        "\${SHARDSCRIPT_ROOT}/build/bin"
-        "\${SHARDSCRIPT_ROOT}/build/bin/Release"
-        "\${SHARDSCRIPT_ROOT}/lib"
+        "${SHARDSCRIPT_ROOT}/build/bin"
+        "${SHARDSCRIPT_ROOT}/build/bin/Release"
+        "${SHARDSCRIPT_ROOT}/lib"
     NO_DEFAULT_PATH
     REQUIRED
 )
 
-add_library(textutils SHARED textutils.cpp)
-
-set_target_properties(textutils PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
-    RUNTIME_OUTPUT_DIRECTORY "\${CMAKE_BINARY_DIR}/bin"
-    LIBRARY_OUTPUT_DIRECTORY "\${CMAKE_BINARY_DIR}/bin"
+set(SHARDSCRIPT_INCLUDE_DIRS
+    "${SHARDSCRIPT_ROOT}/ShardScript/include"
+    "${SHARDSCRIPT_ROOT}/ShardScript/third-party/string-intern/include"
 )
 
-target_include_directories(textutils PRIVATE "\${SHARDSCRIPT_ROOT}/ShardScript/include")
-target_link_libraries(textutils PRIVATE \${SHARDSCRIPT_LIB})
+add_library(base SHARED base.cpp)
+target_include_directories(base PRIVATE ${SHARDSCRIPT_INCLUDE_DIRS})
+target_link_libraries(base PRIVATE ${SHARDSCRIPT_LIB})
+
+add_library(textutils SHARED textutils.cpp)
+target_include_directories(textutils PRIVATE ${SHARDSCRIPT_INCLUDE_DIRS})
+target_link_libraries(textutils PRIVATE ${SHARDSCRIPT_LIB})
 ```
-
-  **7. Build and load both libraries.**
-
-  Configure and build the project, then run the ShardScript interpreter with both the dependency and your
-  library on the command line. The order of `-l` flags does not matter because the
-  metadata dependency declaration tells the loader the correct order.
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+cmake --build build
 ```
 
-// app.shard
+5. **Load both libraries and call across the boundary.**
+
+   The interpreter passes every `-l` path to `CompilationContext::add_libraries`, which resolves versions, deduplicates by name and version, sorts topologically, and runs the entry points. The order of the `-l` flags does not matter.
+
 ```csharp
 using stdio;
 using textutils;
-using collections;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    list: List<string> = TextUtils.CreateStringList();
-    list.Add("hello");
-    list.Add("world");
-
-    println("length: " + list.Length);
-    println("is list: " + TextUtils.IsList(list));
-    println("is list: " + TextUtils.IsList("not a list"));
+    println(TextUtils.BaseGreeting());
 }
 ```
 
 ```bash
-# Windows
-shard app.shard -l path/to/collections.dll -l build/bin/textutils.dll
-
-# Linux
-shard app.shard -l path/to/libcollections.so -l build/bin/libtextutils.so
-
-# macOS
-shard app.shard -l path/to/libcollections.dylib -l build/bin/libtextutils.dylib
+shard app.shard -l build/libbase.so -l build/libtextutils.so
 ```
+
+Use `base.dll` and `textutils.dll` on Windows, or `libbase.dylib` and `libtextutils.dylib` on macOS.
 
 ## Verification
 
-  Confirm that both shared libraries are found in their expected output directories.
+The program prints:
 
-```bash
-# Windows
-ls path/to/collections.dll
-ls build/bin/textutils.dll
-
-# Linux
-ls path/to/libcollections.so
-ls build/bin/libtextutils.so
+```text
+hello from shard.base
 ```
 
-  Run the ShardScript program. If the dependency declaration and lazy lookup are correct, the output should
-  show that the list was created, populated, and identified as a list:
+Two additional checks confirm that the loader, not the flag order, established the order:
 
-  `length: 2`
-  <br />
-  `is list: True`
-  <br />
-  `is list: False`
-
-<Tip title="Success criteria">
-The program prints the list length and correctly distinguishes a `List<string>`
-  instance from a plain string. If `TextUtils.CreateStringList` returned null, the
-  dependency was not loaded or the symbol lookup failed.
-</Tip>
+- Reverse the flags (`-l libtextutils.so -l libbase.so`); the output stays the same.
+- Remove the base library and run again; loading fails with a diagnostic that `shard.textutils@1.0.0` depends on `shard.base`, which was not found.
 
 ## Troubleshooting
 
-  - **The callback receives a null symbol pointer.** Make sure every callback that needs the symbol calls `EnsureSymbols` before using the cached pointer. Do not access the pointer from a static constructor or from  `SHARDLIB_ENTRYPOINT` before the dependency&apos;s entry point has run.
-  - **The lookup returns null even though the dependency is loaded.** Check the fully qualified name passed to `SemanticModel::FindTypeByName`. For `collections.List`, the namespace is `collections` and the type name is `List`. Generic type arguments are not part of the lookup name.
-  - **The loader reports a missing dependency.** Verify that the dependency is listed in `lib.Dependencies` and that the version string matches a loaded library. If the dependency is optional, do not list it in metadata; instead, handle a null lookup gracefully at runtime.
-  - **The program crashes during module load.** Look for global constructors or non-trivial static initializers that touch ShardScript symbols before all entry points have run. Move that work into `EnsureSymbols` or into the callback body.
-  - **Generic allocation fails.** When calling  `AllocateGeneric`, pass the raw generic class symbol and the concrete type arguments in the same order as the type parameters were registered. Do not pass a constructed generic type symbol.
+- **Loading fails with `depends on 'shard.base' which was not found`.** Pass every native library the program needs with `-l`. Dependency names match `lib.Name` in metadata, not file names, so renaming `base.dll` does not change the declared name.
+- **Loading fails with `invalid version expression`.** The parser is strict: use three numeric components, attach the operator directly to the version, drop `||`, and remove any `+build` metadata. `>=1.0.0 <2.0.0` is valid; `>= 1.0.0` is not.
+- **Loading fails with `requires 'shard.base ^2.0.0' but no matching version was found`.** The loaded `shard.base` version does not satisfy the range. When several versions of a dependency are loaded, the loader picks the highest one that satisfies the expression for that dependent.
+- **Loading fails with `Circular library dependency detected`.** Two or more libraries depend on each other. Break the cycle by moving the shared types into a lower-level library that neither depends on.
+- **The entry point reports a missing symbol.** Look names up as the dependency published them: `table.get_root_namespace()->lookup(L"base")` for the namespace, then scan `ns->members` for the struct and `type->methods` for the method. Every name is case-sensitive.
+- **A handler sees a null cached symbol.** Resolution belongs in `SHARDLIB_ENTRYPOINT`, where the dependency has run. A lookup attempted in `SHARDLIB_GETMETADATA`, in a file-scope constructor, or before registration leaves the pointer null.
+- **Registration succeeds but invocation fails.** `try_invoke_method` on a static method takes the method symbol and only the declared arguments; do not pass a receiver. If the result is failed, propagate its exception instead of reading the value.
+- **A library is not loaded at all.** A file that does not export both `ShardLib_GetMetadata` and `ShardLib_EntryPoint` is skipped with a `Not a ShardScript library` warning.
 
 ## See also
 
-  - `library-building/reflection-style-lookups` — reflection-style symbol lookups.
-  - `library-building/generic-types-and-type-parameters` — generic type construction across libraries.
-  - `library-building/library-build-setup` — declaring dependencies in CMake and metadata.
-  - `library-building/design-best-practices` — design guidelines.
+- [ShardLib Entry Point](/library-building/reference/shardlib-entrypoint): metadata fields, dependency arrays, and entry-point contract.
+- [Namespace Symbol Builder](/library-building/reference/namespace-symbol-builder): `add_struct` and namespace construction.
+- [Struct Symbol Builder](/library-building/reference/struct-symbol-builder): registering methods and types.
+- [Method Symbol Builder](/library-building/reference/method-symbol-builder): callbacks, escape contracts, and effects.
+- [Library Build Setup](/library-building/how-to/library-build-setup): CMake targets for standalone libraries.
+- [Reflection-Style Lookups](/library-building/how-to/reflection-style-lookups): finding symbols at run time.
+- [Generic Types and Type Parameters](/library-building/how-to/generic-types-and-type-parameters): resolving composite types across libraries.
+- [Troubleshooting](/library-building/how-to/troubleshooting): loader and registration failures.

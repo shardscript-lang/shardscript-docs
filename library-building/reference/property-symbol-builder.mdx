@@ -1,385 +1,422 @@
 ---
 title: PropertySymbol Builder
+description: Reference for SymbolBuilder<PropertySymbol> — registering ShardScript properties, getter and setter accessors, backing fields, accessor effects, and escape contracts.
 ---
 
 ## Summary
 
-  The `PropertySymbol` builder registers a ShardScript property on a class, struct, or
-  interface from inside a native C++ library. A property exposes one or two accessor methods — a getter, a
-  setter, or both — and may optionally be backed by a compiler-managed field. Registration is fluent: call
-  `AddProperty` on a type builder, then chain `AddGetter`,
-  `AddSetter`, and `SetCallback` to bind native callbacks.
+`SymbolBuilder<PropertySymbol>` registers a ShardScript property on a struct or interface. On a struct, a property owns up to two `AccessorSymbol` members (a getter and a setter) whose bodies are native `FuncHandler` callbacks, and it may optionally own a compiler-managed backing field. Because `add_getter` and `add_setter` return an accessor builder, keep the `SymbolBuilder<PropertySymbol>` value in a variable and call both accessor methods on it.
 
 ## Syntax
 
-  Properties are created from a `SymbolBuilder<ClassSymbol>`,
-  `SymbolBuilder<StructSymbol>`, or
-  `SymbolBuilder<InterfaceSymbol>`.
+Properties are created from `SymbolBuilder<StructSymbol>` or `SymbolBuilder<InterfaceSymbol>`, and configured through `SymbolBuilder<PropertySymbol>` and `SymbolBuilder<AccessorSymbol>`.
 
 ```cpp
-// Register a read-only static property.
-type.AddProperty(L"Pi", TYPE_DOUBLE, LINK_STATIC, ACS_PUBLIC)
-    .AddGetter()
-    .SetCallback(&get_pi);
+// <shard/semantic/SymbolBuilder.hpp>
+SymbolBuilder<PropertySymbol> add_property(
+    std::wstring_view name,
+    StructSymbol* type,
+    SymbolLinking linking,
+    SymbolAccesibility access = ACS_PUBLIC);
 
-// Register a read-write instance property.
-type.AddProperty(L"Length", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC)
-    .AddGetter().SetCallback(&get_length)
-    .AddSetter().SetCallback(&set_length);
+template<>
+class SHARD_API SymbolBuilder<PropertySymbol> : public SymbolBuilderBase<PropertySymbol>
+{
+public:
+    SymbolBuilder<PropertySymbol>(CompilationContext& context, std::wstring_view name, StructSymbol* type, SymbolLinking linking, SymbolAccesibility access, SyntaxSymbol* parent);
+    SymbolBuilder<PropertySymbol>(SymbolTable& table, std::wstring_view name, StructSymbol* type, SymbolLinking linking, SymbolAccesibility access, SyntaxSymbol* parent);
 
-// Register a property with an auto-backing field.
-SymbolBuilder<PropertySymbol> nameProp = type.AddProperty(L"Name", TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC);
-FieldSymbol* backing = nameProp.AddBackingField().Get();
+    SymbolBuilder<FieldSymbol> add_backing_field();
+    SymbolBuilder<AccessorSymbol> add_getter(SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<AccessorSymbol> add_setter(SymbolAccesibility access = ACS_PUBLIC);
+};
 
-nameProp.AddGetter().SetCallback(&get_name);
-nameProp.AddSetter().SetCallback(&set_name);
+template<>
+class SHARD_API SymbolBuilder<AccessorSymbol> : public SymbolBuilderBase<AccessorSymbol>
+{
+public:
+    SymbolBuilder<AccessorSymbol>& add_parameter(std::wstring_view name, StructSymbol* type, EscapeContract escapeContract = EscapeContract::GLOBAL);
+    SymbolBuilder<AccessorSymbol>& set_callback(FuncHandler callback);
+
+    SymbolBuilder<AccessorSymbol>& set_may_throw(bool value = true);
+    SymbolBuilder<AccessorSymbol>& set_throws_type(StructSymbol* type);
+    SymbolBuilder<AccessorSymbol>& set_mutates_instance(bool value = true);
+    SymbolBuilder<AccessorSymbol>& set_mutates_static(bool value = true);
+    SymbolBuilder<AccessorSymbol>& set_mutates_arguments(bool value = true);
+    SymbolBuilder<AccessorSymbol>& set_has_unknown_side_effects(bool value = true);
+    SymbolBuilder<AccessorSymbol>& set_instance_escape(EscapeContract escapeContract);
+    SymbolBuilder<AccessorSymbol>& promise_pure_function(bool value = true);
+};
+```
+
+Register both accessors from the property builder variable. The accessor chain configures the accessor it was called on and ends on the `AccessorSymbol` builder.
+
+```cpp
+SymbolBuilder<PropertySymbol> position = cls.add_property(L"Position", intType, LINK_INSTANCE, ACS_PUBLIC);
+
+position.add_getter(ACS_PUBLIC)
+    .set_instance_escape(ESC_BORROW)
+    .set_callback(&get_position);
+
+position.add_setter(ACS_PUBLIC)
+    .set_instance_escape(ESC_BORROW)
+    .set_mutates_instance(true)
+    .set_callback(&set_position);
 ```
 
 ## Parameters / Arguments
 
+**Registration arguments**
+
 | Parameter | Type | Description |
-| --- | --- | ---
-| `name` | `const wchar_t*` | Required. The ShardScript identifier of the property, for example L"Length". |
-| `type` | `TypeSymbol*` | Required. The property type. Use built-in constants such as TYPE_INT, TYPE_DOUBLE, TYPE_STRING, TYPE_BOOL, or a TypeSymbol*. |
-| `linking` | `SymbolLinking` | Required. LINK_STATIC for a type-level property; LINK_INSTANCE for an instance property. |
-| `accessibility` | `SymbolAccesibility` | Required. ACS_PUBLIC or ACS_PRIVATE. Controls which ShardScript code can access the property. |
+| --- | --- | --- |
+| `name` | `std::wstring_view` | Property identifier as seen from ShardScript. |
+| `type` | `StructSymbol*` | Property type: a primitive from the symbol table, a type parameter, a nullable type symbol, or another registered type. |
+| `linking` | `SymbolLinking` | `LINK_INSTANCE` for a per-instance property; `LINK_STATIC` for a type-level property reached through the type name. |
+| `access` | `SymbolAccesibility` | Visibility of the property itself: `ACS_PUBLIC` (default) or `ACS_PRIVATE`. |
 
-  **Accessor builder methods**
+**Property builder methods**
 
-| Method | Description |
-| --- | ---
-| `AddGetter()` | Adds a getter accessor to the property. The callback must return a value of the property type. |
-| `AddSetter()` | Adds a setter accessor to the property. The callback receives the new value as its last argument and returns nullptr. |
-| `AddBackingField()` | Creates a compiler-managed field that backs the property. Returns a SymbolBuilder&lt;FieldSymbol&gt;; call .Get() to obtain the FieldSymbol* for runtime read/write. |
-| `SetCallback(callback)` | Binds a native callback to the most recently added accessor (getter or setter). |
-| `SetMayThrow(value)` | Marks the current accessor as potentially throwing an exception. Defaults to `true`. |
-| `SetThrowsType(type)` | Marks the current accessor as throwing a specific managed exception type; sets `MayThrow` and adds the type to `ThrownTypes`. |
-| `SetMutatesInstance(value)` | Marks the current accessor as writing instance state of `this`. Defaults to `true`. |
-| `SetMutatesStatic(value)` | Marks the current accessor as writing static state of the enclosing type. Defaults to `true`. |
-| `SetMutatesArguments(value)` | Marks the current accessor as writing through by-ref/out parameters (reserved). Defaults to `true`. |
-| `SetHasUnknownSideEffects(value)` | Marks the current accessor as having side effects the compiler cannot analyze. Defaults to `true`. |
+| Method | Parameters | Returns | Description |
+| --- | --- | --- | --- |
+| `add_getter` | `access = ACS_PUBLIC` | `SymbolBuilder<AccessorSymbol>` | Creates the getter accessor on the property. The handler stores a value of the property type with a `set_return_*` method. |
+| `add_setter` | `access = ACS_PUBLIC` | `SymbolBuilder<AccessorSymbol>` | Creates the setter accessor on the property. The handler is `void`; the assigned value is the accessor's `value` parameter. |
+| `add_backing_field` | none | `SymbolBuilder<FieldSymbol>` | Creates a private field of the property type and attaches it to the property as its backing field. It does not create accessors. |
+
+**Accessor builder methods**
+
+| Method | Parameters | Returns | Description |
+| --- | --- | --- | --- |
+| `add_parameter` | `name`, `type`, `escapeContract = EscapeContract::GLOBAL` | `SymbolBuilder<AccessorSymbol>&` | Appends a parameter. Property accessors do not need explicit parameters: the getter takes none and the setter receives an auto-created `value` parameter. |
+| `set_callback` | `callback` (`FuncHandler`) | `SymbolBuilder<AccessorSymbol>&` | Binds `void (*)(FuncCallState&)` as the native handler and sets the calling convention to `NativeSync`. Marks the accessor's effects as computed. |
+| `set_may_throw` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mayThrow` effect flag. |
+| `set_throws_type` | `type` | `SymbolBuilder<AccessorSymbol>&` | Sets `mayThrow` and adds `type` to the reported thrown types. |
+| `set_mutates_instance` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mutatesInstance` effect flag. |
+| `set_mutates_static` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mutatesStatic` effect flag. |
+| `set_mutates_arguments` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mutatesArguments` effect flag. |
+| `set_has_unknown_side_effects` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `hasUnknownSideEffects` effect flag. |
+| `set_instance_escape` | `escapeContract` | `SymbolBuilder<AccessorSymbol>&` | Declares how far the receiver escapes during the accessor call: `ESC_BORROW`, `ESC_BOUNDED`, or `ESC_GLOBAL`. |
+| `promise_pure_function` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Clears all five effect flags and marks the effects as computed; pass `false` to set every flag instead. |
 
 ## Returns
 
-  `AddProperty` returns a `PropertySymbol&` (wrapped by the
-  fluent `SymbolBuilder<PropertySymbol>`) so you can chain accessor registration.
-  `AddBackingField` returns `SymbolBuilder<FieldSymbol>`; call `.Get()` to obtain the `FieldSymbol*`, which exposes
-  `SlotIndex` for runtime field access. `SetCallback` returns a
-  reference to the accessor builder so additional parameters may be chained, although property accessors
-  typically take no explicit parameters beyond the implicit `this` and setter value.
+| Call | Return type | Description |
+| --- | --- | --- |
+| `add_property` | `SymbolBuilder<PropertySymbol>` | Builder for the new property symbol. Store it to register both accessors. |
+| `add_backing_field` | `SymbolBuilder<FieldSymbol>` | Builder for the backing field; `get()` yields the `FieldSymbol*` used with `get_field` / `set_field`. |
+| `add_getter` / `add_setter` | `SymbolBuilder<AccessorSymbol>` | Builder for that accessor symbol; `get()` yields the `AccessorSymbol*`. |
+| Accessor chain methods | `SymbolBuilder<AccessorSymbol>&` | The same accessor builder, for chaining. |
+
+Handlers return `void`, so a getter stores its result through `FuncCallState::set_return_*` and a setter leaves the return slot unused.
 
 ## Exceptions / Errors
 
-  - **Accessor callback never invoked** — Forgetting  `.SetCallback(...)` after `AddGetter` or  `AddSetter` registers the accessor without a native target. Reading or writing the property resolves but no code runs.
-  - **Static property accessed through an instance** — A property registered with `LINK_STATIC` must be read or written through the type name, for example `Type.Property`. Instance access produces a semantic error.
-  - **Instance property accessed through the type** — A property registered with `LINK_INSTANCE` must be accessed through an object reference, for example `obj.Property`. Type-level access produces a semantic error.
-  - **Setter argument misalignment** — For an instance setter, `context.Args[0]` is `this` and  `context.Args[1]` is the new value. For a static setter,  `context.Args[0]` is the new value. Reading at the wrong index causes incorrect values or a crash.
-  - **Return type mismatch** — A getter callback must return an `ObjectInstance*` whose runtime type matches the registered property type. Returning a differently typed value may corrupt the managed heap or cause a cast failure.
-  - **Backing field accessed before registration** — The  `FieldSymbol*` returned by `AddBackingField` is valid only after `SHARDLIB_ENTRYPOINT` runs. Do not read `SlotIndex` during static initialization.
+- **Chained `add_setter` does not compile**: `add_property(...).add_getter().set_callback(...).add_setter(...)` is invalid: after `add_getter` the expression has type `SymbolBuilder<AccessorSymbol>`, which has no `add_setter`. Call `add_setter` on the `SymbolBuilder<PropertySymbol>` variable.
+- **Null callback**: `set_callback(nullptr)` throws `std::invalid_argument` from the entry point; it is not converted into a script error.
+- **Missing callback**: An accessor registered without `set_callback` keeps `CallingConvention::None`. Reading or writing the property panics the VM with `Method calling convention was 'None'`.
+- **Missing accessor**: A property with a getter but no setter cannot be assigned, and the compiler reports `Property 'Name' does not have a set accessor`. A property with no getter reports the matching `get` error.
+- **Wrong argument index**: An instance getter receives the receiver at argument `0`. An instance setter receives the receiver at `0` and the new value at `1`. A static getter receives no arguments, and a static setter receives the value at `0`. Reading the wrong index returns wrong data or faults.
+- **Result kind mismatch**: Match the getter's `set_return_*` call to the registered property type (`set_return_integer` for `int`, `set_return_float` for `float`, `set_return_boolean` for `bool`, `set_return` for references such as `string` or structs). Writing a different kind into the return slot faults at runtime.
+- **Backing field mistaken for an accessor**: `add_backing_field` creates storage only. A property without a getter or setter still fails script access with the missing-accessor error above.
+- **Linking mismatch**: `LINK_STATIC` properties are reached through the type name and `LINK_INSTANCE` properties through an instance; the compiler rejects the opposite form.
+- **Accessor not marked virtual on an interface**: Interface properties need `set_is_virtual(true)` on each accessor. See the interface builder reference.
 
 ## Remarks
 
 <Info title="Native library shape">
-A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see `native-library-overview.mdx`.
+A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see [Native Library Overview](/library-building/concepts/native-library-overview).
 </Info>
 
-  **Getter callback contract.** A getter callback receives the same
-  `shard::CallState` as a method. For an instance property,
-  `context.Args[0]` is `this`. For a static property, there is no
-  implicit `this` and `context.Args` is empty. The callback must
-  return a GC-owned `ObjectInstance*` produced by
-  `context.Collector.FromValue(...)` or a similar allocator.
+**Accessor symbols.** `add_getter` creates an `AccessorSymbol` named `get_<Name>` that copies the property's return type and linking; `add_setter` creates one named `set_<Name>` with `void` return type, the property's linking, and an appended `value` parameter of the property type. The names are internal; script code refers to the property by `name`. The accessor argument is the accessor's own visibility, independent of the property's visibility.
 
-  **Setter callback contract.** A setter callback receives the new value as its last argument and
-  must return `nullptr` (the property expression evaluates to void). For an instance
-  property, `context.Args[0]` is `this` and
-  `context.Args[1]` is the value. For a static property,
-  `context.Args[0]` is the value.
+**Handler contract.** Property handlers are `void handler(FuncCallState& state)`. The argument layout is:
 
-  **Auto-backing fields.** Call `AddBackingField()` to create a
-  compiler-managed field for the property. Store the returned `FieldSymbol*` and use
-  `instance->SetField(backingField->SlotIndex, value)` and
-  `instance->GetField(backingField->SlotIndex)` in the getter and setter callbacks. The
-  field&apos;s accessibility controls whether ShardScript code can read it directly; in most cases it should be
-  `ACS_PRIVATE` so callers are forced through the property accessors.
+| Accessor | `LINK_INSTANCE` | `LINK_STATIC` |
+| --- | --- | --- |
+| Getter | `0` = receiver | no arguments |
+| Setter | `0` = receiver, `1` = new value | `0` = new value |
 
-  **Static properties for constants.** A read-only static property is the preferred way to expose
-  library constants from a native library. It is safer than a public static field because there is no setter, and
-  it matches the pattern used by libraries such as `shard.math`.
+Getters write the result with `set_return_integer`, `set_return_float`, `set_return_boolean`, `set_return_string`, `set_return`, the nullable `set_return_nullable_*` variants, or `set_return_empty_nullable`. Setters return. Report faults with `state.throw_runtime(...)`, `state.throw_argument_null(...)`, or `state.throw_argument_out_of_range(...)` followed by `return;`. See [FuncCallState](/library-building/reference/func-call-state) for the complete surface.
 
-  **Properties on interfaces.** Interfaces can declare properties so that implementing types must
-  provide matching accessors. Interface property registration uses the same `AddProperty`
-  call, but without `SetCallback`; the accessor bodies are supplied by the implementing
-  class or struct.
+**Backing fields.** `add_backing_field()` creates a private field named `<Name>k__BackingField` with the property's type and linking, registers it on the owning type, and attaches it to the property. Keep the `FieldSymbol*` returned by `get()`; layout assigns the ordinal slot, so address the field by symbol with `ObjectInstance::get_field(field)` / `set_field(field, value)`. Scalar writes use the field view's `write_integer`, `write_float`, `write_boolean`, `write_char`, or `write_pointer`; reference writes use `set_field`. `FuncCallState::field(ordinal)` also exists but needs a numeric slot ordinal that depends on declaration order, so the `FieldSymbol*` overload is safer. Because the backing field is private, script code still reaches the property only through its accessors.
 
-  **Accessor effect summaries.** Property getters and setters are represented as
-  `AccessorSymbol` symbols and participate in the same side-effect analysis as methods.
-  Because native callback bodies are invisible to the ShardScript flow analyzer, you can declare an
-  accessor's effects explicitly with `SetMayThrow`, `SetMutatesInstance`,
-  `SetMutatesStatic`, `SetMutatesArguments`, and
-  `SetHasUnknownSideEffects`. These bits are merged into callers' effect summaries and
-  influence compiler warnings. All five boolean setters default to `true` and return the same
-  accessor builder for chaining. Use `SetThrowsType(type)` when an accessor callback
-  raises a specific managed exception type; it also sets `MayThrow` so the warning can
-  name the type.
+**Effects and escape contracts.** A freshly created accessor has all five effect flags (`mayThrow`, `mutatesInstance`, `mutatesStatic`, `mutatesArguments`, `hasUnknownSideEffects`) set to `false`. Native handler bodies are opaque to the ShardScript flow analyzer, so declare the behavior the handler performs; `set_callback` also marks the effect summary as computed. `set_throws_type(type)` sets `mayThrow` and records the thrown type for checked-exception diagnostics. `set_instance_escape` declares how far the receiver travels: `ESC_BORROW` for the duration of the call, `ESC_BOUNDED` when stored into the receiver's own fields, and `ESC_GLOBAL` when it may outlive the call. `promise_pure_function()` is a shorthand that clears all five flags and marks the summary computed.
 
-<Info>
-Prefer `AddBackingField` when the property simply stores and returns a value. Use
-  explicit getter/setter callbacks when the read or write involves computation, validation, or a side effect such
-  as updating a native handle.
-</Info>
+**Static properties as constants.** A read-only static property is the preferred way to expose a library constant: script code writes `Type.Name`, no setter exists, and no instance state is involved. A static setter receives the new value at argument `0`.
+
+**Properties on interfaces.** Interfaces declare properties with `add_property`, then `add_getter` and/or `add_setter`, without callbacks. Mark every accessor virtual so calls through an interface reference use vtable dispatch:
+
+```cpp
+SymbolBuilder<PropertySymbol> title = named.add_property(L"Title", stringType, LINK_INSTANCE, ACS_PUBLIC);
+title.add_getter(ACS_PUBLIC).get()->set_is_virtual(true);
+```
+
+**Nullable properties.** Construct the property type as a nullable type symbol and use the `set_return_nullable_*` / `set_return_empty_nullable` return setters. Null is represented separately from a default value.
 
 ## Examples
 
-  **Read-only static property.** This is the most common way to expose a constant from a native
-  library. There is no setter and no instance state.
+**Computed read-only property.** `Rectangle` stores width and height fields and exposes their product through a getter.
 
-// math.shard.cpp
 ```cpp
-static ObjectInstance* get_pi(const CallState& context)
+#include <ShardScript.hpp>
+
+using namespace shard;
+
+namespace
 {
-    // No arguments for a static getter; simply return the constant value.
-    return context.Collector.FromValue(3.14159);
+    FieldSymbol* g_rectangleWidth = nullptr;
+    FieldSymbol* g_rectangleHeight = nullptr;
+
+    void rectangle_area_get(FuncCallState& state)
+    {
+        ObjectInstance self = state.get_argument(0);
+        std::int64_t width = self.get_field(g_rectangleWidth).as_integer();
+        std::int64_t height = self.get_field(g_rectangleHeight).as_integer();
+
+        state.set_return_integer(width * height);
+    }
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
-    SymbolBuilder<NamespaceSymbol> math(context, L"math");
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
 
-    math.AddClass(L"Math", ACS_PUBLIC, LINK_STATIC, [](SymbolBuilder<ClassSymbol> mathClass)
-    {
-        mathClass.AddProperty(L"Pi", TYPE_DOUBLE, LINK_STATIC, ACS_PUBLIC)
-            .AddGetter()
-            .SetCallback(&get_pi);
-    });
+    SymbolBuilder<NamespaceSymbol> geometry(context, L"geometry");
+    SymbolBuilder<StructSymbol> rectangle = geometry.add_struct(L"Rectangle", LINK_INSTANCE, ACS_PUBLIC);
+
+    g_rectangleWidth = rectangle.add_field(L"_width", intType, LINK_INSTANCE, ACS_PRIVATE).get();
+    g_rectangleHeight = rectangle.add_field(L"_height", intType, LINK_INSTANCE, ACS_PRIVATE).get();
+
+    rectangle.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"width", intType, ESC_BORROW)
+        .add_parameter(L"height", intType, ESC_BORROW)
+        .set_callback([](FuncCallState& state)
+        {
+            ObjectInstance self = state.get_argument(0);
+            self.get_field(g_rectangleWidth).write_integer(state.get_integer_argument(1));
+            self.get_field(g_rectangleHeight).write_integer(state.get_integer_argument(2));
+        });
+
+    rectangle.add_property(L"Area", intType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .promise_pure_function()
+        .set_callback(&rectangle_area_get);
 }
 ```
 
-  ShardScript usage:
+ShardScript usage:
 
 ```csharp
 using stdio;
-using math;
+using geometry;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    radius: double = 2.0;
-    circumference: double = 2.0 * Math.Pi * radius;
-    println(circumference);   // 12.56636
+    rect: Rectangle = new Rectangle(3, 4);
+    area: int = rect.Area;
+
+    println(area);   // 12
 }
 ```
 
-  **Read-write instance property with explicit callbacks.** The getter computes a value from a
-  private native handle; the setter validates the input before storing it.
+**Validated read-write property.** The setter rejects a negative value before storing it.
 
-// buffers.shard.cpp
 ```cpp
-static FieldSymbol* g_bufferHandle = nullptr;
+#include <ShardScript.hpp>
 
-static ObjectInstance* get_capacity(const CallState& context)
+using namespace shard;
+
+namespace
 {
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* handleObj = self->GetField(g_bufferHandle->SlotIndex);
-    std::int64_t handle = handleObj->AsInteger();
+    FieldSymbol* g_thermostatTarget = nullptr;
 
-    // Capacity is derived from the opaque native handle value in this example.
-    std::int64_t capacity = handle * 1024;
-
-    return context.Collector.FromValue(capacity);
-}
-
-static ObjectInstance* set_capacity(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    std::int64_t newCapacity = context.Args[1]->AsInteger();
-
-    if (newCapacity < 0)
+    void thermostat_set_point_get(FuncCallState& state)
     {
-        // Negative capacity is not meaningful for this type.
-        newCapacity = 0;
+        ObjectInstance self = state.get_argument(0);
+        state.set_return_integer(self.get_field(g_thermostatTarget).as_integer());
     }
 
-    // Convert the managed capacity back into the opaque handle representation.
-    std::int64_t handle = newCapacity / 1024;
-    self->SetField(g_bufferHandle->SlotIndex, context.Collector.FromValue(handle));
+    void thermostat_set_point_set(FuncCallState& state)
+    {
+        ObjectInstance self = state.get_argument(0);
+        std::int64_t value = state.get_integer_argument(1);
 
-    return nullptr;
+        if (value < 0)
+        {
+            state.throw_argument_out_of_range(L"set point must be non-negative");
+            return;
+        }
+
+        self.get_field(g_thermostatTarget).write_integer(value);
+    }
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
-    SymbolBuilder<NamespaceSymbol> buffers(context, L"buffers");
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
 
-    buffers.AddClass(L"Buffer", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> buffer)
-    {
-        g_bufferHandle = buffer.AddField(L"_handle", TYPE_INT, LINK_INSTANCE, ACS_PRIVATE);
+    SymbolBuilder<NamespaceSymbol> climate(context, L"climate");
+    SymbolBuilder<StructSymbol> thermostat = climate.add_struct(L"Thermostat", LINK_INSTANCE, ACS_PUBLIC);
 
-        buffer.AddProperty(L"Capacity", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC)
-            .AddGetter().SetCallback(&get_capacity)
-            .AddSetter().SetCallback(&set_capacity);
-    });
+    g_thermostatTarget = thermostat.add_field(L"_setPoint", intType, LINK_INSTANCE, ACS_PRIVATE).get();
+
+    SymbolBuilder<PropertySymbol> setPoint = thermostat.add_property(L"SetPoint", intType, LINK_INSTANCE, ACS_PUBLIC);
+
+    setPoint.add_getter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&thermostat_set_point_get);
+
+    setPoint.add_setter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_may_throw(true)
+        .set_callback(&thermostat_set_point_set);
 }
 ```
 
-  ShardScript usage:
+ShardScript usage:
 
 ```csharp
 using stdio;
-using buffers;
+using climate;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    b: Buffer = new Buffer();
-    b.Capacity = 4096;
-    println(b.Capacity);   // 4096
+    thermostat: Thermostat = new Thermostat();
+
+    thermostat.SetPoint = 21;
+    value: int = thermostat.SetPoint;
+
+    println(value);   // 21
 }
 ```
 
-  **Property with an auto-backing field.** The compiler allocates the storage. The native callbacks
-  read and write the backing field slot directly.
+**Property over a backing field.** `add_backing_field` allocates the storage; the native accessors read and write it by `FieldSymbol*`.
 
-// config.shard.cpp
 ```cpp
-static FieldSymbol* g_nameField = nullptr;
+#include <ShardScript.hpp>
 
-static ObjectInstance* get_name(const CallState& context)
+using namespace shard;
+
+namespace
 {
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* name = self->GetField(g_nameField->SlotIndex);
+    FieldSymbol* g_counterValue = nullptr;
 
-    if (name == nullptr || name == GarbageCollector::NullInstance)
+    void counter_value_get(FuncCallState& state)
     {
-        // Return an empty string when no value has been set.
-        return context.Collector.FromValue(std::wstring());
+        ObjectInstance self = state.get_argument(0);
+        state.set_return_integer(self.get_field(g_counterValue).as_integer());
     }
 
-    return name;
+    void counter_value_set(FuncCallState& state)
+    {
+        ObjectInstance self = state.get_argument(0);
+        self.get_field(g_counterValue).write_integer(state.get_integer_argument(1));
+    }
 }
 
-static ObjectInstance* set_name(const CallState& context)
+SHARDLIB_ENTRYPOINT(context)
 {
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* newName = context.Args[1];
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
 
-    if (newName == nullptr || newName == GarbageCollector::NullInstance)
-    {
-        // Treat null assignment as an empty string for this property.
-        self->SetField(g_nameField->SlotIndex, context.Collector.FromValue(std::wstring()));
-    }
-    else
-    {
-        self->SetField(g_nameField->SlotIndex, newName);
-    }
+    SymbolBuilder<NamespaceSymbol> tools(context, L"tools");
+    SymbolBuilder<StructSymbol> counter = tools.add_struct(L"Counter", LINK_INSTANCE, ACS_PUBLIC);
 
-    return nullptr;
-}
+    SymbolBuilder<PropertySymbol> value = counter.add_property(L"Value", intType, LINK_INSTANCE, ACS_PUBLIC);
+    g_counterValue = value.add_backing_field().get();
 
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> config(context, L"config");
+    value.add_getter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&counter_value_get);
 
-    config.AddClass(L"Settings", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> settings)
-    {
-        SymbolBuilder<PropertySymbol> nameProp = settings.AddProperty(L"Name", TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC);
-
-        g_nameField = nameProp.AddBackingField();
-        nameProp.AddGetter().SetCallback(&get_name);
-        nameProp.AddSetter().SetCallback(&set_name);
-    });
+    value.add_setter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_callback(&counter_value_set);
 }
 ```
 
-  **Read-write static property.** Static properties can also have both a getter and a setter. They
-  are useful for module-level settings that do not belong to any instance.
-
-// logging.shard.cpp
-```cpp
-static std::int64_t g_logLevel = 0;
-
-static ObjectInstance* get_loglevel(const CallState& context)
-{
-    return context.Collector.FromValue(g_logLevel);
-}
-
-static ObjectInstance* set_loglevel(const CallState& context)
-{
-    std::int64_t level = context.Args[0]->AsInteger();
-
-    if (level < 0)
-    {
-        level = 0;
-    }
-    else if (level > 3)
-    {
-        level = 3;
-    }
-
-    g_logLevel = level;
-    return nullptr;
-}
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> logging(context, L"logging");
-
-    logging.AddClass(L"Log", ACS_PUBLIC, LINK_STATIC, [](SymbolBuilder<ClassSymbol> logClass)
-    {
-        logClass.AddProperty(L"Level", TYPE_INT, LINK_STATIC, ACS_PUBLIC)
-            .AddGetter().SetCallback(&get_loglevel)
-            .AddSetter().SetCallback(&set_loglevel);
-    });
-}
-```
-
-  ShardScript usage:
+ShardScript usage:
 
 ```csharp
 using stdio;
-using logging;
+using tools;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    Log.Level = 2;
-    println(Log.Level);   // 2
+    counter: Counter = new Counter();
 
-    Log.Level = 10;
-    println(Log.Level);   // 3, clamped by the setter
+    counter.Value = 7;
+    current: int = counter.Value;
+
+    println(current);   // 7
 }
 ```
 
-  **Common mistake: reading the wrong argument in an instance setter.** Remember that instance
-  accessors always receive `this` as `context.Args[0]`.
+**Read-only static property.** A static getter takes no arguments and returns the constant directly.
 
 ```cpp
-buffer.AddProperty(L"Capacity", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC)
-    .AddSetter()
-    .SetCallback([](const CallState& context)
+#include <ShardScript.hpp>
+
+using namespace shard;
+
+namespace
+{
+    void limits_max_get(FuncCallState& state)
     {
-        // CORRECT: this is Args[0], the new value is Args[1].
-        ObjectInstance* self = context.Args[0];
-        std::int64_t value = context.Args[1]->AsInteger();
+        state.set_return_integer(100);
+    }
+}
 
-        // WRONG: this would read this as the new value.
-        // std::int64_t value = context.Args[0]->AsInteger();
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
 
-        self->SetField(g_bufferHandle->SlotIndex, context.Collector.FromValue(value));
-        return nullptr;
-    });
+    SymbolBuilder<NamespaceSymbol> limits(context, L"limits");
+    SymbolBuilder<StructSymbol> limitsType = limits.add_struct(L"Limits", LINK_INSTANCE, ACS_PUBLIC);
+
+    limitsType.add_property(L"Max", intType, LINK_STATIC, ACS_PUBLIC)
+        .add_getter(ACS_PUBLIC)
+        .promise_pure_function()
+        .set_callback(&limits_max_get);
+}
+```
+
+ShardScript usage:
+
+```csharp
+using stdio;
+using limits;
+
+func Main() -> void
+{
+    maximum: int = Limits.Max;
+    println(maximum);   // 100
+}
 ```
 
 ## See also
 
-  - [`library-building/class-symbol-builder`](/library-building/reference/class-symbol-builder) — registering classes.
-  - [`library-building/working-with-fields`](/library-building/how-to/working-with-fields) — reading and writing fields in accessors.
-  - [`library-building/reading-arguments`](/library-building/how-to/reading-arguments) — argument indexing for instance accessors.
+- [StructSymbol Builder](/library-building/reference/struct-symbol-builder): `add_property` on a struct.
+- [InterfaceSymbol Builder](/library-building/reference/interface-symbol-builder): property contracts and virtual accessors.
+- [IndexerSymbol Builder](/library-building/reference/indexer-symbol-builder): index parameters and indexer accessors.
+- [MethodSymbol Builder](/library-building/reference/method-symbol-builder): the same effect and escape setters on methods.
+- [FuncCallState](/library-building/reference/func-call-state): argument getters, return setters, and field views.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `ESC_BORROW`, `ESC_BOUNDED`, and `ESC_GLOBAL`.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties): the script-level property syntax, `Name -> Type { get; set; }`.
 
 ## Source
 
-  The native side of this API is implemented in `shard/semantic/SymbolBuilder.hpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`.
+- `ShardScript/include/shard/semantic/SymbolBuilder.hpp`: `SymbolBuilder<PropertySymbol>` and `SymbolBuilder<AccessorSymbol>` declarations.
+- `ShardScript/src/semantic/SymbolBuilder.cpp`: `add_backing_field`, `add_getter`, `add_setter`, and accessor effect setters.
+- `ShardScript/src/semantic/SymbolFactory.cpp`: `create_property`, `create_getter`, `create_setter`, and `create_backing_field`.
+- `ShardScript/include/shard/semantic/symbols/PropertySymbol.hpp`: property type, backing field, getter, and setter accessors.
+- `ShardScript/include/shard/semantic/symbols/AccessorSymbol.hpp`: `AccessorSymbol`, derived from `MethodSymbol`.
+
+View the source on GitHub:
+`https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`

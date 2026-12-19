@@ -1,311 +1,235 @@
 ---
 title: ConstructorSymbol Builder
+description: Registers a ShardScript constructor from a native C++ library with SymbolBuilder<ConstructorSymbol>.
 ---
 
 ## Summary
 
-  The `SymbolBuilder<ConstructorSymbol>` API registers constructors on a
-  `ClassSymbol` or `StructSymbol`. Constructors are created
-  through `AddInit()`, configured with parameters and a native callback, and invoked by
-  the runtime when ShardScript code uses the `new` expression. The callback receives the
-  freshly allocated instance as `context.Args[0]`, initializes its state, and must return
-  that same instance.
+`SymbolBuilder<ConstructorSymbol>` completes a constructor that was started with `SymbolBuilder<StructSymbol>::add_constructor`. It declares the constructor's parameters, its native callback, and its effect and escape contracts. The callback has the `FuncHandler` shape, `void(FuncCallState&)`: the runtime allocates the instance before the call, hands it to the callback as argument 0, and the callback writes the instance's fields in place.
 
 ## Syntax
 
-  Constructors are registered from inside an `AddClass` or
-  `AddStruct` registration block. `AddInit()` returns a
-  `SymbolBuilder<ConstructorSymbol>` that is chained with parameter and callback
-  configuration.
+A constructor is created through its owning struct. There is no constructor builder constructor that takes a name, no `linking` argument, and no type parameters of its own.
 
 ```cpp
-SymbolBuilder<ConstructorSymbol> AddInit(SymbolAccesibility access = SymbolAccesibility::Public);
+SymbolBuilder<ConstructorSymbol> SymbolBuilder<StructSymbol>::add_constructor(SymbolAccesibility access = ACS_PUBLIC);
+
+SymbolBuilder<ConstructorSymbol>& add_parameter(std::wstring_view name, StructSymbol* type, EscapeContract escapeContract = EscapeContract::GLOBAL);
+SymbolBuilder<ConstructorSymbol>& set_callback(FuncHandler callback);
+
+SymbolBuilder<ConstructorSymbol>& set_may_throw(bool value = true);
+SymbolBuilder<ConstructorSymbol>& set_throws_type(StructSymbol* type);
+SymbolBuilder<ConstructorSymbol>& set_mutates_instance(bool value = true);
+SymbolBuilder<ConstructorSymbol>& set_mutates_static(bool value = true);
+SymbolBuilder<ConstructorSymbol>& set_mutates_arguments(bool value = true);
+SymbolBuilder<ConstructorSymbol>& set_has_unknown_side_effects(bool value = true);
+SymbolBuilder<ConstructorSymbol>& set_instance_escape(EscapeContract escapeContract);
+SymbolBuilder<ConstructorSymbol>& promise_pure_function(bool value = true);
 ```
 
-  The constructor builder supports the following fluent methods:
+The callback type comes from `shard/libframework/NativeHandlers.hpp`:
 
 ```cpp
-SymbolBuilder<ConstructorSymbol>& AddParameter(
-    const std::wstring& name,
-    TypeSymbol* type);
-
-SymbolBuilder<ConstructorSymbol>& SetCallback(
-    MethodSymbolDelegate callback);
-
-SymbolBuilder<TypeParameterSymbol> AddTypeParameter(
-    const std::wstring& name);
+using FuncHandler = void (*)(FuncCallState& state);
 ```
 
-  The native callback has the same signature as a method callback:
-
-```cpp
-shard::ObjectInstance* Callback(const shard::CallState& context);
-```
+The builder base supplies `ConstructorSymbol* get()` and an implicit conversion to `ConstructorSymbol*`.
 
 ## Parameters / Arguments
 
-| Method | Parameters | Returns | Description |
-| --- | --- | --- | ---
-| `AddInit` | `access = SymbolAccesibility::Public` | `SymbolBuilder<ConstructorSymbol>` | Optional accessibility. Defaults to public. Controls which ShardScript code can invoke the constructor. |
-| `AddParameter` | `name`, `type` | `SymbolBuilder<ConstructorSymbol>&` | The parameter name as it appears in ShardScript source and its `TypeSymbol*`. |
-| `SetCallback` | `callback` | `SymbolBuilder<ConstructorSymbol>&` | A `MethodSymbolDelegate` function pointer or lambda that the runtime invokes to initialize the instance. |
-| `AddTypeParameter` | `name` | `SymbolBuilder<TypeParameterSymbol>` | The name of a generic type parameter for a generic constructor. |
-| `SetMayThrow(value)` | `value` (default `true`) | `SymbolBuilder<ConstructorSymbol>&` | Marks the constructor as potentially throwing an exception. |
-| `SetMutatesInstance(value)` | `value` (default `true`) | `SymbolBuilder<ConstructorSymbol>&` | Marks the constructor as writing instance state of `this`. |
-| `SetMutatesStatic(value)` | `value` (default `true`) | `SymbolBuilder<ConstructorSymbol>&` | Marks the constructor as writing static state of the enclosing type. |
-| `SetMutatesArguments(value)` | `value` (default `true`) | `SymbolBuilder<ConstructorSymbol>&` | Marks the constructor as writing through by-ref/out parameters (reserved). |
-| `SetHasUnknownSideEffects(value)` | `value` (default `true`) | `SymbolBuilder<ConstructorSymbol>&` | Marks the constructor as having side effects the compiler cannot analyze. |
+| Member | Parameter | Type | Description |
+| --- | --- | --- | --- |
+| `add_constructor` | `access` | `SymbolAccesibility` | `ACS_PUBLIC` or `ACS_PRIVATE`. Defaults to `ACS_PUBLIC`. |
+| `add_parameter` | `name` | `std::wstring_view` | Parameter name, as script code sees it. |
+| `add_parameter` | `type` | `StructSymbol*` | Parameter type. Primitives come from the symbol table (`get_integer_primitive`, `get_string_primitive`, ...), anything else from `get()` on its builder. |
+| `add_parameter` | `escapeContract` | `EscapeContract` | How far the reference may travel. Defaults to `ESC_GLOBAL`. |
+| `set_callback` | `callback` | `FuncHandler` | The native body. Must not be null. |
+| `set_may_throw` | `value` | `bool` | Marks the constructor as throwing without naming a type. Defaults to `true`. |
+| `set_throws_type` | `type` | `StructSymbol*` | Adds one known thrown type and sets the throwing flag. A null argument is ignored. |
+| `set_mutates_instance` | `value` | `bool` | The constructor writes the receiver. Defaults to `true`. |
+| `set_mutates_static` | `value` | `bool` | The constructor writes static state. |
+| `set_mutates_arguments` | `value` | `bool` | The constructor writes through its arguments. |
+| `set_has_unknown_side_effects` | `value` | `bool` | Effects the compiler cannot name, such as file or network I/O. |
+| `set_instance_escape` | `escapeContract` | `EscapeContract` | How far the constructed instance may travel. Defaults to `ESC_GLOBAL`. |
+| `promise_pure_function` | `value` | `bool` | Sets every effect flag to the inverse of `value`. |
+
+`EscapeContract` has three values, declared in `shard/ReferenceContract.hpp`:
+
+| Constant | Meaning |
+| --- | --- |
+| `ESC_BORROW` | The reference is read or mutated during the call only; nothing keeps it afterwards. |
+| `ESC_BOUNDED` | The reference is stored inside the receiver, so it lives as long as the instance does. |
+| `ESC_GLOBAL` | The reference may be stored anywhere, including static storage. |
 
 ## Returns
 
-  `AddInit` returns a `SymbolBuilder<ConstructorSymbol>`.
-  `AddParameter` and `SetCallback` return a reference to the same
-  constructor builder so calls can be chained. `AddTypeParameter` returns a
-  `SymbolBuilder<TypeParameterSymbol>` for the newly declared generic parameter.
-
-  The native callback must return an `ObjectInstance*` that points to the initialized
-  instance. The runtime expects this to be the same pointer that was passed as
-  `context.Args[0]`.
+`add_constructor` returns a `SymbolBuilder<ConstructorSymbol>` by value; it is movable but not copyable. Every setter below it returns a reference to the same builder, so calls chain. `get()` returns the underlying `ConstructorSymbol*`. `set_callback` returns the builder even though the callback itself returns `void`; the callback does not return an instance.
 
 ## Exceptions / Errors
 
-  - **Callback not registered** — Forgetting to call `.SetCallback(...)` leaves the constructor registered but without a native target. The `new` expression resolves but no initialization code runs.
-  - **Wrong instance returned** — Returning a different `ObjectInstance*` than `context.Args[0]` breaks object identity and can confuse the garbage collector or produce an uninitialized object at the call site.
-  - **Argument index misalignment** — `context.Args[0]` is the newly allocated instance. The first constructor parameter is at `context.Args[1]`. Reading from index `0` as a parameter value reads the instance itself.
-  - **Ambiguous overloads** — Multiple `AddInit` overloads with identical parameter counts and types make constructor resolution ambiguous. Overloads must be distinguishable by parameter count or parameter types.
-  - **Inaccessible constructor** — A constructor registered with `ACS_PRIVATE` cannot be invoked by ShardScript code outside its visibility boundary.
-  - **Field slot used before registration** — Reading or writing a field in the constructor callback requires the field to have been registered first so that its `SlotIndex` is valid.
+- **Null callback.** `set_callback(nullptr)` throws `std::invalid_argument("constructor callback cannot be null")`. There is no overload that clears a callback.
+- **Unset callback.** A constructor registered without `set_callback` keeps `CallingConvention::None`. When script code reaches `new T(...)`, the VM finds no convention to dispatch and throws an uncaught `std::runtime_error("Method calling convention was 'None': ...")`, which terminates the process. The compiler does not diagnose it, because the registration is complete as far as the symbol table is concerned.
+- **Out-of-range argument index.** The callback's `state.get_argument`, typed getters, `field`, and `store_field` read the call frame; an index past the end throws `std::out_of_range("argument index out of range")`.
+- **Field write without a receiver.** `state.store_field` and `state.field` use argument 0 as the receiver. If it is null (which happens only when a handler meant for a constructor is invoked some other way), `store_field` throws `std::invalid_argument("a store needs the receiver")`.
+- **Duplicate signatures.** The builder does not compare parameter lists. Two constructors with the same types make the call site ambiguous; keep signatures distinct.
+- **Throwing constructors and script call sites.** Once `set_throws_type` (or `set_may_throw`) marks a constructor, every ShardScript `new T(...)` must catch or `try` the exception, or it is a compile error naming the unhandled type.
 
 ## Remarks
 
-<Info title="Native library shape">
-A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see `native-library-overview.mdx`.
-</Info>
+**The instance already exists.** The runtime allocates the object, zero-initializes it, and only then invokes the callback, passing the receiver as argument 0. The declared parameters follow at indices 1, 2, ... in declaration order. The callback's job is to fill fields; it returns `void` and must not try to hand the instance back.
 
-  **Constructor callbacks are instance initializers.** Unlike ordinary methods, a constructor is
-  not registered with an explicit `SymbolLinking` argument because
-  `AddInit` always describes an instance initializer. The runtime allocates storage for
-  the object before the callback runs and passes that instance as `context.Args[0]`. The
-  callback's only responsibility is to fill in fields, validate arguments, and return the same pointer.
+**Field slots are declaration order.** `add_field` does not return a slot number in v0.7. A native library keeps its own constants that match the order in which fields were added to the struct, and uses those constants with `state.field(slot)` and `state.store_field(slot, value)`.
 
-  **Multiple overloads are supported.** You can register several
-  `AddInit` chains on the same type. ShardScript resolves a `new`
-  call by matching the supplied argument count and types against the registered parameter lists.
+**Write references and scalars differently.** `state.store_field(slot, value)` writes a reference and returns the bounded claim it established, which is what a field storing another object needs. Scalar fields go through `state.field(slot).write_as<T>(value)` (or the older `state.get_argument(0).get_field(slot).write_integer(...)` pair) because a scalar is not a counted reference.
 
-  **Structs follow the same callback contract as classes.** Even though structs are value types,
-  the runtime still passes a freshly allocated instance to the constructor callback and expects the callback to
-  return it. The VM copies the value as needed after initialization.
+**Escape contracts decide where the caller keeps its values, not what the call does.** The compiler reads the declarations: a parameter declared `ESC_BORROW` lets it keep the argument in the caller's frame, and an instance escape of `ESC_BORROW` lets it keep the constructed object in the caller's frame instead of the heap. A constructor that stores an argument into a field must not claim `ESC_BORROW` for that parameter; declare `ESC_BOUNDED` instead. The default for both parameters and the receiver is `ESC_GLOBAL`, which is safe and pessimistic. See [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts) for the guarantees behind each value.
 
-  **Generic constructors.** When `AddTypeParameter` is used, the concrete
-  type substitutions are available at runtime through `context.Frame->TypeArguments` in
-  the order in which the parameters were declared.
+**`promise_pure_function` overwrites the other effects.** It sets may-throw, the three mutation flags, and unknown side effects together. Call it after every other effect setter.
 
-  **Effect summary setters.** Because the compiler cannot inspect native C++ constructor
-  bodies, you can explicitly declare the constructor's side effects with `SetMayThrow`,
-  `SetMutatesInstance`, `SetMutatesStatic`,
-  `SetMutatesArguments`, and `SetHasUnknownSideEffects`. These bits are
-  merged into callers' effect summaries and influence compiler warnings. All setters default to
-  `true` and return the same constructor builder for chaining.
+**Effects are not inferred from native code.** The compiler reads effects from managed method bodies only; the flags you declare are what script call sites are checked against. A callback that can raise but is registered without `set_throws_type`/`set_may_throw` will not be checked at script call sites, and a callback that mutates without `set_mutates_instance` will be treated as a read.
 
-  **Field handles must be captured outside the entry point.** Store the
-  `FieldSymbol*` returned by `AddField` in a static variable so it
-  can be used inside the constructor callback. The `SlotIndex` member is the stable
-  runtime offset used by `ObjectInstance::GetField` and
-  `ObjectInstance::SetField`.
-
-<Info>
-Always return `self` from a constructor callback. Returning
-  `nullptr` or a different object is undefined behavior for object construction.
-</Info>
-
-<Warning title="AddInit is not a static type initializer">
-`AddInit` registers an instance constructor. It is invoked per `new`
-  expression. Static type initialization is handled separately by the runtime and is not configured through
-  `ConstructorSymbol`.
-</Warning>
+**Generic structs work through the struct's type parameters.** A constructor on `SymbolBuilder<StructSymbol>` that declared `add_type_parameter` can name those symbols in `add_parameter` and in array types obtained from `table.find_or_create_array_type(...)`. The constructor builder itself cannot declare type parameters.
 
 ## Examples
 
-  **Basic class constructor.** A single-parameter constructor stores its argument in a private
-  instance field.
+A struct with two float fields and two overloaded constructors.
 
-// game.shard.cpp
 ```cpp
-static FieldSymbol* g_playerNameField = nullptr;
+#include <ShardScript.hpp>
 
-SHARDLIB_ENTRYPOINT
+using namespace shard;
+
+namespace
 {
-    SymbolBuilder<NamespaceSymbol> game(context, L"game");
+    constexpr std::uint32_t Vector2Slot_X = 0;
+    constexpr std::uint32_t Vector2Slot_Y = 1;
 
-    game.AddClass(L"Player", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> player)
+    void vector2_ctor_default(FuncCallState& state)
     {
-        g_playerNameField = player.AddField(
-            L"_name",
-            TYPE_STRING,
-            LINK_INSTANCE,
-            ACS_PRIVATE);
+        state.field(Vector2Slot_X).write_as<double>(0.0);
+        state.field(Vector2Slot_Y).write_as<double>(0.0);
+    }
 
-        player.AddInit()
-            .AddParameter(L"name", TYPE_STRING)
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                ObjectInstance* name = context.Args[1];
-                self->SetField(g_playerNameField->SlotIndex, name);
-                return self;
-            });
-    });
-}
-```
-
-  ShardScript usage:
-
-```csharp
-using stdio;
-using game;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    hero: Player = new Player("Aria");
-    println(hero);
-}
-```
-
-  **Multiple constructor overloads.** Two overloads differ by parameter count so ShardScript can
-  construct the object with or without an explicit identifier.
-
-// devices.shard.cpp
-```cpp
-static FieldSymbol* g_deviceIdField = nullptr;
-static FieldSymbol* g_deviceLabelField = nullptr;
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> devices(context, L"devices");
-
-    devices.AddClass(L"Device", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> device)
+    void vector2_ctor_components(FuncCallState& state)
     {
-        g_deviceIdField = device.AddField(
-            L"_id",
-            TYPE_INT,
-            LINK_INSTANCE,
-            ACS_PRIVATE);
+        double x = state.get_float_argument(1);
+        double y = state.get_float_argument(2);
 
-        g_deviceLabelField = device.AddField(
-            L"_label",
-            TYPE_STRING,
-            LINK_INSTANCE,
-            ACS_PRIVATE);
-
-        device.AddInit()
-            .AddParameter(L"id", TYPE_INT)
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                ObjectInstance* id = context.Args[1];
-                self->SetField(g_deviceIdField->SlotIndex, id);
-                self->SetField(g_deviceLabelField->SlotIndex, context.Collector.FromValue(L""));
-                return self;
-            });
-
-        device.AddInit()
-            .AddParameter(L"id", TYPE_INT)
-            .AddParameter(L"label", TYPE_STRING)
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                ObjectInstance* id = context.Args[1];
-                ObjectInstance* label = context.Args[2];
-                self->SetField(g_deviceIdField->SlotIndex, id);
-                self->SetField(g_deviceLabelField->SlotIndex, label);
-                return self;
-            });
-    });
-}
-```
-
-  ShardScript usage:
-
-```csharp
-using stdio;
-using devices;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    a: Device = new Device(1);
-    b: Device = new Device(2, "sensor");
-}
-```
-
-  **Struct constructor.** Value types use the same `AddInit` pattern and
-  return the allocated instance.
-
-// geometry.shard.cpp
-```cpp
-static FieldSymbol* g_pointXField = nullptr;
-static FieldSymbol* g_pointYField = nullptr;
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> geometry(context, L"geometry");
-
-    SymbolBuilder<StructSymbol> point = geometry.AddStruct(L"Point", ACS_PUBLIC, LINK_INSTANCE);
-
-        g_pointXField = point.AddField(
-            L"X",
-            TYPE_INT,
-            LINK_INSTANCE,
-            ACS_PUBLIC);
-
-        g_pointYField = point.AddField(
-            L"Y",
-            TYPE_INT,
-            LINK_INSTANCE,
-            ACS_PUBLIC);
-
-        point.AddInit()
-            .AddParameter(L"x", TYPE_INT)
-            .AddParameter(L"y", TYPE_INT)
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                ObjectInstance* x = context.Args[1];
-                ObjectInstance* y = context.Args[2];
-                self->SetField(g_pointXField->SlotIndex, x);
-                self->SetField(g_pointYField->SlotIndex, y);
-                return self;
-            });
+        state.field(Vector2Slot_X).write_as<double>(x);
+        state.field(Vector2Slot_Y).write_as<double>(y);
     }
 }
-```
 
-  ShardScript usage:
+SHARDLIB_GETMETADATA(metadata)
+{
+    metadata.Name = L"shard.geometry";
+    metadata.Description = L"Geometry types for ShardScript";
+    metadata.Version = L"1.0.0";
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    SymbolBuilder<NamespaceSymbol> ns(context, L"geometry");
+
+    SymbolBuilder<StructSymbol> vector = ns.add_struct(L"Vector2", LINK_INSTANCE, ACS_PUBLIC);
+    vector.add_field(L"X", table.get_float_primitive(), LINK_INSTANCE, ACS_PUBLIC);
+    vector.add_field(L"Y", table.get_float_primitive(), LINK_INSTANCE, ACS_PUBLIC);
+
+    vector.add_constructor(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_callback(&vector2_ctor_default);
+
+    vector.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"x", table.get_float_primitive(), ESC_BORROW)
+        .add_parameter(L"y", table.get_float_primitive(), ESC_BORROW)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_callback(&vector2_ctor_components);
+}
+```
 
 ```csharp
 using stdio;
 using geometry;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    origin: Point = new Point(0, 0);
+    origin: Vector2 = new Vector2();
+    corner: Vector2 = new Vector2(3.0, 4.0);
+
     println(origin.X);
-    println(origin.Y);
+    println(corner.Y);
+}
+```
+
+A constructor that can reject its input, with the thrown type registered so script call sites are checked.
+
+```cpp
+namespace
+{
+    void range_ctor(FuncCallState& state)
+    {
+        std::int64_t low = state.get_integer_argument(1);
+        std::int64_t high = state.get_integer_argument(2);
+        if (high < low)
+        {
+            state.throw_argument_out_of_range(L"high must not be smaller than low.");
+            return;
+        }
+
+        state.field(0).write_integer(low);
+        state.field(1).write_integer(high);
+    }
+}
+
+SymbolBuilder<StructSymbol> rangeStruct = ns.add_struct(L"Range", LINK_INSTANCE, ACS_PUBLIC);
+rangeStruct.add_field(L"low", table.get_integer_primitive(), LINK_INSTANCE, ACS_PUBLIC);
+rangeStruct.add_field(L"high", table.get_integer_primitive(), LINK_INSTANCE, ACS_PUBLIC);
+
+SymbolBuilder<ConstructorSymbol> range = rangeStruct.add_constructor(ACS_PUBLIC);
+range
+    .add_parameter(L"low", table.get_integer_primitive(), ESC_BORROW)
+    .add_parameter(L"high", table.get_integer_primitive(), ESC_BORROW)
+    .set_instance_escape(ESC_BORROW)
+    .set_mutates_instance(true)
+    .set_throws_type(static_cast<StructSymbol*>(table.get_standard_type(StandardTypes::RuntimeException)))
+    .set_callback(&range_ctor);
+```
+
+`throw_argument_out_of_range` raises a `RuntimeException`, which is why that standard type is the one registered. With it registered, a script call site needs a `try` block or a `catch` clause:
+
+```csharp
+func TryCreateRange(low: int, high: int) -> Range?
+{
+    try
+    {
+        created: Range = new Range(low, high);
+        return created;
+    }
+    catch ex: IThrowable
+    {
+        println(ex.message);
+        return nil;
+    }
 }
 ```
 
 ## See also
 
-  - [`library-building/class-symbol-builder`](/library-building/reference/class-symbol-builder) — registering classes.
-  - [`library-building/method-symbol-builder`](/library-building/reference/method-symbol-builder) — registering methods.
-  - [`library-building/working-with-objects`](/library-building/how-to/working-with-objects) — allocating and initializing objects in callbacks.
+- [`library-building/reference/struct-symbol-builder`](/library-building/reference/struct-symbol-builder): `add_constructor` and the struct the constructor belongs to.
+- [`library-building/reference/method-symbol-builder`](/library-building/reference/method-symbol-builder): the same handler and effect model for methods.
+- [`library-building/reference/sink-and-escape-contracts`](/library-building/reference/sink-and-escape-contracts): how `EscapeContract` decides where a value lives.
+- [`library-building/reference/native-error-handling`](/library-building/reference/native-error-handling): raising and propagating exceptions from a callback.
+- [`library-building/how-to/throwing-typed-exceptions`](/library-building/how-to/throwing-typed-exceptions): registering a throwing constructor end to end.
+- [`syntax/object-oriented/constructors`](/syntax/object-oriented/constructors): constructors as written in ShardScript.
 
 ## Source
 
-  The native side of this API is implemented in `shard/semantic/SymbolBuilder.hpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`.
+The constructor specialization is declared in `ShardScript/include/shard/semantic/SymbolBuilder.hpp` and implemented in `ShardScript/src/semantic/SymbolBuilder.cpp`. The `CallingConvention::None` dispatch failure is raised in `ShardScript/src/runtime/VirtualMachine.cpp`.
+
+- `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`
+- `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/semantic/SymbolBuilder.cpp`
+- `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/runtime/VirtualMachine.cpp`
+- `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/ReferenceContract.hpp`

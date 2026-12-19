@@ -1,0 +1,344 @@
+---
+title: AsyncFuncCallState and AsyncToken
+description: Reference for the native async callback state AsyncFuncCallState, the deferred completion handle AsyncToken, and the AsyncRuntime, EventLoop and AsyncMutex types in ShardScript v0.7.0.
+---
+
+## Summary
+
+`AsyncFuncCallState` is the state object passed to every native async method handler registered with `SymbolBuilder<MethodSymbol>::set_async_handler` (or `set_callback(AsyncFuncHandler)`). The handler reads its arguments from the state, settles the returned task with a `complete` or `fail` call, or takes an `AsyncToken` from `defer()` to settle it later. `AsyncToken` is the RAII handle for a completed-later operation; `AsyncRuntime`, `EventLoop` and `AsyncMutex` are the runtime types native libraries reach through `VirtualMachine` to schedule, wait on, and synchronize that work.
+
+## Syntax
+
+Handler typedefs live in `<shard/libframework/NativeHandlers.hpp>` and are included by `<shard/libframework/AsyncFuncCallState.hpp>`:
+
+```cpp
+#include <shard/libframework/AsyncFuncCallState.hpp>
+
+namespace shard
+{
+    using AsyncFuncHandler = void (*)(AsyncFuncCallState& state);
+}
+```
+
+Class declaration:
+
+```cpp
+namespace shard
+{
+    class AsyncFuncCallState
+    {
+    public:
+        AsyncFuncCallState(VirtualMachine& vm, CallStackFrame* frame, MethodSymbol* method, ObjectInstance taskState);
+
+        VirtualMachine& get_vm() const;
+        CallStackFrame* get_frame() const;
+        MethodSymbol* get_method() const;
+        ObjectInstance get_task_state() const;
+        bool is_finished() const;
+
+        std::size_t get_argument_count() const;
+        ObjectInstance get_argument(std::size_t index) const;
+        bool get_boolean_argument(std::size_t index) const;
+        std::int64_t get_integer_argument(std::size_t index) const;
+        double get_float_argument(std::size_t index) const;
+        std::uintptr_t get_nint_argument(std::size_t index) const;
+        wchar_t get_char_argument(std::size_t index) const;
+        std::wstring_view get_string_argument(std::size_t index) const;
+
+        void complete();
+        void complete(std::int64_t value);
+        void complete(bool value);
+        void complete(std::wstring_view value);
+        void complete(ObjectInstance value);
+        void complete_sync(FuncHandler handler);
+        void fail(std::wstring_view errorMessage);
+        void fail(ObjectInstance exception);
+
+        AsyncToken defer();
+    };
+}
+```
+
+`AsyncToken` is the deferred completion handle returned by `defer()`:
+
+```cpp
+namespace shard
+{
+    class AsyncToken
+    {
+    public:
+        AsyncToken() = default;
+        AsyncToken(VirtualMachine& vm, ObjectInstance taskState);
+        ~AsyncToken();
+
+        AsyncToken(const AsyncToken&) = delete;
+        AsyncToken& operator=(const AsyncToken&) = delete;
+        AsyncToken(AsyncToken&& other) noexcept;
+        AsyncToken& operator=(AsyncToken&& other) noexcept;
+
+        bool is_valid() const;
+        ObjectInstance get_task_state() const;
+
+        void complete();
+        void complete(std::int64_t value);
+        void complete(bool value);
+        void complete(std::wstring_view value);
+        void complete(ObjectInstance value);
+        void fail(std::wstring_view errorMessage);
+        void fail(ObjectInstance exception);
+    };
+}
+```
+
+Registration uses the unwrapped return type. A method registered as async with return type `int` is seen by script callers as returning `Task<int>`; a method with return type `void` is seen as returning `Task`:
+
+```cpp
+// On a SymbolBuilder<MethodSymbol>:
+SymbolBuilder<MethodSymbol>& set_async_handler(AsyncFuncHandler handler);
+SymbolBuilder<MethodSymbol>& set_callback(AsyncFuncHandler callback);
+```
+
+## Parameters / Arguments
+
+| Member | Description |
+| --- | --- |
+| `get_vm()` | The virtual machine running the call. |
+| `get_frame()` | The native frame created for the handler. Frame slots hold the call arguments for the duration of the handler. |
+| `get_method()` | The `MethodSymbol` of the async method being invoked. |
+| `get_task_state()` | The task state object backing the returned `Task` or `Task<T>`. |
+| `is_finished()` | `true` once `complete`, `fail`, or `defer` has settled or detached the task. |
+| `get_argument_count()` | Number of arguments passed to the method. |
+| `get_argument(index)` | The raw `ObjectInstance` argument at `index`. |
+| `get_boolean_argument(index)` | Argument at `index` read as `bool`. |
+| `get_integer_argument(index)` | Argument at `index` read as `std::int64_t`. |
+| `get_float_argument(index)` | Argument at `index` read as `double`. |
+| `get_nint_argument(index)` | Argument at `index` read as `std::uintptr_t`. |
+| `get_char_argument(index)` | Argument at `index` read as `wchar_t`. |
+| `get_string_argument(index)` | Argument at `index` read as `std::wstring_view`. A null string yields an empty view. |
+| `complete()` | Completes a `void` async method. |
+| `complete(value)` | Completes the task with an integer, boolean, string, or managed object result. |
+| `complete_sync(handler)` | Runs an ordinary `FuncHandler` with this call's arguments and settles the task with its result or its exception. |
+| `fail(message)` | Faults the task with a newly built `RuntimeException` carrying `message`. |
+| `fail(exception)` | Faults the task with an existing managed exception object. |
+| `defer()` | Marks the handler finished and hands back an `AsyncToken` that will settle the task later. |
+
+| `AsyncToken` member | Description |
+| --- | --- |
+| `is_valid()` | `true` while the token still owns an unsettled task. |
+| `get_task_state()` | The task state the token will settle. |
+| `complete(...)` | Settles the task as completed, with the same overloads as `AsyncFuncCallState::complete`. |
+| `fail(...)` | Settles the task as faulted, with a message or an existing exception. |
+| destructor | If the token still owns the task, faults it with a `RuntimeException` whose message is `Asynchronous operation was abandoned`. |
+
+## Returns
+
+`AsyncFuncHandler` returns `void`. A handler settles the task it was given; the task object was already created by the runtime before the handler ran and is returned to the script caller.
+
+`defer()` returns an `AsyncToken` by value. `AsyncToken` is move-only; moving transfers ownership so the moved-from token no longer faults the task in its destructor.
+
+A method registered with `set_async_handler` has `CallingConvention::NativeAsync` and `is_async` set on its symbol. The runtime wraps the task into the root-namespace `Task` or `Task<T>` wrapper before returning it to script.
+
+## Exceptions / Errors
+
+- **Handler returns without settling.** If `is_finished()` is still `false` when the handler returns, the runtime faults the task with a `RuntimeException` whose message is `Native async method returned without completing or deferring its task`.
+- **C++ exception escapes the handler.** A `std::exception` thrown out of the handler is caught and faulted into the task with its `what()` text. Any other exception faults the task with `Native async callback threw an unknown exception`.
+- **`complete_sync` with a null handler.** The task is faulted with `Native async completion callback cannot be null`.
+- **Sync handler raises.** When the handler passed to `complete_sync` raises a managed exception, the task is faulted with that exception instead of completed.
+- **`defer()` after settling.** Calling `defer()` once the task is already completed, faulted, or deferred throws `std::logic_error` with the message `native async operation was already completed or deferred`.
+- **Out-of-range argument index.** `get_argument` and the typed argument getters throw `std::out_of_range` when the index is past the argument list.
+- **Null handler registration.** `set_async_handler(nullptr)` throws `std::invalid_argument`.
+
+## Remarks
+
+### Settling once
+
+`complete`, `fail`, `defer`, and `complete_sync` settle the task once: the first one wins and later calls are ignored. The same rule applies to an `AsyncToken`: the first `complete` or `fail` takes effect, and any later one is ignored. A token that is destroyed or overwritten while still valid faults its task as abandoned, which is why a native operation that keeps a token in a long-lived structure must complete it or fail it explicitly.
+
+### Argument lifetime
+
+Argument slots belong to the handler's frame and are valid only while the handler runs. Code that defers work with `defer()` and needs a managed argument after returning must keep it reachable: copy the scalar out with the typed getters, store the object reference into a script-visible field with `FuncCallState::store_field`, or take a GC root through `GarbageCollector::add_root` and release it when the operation settles. `ScopedPin` covers a C++ local, not storage that outlives the handler's scope.
+
+### Reusing a synchronous handler
+
+`complete_sync(FuncHandler)` exists so a library can register the same callback body for both a synchronous and an asynchronous method. The async state forwards the call's argument list to the `FuncHandler`, runs it, and reads its result or its interruption into the task. Libraries in `ShardScript.Framework` use this one-liner form for wrapper pairs:
+
+```cpp
+void read_byte_async(AsyncFuncCallState& state)
+{
+    state.complete_sync(&read_byte);
+}
+```
+
+### The async runtime
+
+`VirtualMachine::get_async()` returns `AsyncRuntime&`, declared in `<shard/runtime/AsyncRuntime.hpp>`. The surface native libraries use:
+
+| Member | Description |
+| --- | --- |
+| `launch(MethodSymbol*, std::span<const ObjectInstance>)` | Starts a managed async method and returns its `Task` wrapper. |
+| `await(ObjectInstance task)` | Blocks the loop until the task settles and returns its result, or propagates its fault. |
+| `is_completed(ObjectInstance task)` | `true` once the task is completed or faulted. |
+| `complete(ObjectInstance task, ObjectInstance result)` | Completes an externally created task. |
+| `complete(ObjectInstance task)` | Completes a void task. |
+| `fail(ObjectInstance task, ObjectInstance exception)` | Faults an externally created task. |
+| `delay(std::int64_t milliseconds)` | Creates a task that settles after the given delay. |
+| `continue_with(ObjectInstance task, ObjectInstance continuation)` | Attaches an `Action` continuation. |
+| `get_event_loop()` | The `EventLoop&` the VM drives. |
+| `add_resource(std::unique_ptr<NativeAsyncResource>)` | Registers a resource the runtime destroys with the VM. |
+
+`NativeAsyncResource` is an opaque base class with a virtual destructor. A native library subclasses it for handles (uv requests, buffers, sockets) that must live as long as the task that uses them, and hands ownership to `add_resource`; the runtime keeps the resource alive until the VM is torn down.
+
+The runtime schedules the task machinery and the runnable work. Completing a task does not run script code inline: the awaiting frames resume on the loop's next turn, and continuations are queued, so a completion is safe from a timer or I/O callback.
+
+### The event loop
+
+`EventLoop`, declared in `<shard/runtime/EventLoop.hpp>`, wraps the single-threaded libuv loop. The header stays free of `uv.h`; `get_native_loop()` returns the `uv_loop_t*` as `void*` for libraries that need libuv directly.
+
+| Member | Description |
+| --- | --- |
+| `run_once(bool block)` | Runs one loop iteration; when `block` is true it waits for the next event while the loop has active handles. |
+| `is_alive()` | Whether the loop still has work. |
+| `stop()` | Stops the loop. |
+| `get_native_loop()` | The underlying `uv_loop_t*` as `void*`. |
+| `schedule_timer(ms, callback, context, cancel)` | Schedules a one-shot timer. |
+
+A timer callback takes `void* context` and runs on the loop thread. It must not execute managed code directly; it should record the completion on native state and let the runtime resume tasks on the next loop turn, which is what `AsyncToken::complete` and `AsyncToken::fail` do.
+
+### AsyncMutex
+
+`AsyncMutex` and `RecursiveAsyncMutex`, declared in `<shard/libframework/AsyncMutex.hpp>`, guard native state that several tasks may touch. Both are `Lockable` (they provide `lock()`, `try_lock()` and `unlock()`), so `std::lock_guard`, `std::unique_lock`, and `std::scoped_lock` work directly, and they wrap a libuv mutex so they pair with condition-variable waits on the loop.
+
+All tasks run on the loop thread. A plain `AsyncMutex` held across an `await` would be reached by the next task on the same thread, so re-entry fails fast on `AsyncMutex` instead of hanging the VM. Use `RecursiveAsyncMutex` where same-thread re-entry is intended; it releases only on the outermost `unlock`.
+
+### Removed helpers
+
+The v0.6 async helpers are gone: `<shard/runtime/NativeAsync.hpp>` and the free functions `DoAsync`, `DoValueTask`, `CompletedTask`, `CompletedValueTask`, `FaultedTask`, `FaultedValueTask`, and `CreateRuntimeException` no longer exist, along with `AsyncScope`, `AsyncValueScope`, `ValueTask<T>`, `using async;`, and `CancellationToken`. A native async method now registers an `AsyncFuncHandler` and settles through `AsyncFuncCallState`, `AsyncToken`, or the `AsyncRuntime` surface above.
+
+## Examples
+
+### Completing immediately from a synchronous body
+
+This handler adds its two arguments and calls `complete` before it returns, so the task is already settled. With return type `int`, script callers see `Task<int>`.
+
+```cpp
+#include <ShardScript.hpp>
+
+using namespace shard;
+
+void add_async(AsyncFuncCallState& state)
+{
+    std::int64_t left = state.get_integer_argument(0);
+    std::int64_t right = state.get_integer_argument(1);
+
+    state.complete(left + right);
+}
+```
+
+Registration of the method as `async func Add(left: int, right: int) -> int`:
+
+```cpp
+SymbolBuilder<StructSymbol> builder(table, L"Calculator", ns);
+builder.add_method(L"Add", intType, LINK_STATIC, ACS_PUBLIC)
+    .add_parameter(L"left", intType, ESC_GLOBAL)
+    .add_parameter(L"right", intType, ESC_GLOBAL)
+    .set_async_handler(&add_async);
+```
+
+### Deferring completion to a timer
+
+```cpp
+#include <ShardScript.hpp>
+
+using namespace shard;
+
+struct DelayState
+{
+    AsyncToken token;
+    std::int64_t result = 0;
+};
+
+void on_timer(void* context)
+{
+    DelayState* delay = static_cast<DelayState*>(context);
+
+    if (delay->token.is_valid())
+    {
+        delay->token.complete(delay->result);
+    }
+
+    delete delay;
+}
+
+void delayed_value_async(AsyncFuncCallState& state)
+{
+    DelayState* delay = new DelayState();
+    delay->token = state.defer();
+    delay->result = state.get_integer_argument(0);
+
+    state.get_vm().get_async().get_event_loop().schedule_timer(
+        100,
+        &on_timer,
+        delay);
+}
+```
+
+<Warning>
+Completing a token from a timer callback only enqueues the waiting frames; it does not execute script on the callback's stack. Do not invoke managed methods directly from `EventLoop::schedule_timer` callbacks.
+</Warning>
+
+### Completing from a worker with a guard
+
+```cpp
+#include <ShardScript.hpp>
+#include <shard/libframework/AsyncMutex.hpp>
+
+using namespace shard;
+
+void record_async(AsyncFuncCallState& state)
+{
+    static AsyncMutex mutex;
+    static std::int64_t counter = 0;
+
+    std::int64_t delta = state.get_integer_argument(0);
+    {
+        std::lock_guard<AsyncMutex> guard(mutex);
+        counter += delta;
+    }
+
+    state.complete(counter);
+}
+```
+
+### Reading a deferred task from script
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    Task<int> pending = demo.DelayedValueAsync(21);
+    int value = await pending;
+    println("value: " + value);
+}
+```
+
+## See also
+
+- [FuncCallState](/library-building/reference/func-call-state): the synchronous callback state and its argument, return, and fault members.
+- [NativeCallback handlers](/library-building/reference/native-callback-helpers): typed argument access and handler typedefs.
+- [Async and await in native libraries](/library-building/how-to/async-await-native): task-oriented walkthrough of a native async method.
+- [Example async I/O library](/library-building/tutorials/example-async-io): full tutorial building an async native library.
+- [Async functions](/syntax/async/async-functions): the script-side `async func` syntax and `Task` types.
+- [Event loop](/implementation-details/event-loop): how libuv timers and I/O drive task completion.
+- [ScopedPin](/library-building/reference/scoped-pin): pinning managed values in native frames.
+
+## Source
+
+- `ShardScript/include/shard/libframework/AsyncFuncCallState.hpp`: `AsyncFuncCallState` and `AsyncToken`.
+- `ShardScript/src/libframework/AsyncFuncCallState.cpp`: completion, `complete_sync`, and `defer` implementation.
+- `ShardScript/include/shard/libframework/AsyncMutex.hpp`: `AsyncMutex` and `RecursiveAsyncMutex`.
+- `ShardScript/include/shard/runtime/AsyncRuntime.hpp`: `AsyncRuntime` and `NativeAsyncResource`.
+- `ShardScript/include/shard/runtime/EventLoop.hpp`: `EventLoop` timer and loop control.
+- `ShardScript/src/runtime/VirtualMachine_Async.cpp`: task state settlement and native async invocation.
+
+View the sources on GitHub: `https://github.com/Rikitav/ShardScript/tree/main/ShardScript/include/shard/libframework` and `https://github.com/Rikitav/ShardScript/tree/main/ShardScript/include/shard/runtime`.

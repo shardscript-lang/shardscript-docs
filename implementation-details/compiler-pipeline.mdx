@@ -8,11 +8,11 @@ description: The ordered stages ShardScript runs to compile source text into an 
 The ShardScript compiler turns source text into a ready-to-run `ApplicationDomain` through a fixed
 sequence of stages owned by a `CompilationContext`:
 
-1. `LexicalAnalyzer` — source text to a token stream in a `LexicalBuffer`.
-2. `SourceParser` — tokens to a `SyntaxTree` of `TranslationUnitSyntax` units.
-3. `SemanticAnalyzer` — five ordered passes that resolve names, types, control flow, and nullability.
-4. `PragmaticAnalyzer` — four ordered steps that settle vtables, retention, placement, and frame layout.
-5. `ByteCodeEmitter` — per-method bytecode and string literals written into a `VirtualProgramImage`.
+1. `LexicalAnalyzer`: source text to a token stream in a `LexicalBuffer`.
+2. `SourceParser`: tokens to a `SyntaxTree` of `TranslationUnitSyntax` units.
+3. `SemanticAnalyzer`: five ordered passes that resolve names, types, control flow, and nullability.
+4. `PragmaticAnalyzer`: four ordered steps that settle vtables, retention, placement, and frame layout.
+5. `ByteCodeEmitter`: per-method bytecode and string literals written into a `VirtualProgramImage`.
 
 Every lexical, syntactic, and semantic diagnostic is reported before the virtual machine executes
 anything.
@@ -111,16 +111,15 @@ that builds the `SyntaxTree`.
 
 <Note>
 Pass 5 runs only when passes 1 through 4 leave the diagnostics context free of errors. A program with
-an unresolved type never reaches nullability analysis.
+an unresolved type does not reach nullability analysis.
 </Note>
 
 ### Closure lowering
 
-Lambdas are pipe lambdas (`|params| => expr` or `|params| { ... }`). Lowering is split across two
-stages, and there is no separate synthesized class name:
+Lambdas are pipe lambdas (`|params| => expr` or `|params| { ... }`). Lowering happens in two stages, with no separate synthesized class name:
 
 - `DeclarationCollector::visit_lambda_expression` emits a private `struct` named `CaptureBox` with a
-  single instance method `Invoke`, and **does** visit the lambda body inside that method's scope.
+  single instance method `Invoke`, and visits the lambda body inside that method's scope.
 - `PlacementAnalyzer::record_capture` adds one field per captured symbol to the box, in capture order,
   and records that order in `PragmaticModel::m_lambdaCaptures`. The analyzer's placement verdict then
   decides whether the box is stack-placed or heap-allocated.
@@ -160,14 +159,14 @@ Native libraries pre-populate these summaries through the `SymbolBuilder` setter
 
 `PragmaticAnalyzer::analyze` runs four steps in order and fills a `PragmaticModel`:
 
-1. **Interface vtable slots** — `reserve_interface_slot` assigns every virtual member of every
+1. **Interface vtable slots.** `reserve_interface_slot` assigns every virtual member of every
    interface a stable slot, which the emitter encodes and each type's `TypeShape` vtable resolves.
-2. **`SinkAnalyzer`** — infers each method's retention summary. A `SinkSummary` says what a call site
+2. **`SinkAnalyzer`.** Infers each method's retention summary. A `SinkSummary` says what a call site
    may retain, which in turn allows values to be stack-placed.
-3. **`PlacementAnalyzer`** — computes a `PlacementVerdict` for each local and allocation site on the
+3. **`PlacementAnalyzer`.** Computes a `PlacementVerdict` for each local and allocation site on the
    monotone lattice: `Stack`, `ReturnSlot` (a return-buffer/NRVO case), or `Heap`. It also records the
    lambda captures each closure box needs.
-4. **`LayoutGenerator`** — consumes the verdicts and produces one `FrameLayout` per analyzed body.
+4. **`LayoutGenerator`.** Consumes the verdicts and produces one `FrameLayout` per analyzed body.
    This is the first step that forces lazy `TypeShape` size evaluation.
 
 ### Emission
@@ -247,17 +246,17 @@ func Main() -> void
 
 ## See also
 
-- [Bytecode and OpCodes](/implementation-details/bytecode) — the output of the emission stage.
-- [Virtual Machine Internals](/implementation-details/virtual-machine) — how the emitted image runs.
-- [Exceptions](/syntax/control-flow/exceptions) — the `try <expr>` prefix and parentheseless `catch`.
-- [Closures](/syntax/functional/closures) — capture boxes and shallow capture semantics.
-- [Garbage Collection](/syntax/resource-management/garbage-collection) — placement, `Stack` versus `Heap`, and deferred reference counting.
+- [Bytecode and OpCodes](/implementation-details/bytecode): the output of the emission stage.
+- [Virtual Machine Internals](/implementation-details/virtual-machine): how the emitted image runs.
+- [Exceptions](/syntax/control-flow/exceptions): the `try <expr>` prefix and parentheseless `catch`.
+- [Closures](/syntax/functional/closures): capture boxes and shallow capture semantics.
+- [Garbage Collection](/syntax/resource-management/garbage-collection): placement, `Stack` versus `Heap`, and deferred reference counting.
 
 ## Source
 
-- `ShardScript/src/CompilationContext.cpp` — stage orchestration: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/CompilationContext.cpp)
-- `ShardScript/src/semantic/SemanticAnalyzer.cpp` — the five semantic passes: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SemanticAnalyzer.cpp)
-- `ShardScript/src/semantic/ControlFlowAnalyzer.cpp` — flow and effect analysis: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ControlFlowAnalyzer.cpp)
-- `ShardScript/src/pragmatic/PragmaticAnalyzer.cpp` — the four pragmatic steps: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PragmaticAnalyzer.cpp)
-- `ShardScript/src/pragmatic/PlacementAnalyzer.cpp` — capture fields and placement verdicts: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PlacementAnalyzer.cpp)
-- `ShardScript/src/semantic/DeclarationCollector.cpp` — `CaptureBox` synthesis: [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
+- `ShardScript/src/CompilationContext.cpp` (stage orchestration): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/CompilationContext.cpp)
+- `ShardScript/src/semantic/SemanticAnalyzer.cpp` (the five semantic passes): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SemanticAnalyzer.cpp)
+- `ShardScript/src/semantic/ControlFlowAnalyzer.cpp` (flow and effect analysis): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ControlFlowAnalyzer.cpp)
+- `ShardScript/src/pragmatic/PragmaticAnalyzer.cpp` (the four pragmatic steps): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PragmaticAnalyzer.cpp)
+- `ShardScript/src/pragmatic/PlacementAnalyzer.cpp` (capture fields and placement verdicts): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PlacementAnalyzer.cpp)
+- `ShardScript/src/semantic/DeclarationCollector.cpp` (`CaptureBox` synthesis): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)

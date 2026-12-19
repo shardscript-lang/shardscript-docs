@@ -1,175 +1,176 @@
 ---
-title: MethodSymbol Builder
+title: Method Symbol Builder
+description: "Register native ShardScript methods with SymbolBuilder<MethodSymbol>: parameters, escape contracts, callbacks, generic type parameters, and declared effects."
 ---
 
 ## Summary
 
-  `SymbolBuilder<MethodSymbol>` is returned by `AddMethod`.
-  It exposes a chainable interface for completing the method signature and binding it to C++ code. Every
-  native callback has the same signature, so the builder is the place where the ShardScript-facing contract
-  (name, return type, linking, accessibility, parameters, generics) is reconciled with the C++ callback that
-  runs at runtime.
+`SymbolBuilder<MethodSymbol>` completes a native method symbol: its parameters, its handler binding, its generic type parameters, and the effect and escape contract the compiler reads. A native method handler returns `void`, receives a `FuncCallState&` (or `AsyncFuncCallState&` for async methods), and writes its result through the call-state object.
 
 ## Syntax
 
-  Obtain the builder from a parent `SymbolBuilder`, then chain the configuration calls
-  in any order before finally calling `SetCallback`:
+The builder is produced by `add_method(name, returnType, linking, access)` on `SymbolBuilder<NamespaceSymbol>`, `SymbolBuilder<StructSymbol>`, or `SymbolBuilder<InterfaceSymbol>`. It can also be constructed directly from an existing symbol (`SymbolBuilder<MethodSymbol>(table, methodSymbol)` or `SymbolBuilder<MethodSymbol>(context, methodSymbol)`) or from a signature (`SymbolBuilder<MethodSymbol>(table, name, returnType, linking, access, parent)` and the equivalent `CompilationContext&` overload).
 
-// mylibrary.cpp
+Configure the builder by chaining calls in any order, then bind the handler. A method with no bound handler keeps `CallingConvention::None` and halts the VM if it is invoked.
+
 ```cpp
 #include <ShardScript.hpp>
 
 using namespace shard;
 
-SHARDLIB_ENTRYPOINT
+namespace
 {
+    void add_impl(FuncCallState& state)
+    {
+        std::int64_t left = state.get_integer_argument(0);
+        std::int64_t right = state.get_integer_argument(1);
+        state.set_return_integer(left + right);
+    }
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
     SymbolBuilder<NamespaceSymbol> ns(context, L"mylibrary");
 
-    SymbolBuilder<MethodSymbol> method = ns.AddMethod(
-        L"Compute",
-        TYPE_INT,
-        LINK_STATIC,
-        ACS_PUBLIC);
+    StructSymbol* intType = table.get_integer_primitive();
 
-    method.AddParameter(L"left", TYPE_INT)
-          .AddParameter(L"right", TYPE_INT)
-          .SetCallback([](const CallState& context)
-          {
-              std::int64_t left = context.Args[0]->AsInteger();
-              std::int64_t right = context.Args[1]->AsInteger();
-              return context.Collector.FromValue(left + right);
-          });
+    ns.add_method(L"Add", intType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"left", intType, ESC_BORROW)
+        .add_parameter(L"right", intType, ESC_BORROW)
+        .promise_pure_function()
+        .set_callback(&add_impl);
 }
 ```
-
-| Method | Parameters | Returns | Description |
-| --- | --- | --- | ---
-| `AddMethod(name, returnType, linking, access)` | `name`, `returnType`, `linking`, `access` | `SymbolBuilder<MethodSymbol>` | Creates a namespace-level method. |
-| `AddMethod(name, returnType, linking, access)` | `name`, `returnType`, `linking`, `access` | `SymbolBuilder<MethodSymbol>` | Creates a class method. |
-| `AddMethod(name, returnType, linking, access)` | `name`, `returnType`, `linking`, `access` | `SymbolBuilder<MethodSymbol>` | Creates a struct method. |
-| `AddMethod(name, returnType, linking, access)` | `name`, `returnType`, `linking`, `access` | `SymbolBuilder<MethodSymbol>` | Creates an interface method signature. |
 
 ## Parameters / Arguments
 
 | Method | Parameters | Returns | Description |
-| --- | --- | --- | ---
-| `AddParameter(name, type)` | `name`, `type` | `SymbolBuilder<MethodSymbol>&` | Appends a parameter to the method signature. Parameters are evaluated in the order they are added. |
-| `SetCallback(callback)` | `callback` | `SymbolBuilder<MethodSymbol>&` | Binds the method invocation to native C++ code. |
-| `AddTypeParameter(name)` | `name` | `SymbolBuilder<TypeParameterSymbol>` | Adds a generic type parameter to the method. |
-| `IsImplementationOf(abstractMethod)` | `abstractMethod` | `SymbolBuilder<MethodSymbol>&` | Marks this method as the concrete implementation of an interface or abstract method. |
-| `DeclareGlobal()` | None | `SymbolBuilder<MethodSymbol>&` | Registers the method so it can be invoked without a namespace prefix. |
-| `SetMayThrow(value)` | `value` (default `true`) | `SymbolBuilder<MethodSymbol>&` | Marks the method as potentially throwing an exception. |
-| `SetThrowsType(type)` | `type` (`TypeSymbol*`) | `SymbolBuilder<MethodSymbol>&` | Marks the method as throwing a specific managed exception type; sets `MayThrow` and adds the type to `ThrownTypes`. |
-| `SetMutatesInstance(value)` | `value` (default `true`) | `SymbolBuilder<MethodSymbol>&` | Marks the method as writing instance state of `this`. |
-| `SetMutatesStatic(value)` | `value` (default `true`) | `SymbolBuilder<MethodSymbol>&` | Marks the method as writing static state of the enclosing type. |
-| `SetMutatesArguments(value)` | `value` (default `true`) | `SymbolBuilder<MethodSymbol>&` | Marks the method as writing through by-ref/out parameters (reserved). |
-| `SetHasUnknownSideEffects(value)` | `value` (default `true`) | `SymbolBuilder<MethodSymbol>&` | Marks the method as having side effects the compiler cannot analyze (e.g. delegate or extern calls). |
+| --- | --- | --- | --- |
+| `add_parameter(name, type, escapeContract)` | `name` (`std::wstring_view`), `type` (`StructSymbol*`), `escapeContract` (`EscapeContract`, default `EscapeContract::GLOBAL`) | `SymbolBuilder<MethodSymbol>&` | Appends a parameter in signature order. The escape contract tells the compiler how far the callee may carry the argument value (`ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`), which decides whether callers heap allocate it. |
+| `set_callback(callback)` | `callback` (`FuncHandler`) | `SymbolBuilder<MethodSymbol>&` | Binds a synchronous native handler (`void(FuncCallState&)`) and sets `CallingConvention::NativeSync`. |
+| `set_callback(callback)` | `callback` (`AsyncFuncHandler`) | `SymbolBuilder<MethodSymbol>&` | Overload that forwards to `set_async_handler`. |
+| `set_handler(handler)` | `handler` (`FuncHandler`) | `SymbolBuilder<MethodSymbol>&` | Synonym for `set_callback(FuncHandler)`. |
+| `set_async_handler(handler)` | `handler` (`AsyncFuncHandler`) | `SymbolBuilder<MethodSymbol>&` | Binds an asynchronous native handler (`void(AsyncFuncCallState&)`), sets `CallingConvention::NativeAsync` and `is_async`. |
+| `add_type_parameter(name)` | `name` (`std::wstring_view`) | `SymbolBuilder<TypeParameterSymbol>` | Adds a method-level generic type parameter. Call `add_constraint(type)` on the returned builder to constrain it, and `.get()` to capture the `TypeParameterSymbol*` for use in parameter and return types. |
+| `declare_global()` | None | `SymbolBuilder<MethodSymbol>&` | Declares the method in the root namespace so it can be called without a namespace prefix. |
+| `set_may_throw(value)` | `value` (`bool`, default `true`) | `SymbolBuilder<MethodSymbol>&` | Marks the method as possibly throwing. |
+| `set_throws_type(type)` | `type` (`StructSymbol*`) | `SymbolBuilder<MethodSymbol>&` | Marks the method as throwing and records `type` as one of the exceptions it raises. A null type is ignored. |
+| `set_mutates_instance(value)` | `value` (`bool`, default `true`) | `SymbolBuilder<MethodSymbol>&` | Declares that the method writes the receiver. |
+| `set_mutates_static(value)` | `value` (`bool`, default `true`) | `SymbolBuilder<MethodSymbol>&` | Declares that the method writes static state. |
+| `set_mutates_arguments(value)` | `value` (`bool`, default `true`) | `SymbolBuilder<MethodSymbol>&` | Declares that the method writes through its arguments. |
+| `set_has_unknown_side_effects(value)` | `value` (`bool`, default `true`) | `SymbolBuilder<MethodSymbol>&` | Declares effects the compiler cannot name, such as file or network I/O. |
+| `set_instance_escape(escapeContract)` | `escapeContract` (`EscapeContract`) | `SymbolBuilder<MethodSymbol>&` | Declares how far the receiver (`this`) escapes through this call. Defaults to `EscapeContract::GLOBAL`. |
+| `promise_pure_function(value)` | `value` (`bool`, default `true`) | `SymbolBuilder<MethodSymbol>&` | Marks the method as pure (`true`) or as having every effect (`false`): `true` clears `mayThrow`, `mutatesInstance`, `mutatesStatic`, `mutatesArguments`, and `hasUnknownSideEffects`; `false` sets them all. |
+| `get()` | None | `MethodSymbol*` | Returns the underlying method symbol. The builder also converts implicitly to `MethodSymbol*`. |
+| `get_factory()` | None | `SymbolFactory&` | Returns the factory tied to the builder's symbol table. |
+
+The `add_method` factory that produces this builder is declared on `SymbolBuilder<NamespaceSymbol>`, `SymbolBuilder<StructSymbol>`, and `SymbolBuilder<InterfaceSymbol>`. Its parameters are `name` (`std::wstring_view`), `returnType` (`StructSymbol*`), `linking` (`LINK_STATIC` or `LINK_INSTANCE`), and `access` (`ACS_PUBLIC` or `ACS_PRIVATE`, default `ACS_PUBLIC`).
 
 ## Returns
 
 | Call | Return type | Description |
-| --- | --- | ---
-| `AddParameter` | `SymbolBuilder<MethodSymbol>&` | Returns the same method builder so calls can be chained. |
-| `SetCallback` | `SymbolBuilder<MethodSymbol>&` | Returns the same method builder. |
-| `IsImplementationOf` | `SymbolBuilder<MethodSymbol>&` | Returns the same method builder. |
-| `DeclareGlobal` | `SymbolBuilder<MethodSymbol>&` | Returns the same method builder. |
-| `SetMayThrow` | `SymbolBuilder<MethodSymbol>&` | Returns the same method builder. |
-| `SetThrowsType` | `SymbolBuilder<MethodSymbol>&` | Returns the same method builder. |
-| `SetMutatesInstance` | `SymbolBuilder<MethodSymbol>&` | Returns the same method builder. |
-| `SetMutatesStatic` | `SymbolBuilder<MethodSymbol>&` | Returns the same method builder. |
-| `SetMutatesArguments` | `SymbolBuilder<MethodSymbol>&` | Returns the same method builder. |
-| `SetHasUnknownSideEffects` | `SymbolBuilder<MethodSymbol>&` | Returns the same method builder. |
-| `AddTypeParameter` | `SymbolBuilder<TypeParameterSymbol>` | Returns a new builder for the type parameter. Call `.Get()` to retrieve the `TypeParameterSymbol*`. |
-| `.Get()` | `MethodSymbol*` or `TypeParameterSymbol*` | Retrieves the raw symbol pointer from the builder. |
+| --- | --- | --- |
+| `add_parameter` | `SymbolBuilder<MethodSymbol>&` | The same method builder, for chaining. |
+| `set_callback` (both overloads) | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `set_handler` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `set_async_handler` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `add_type_parameter` | `SymbolBuilder<TypeParameterSymbol>` | A new builder for the type parameter. Its `add_constraint(type)` method returns the same type-parameter builder, and `get()` returns the `TypeParameterSymbol*`. |
+| `declare_global` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `set_may_throw` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `set_throws_type` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `set_mutates_instance` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `set_mutates_static` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `set_mutates_arguments` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `set_has_unknown_side_effects` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `set_instance_escape` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `promise_pure_function` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
 
 ## Exceptions / Errors
 
-  - **Parameter type mismatch at runtime** — ShardScript resolves overloads by name, parameter count, and parameter types. If the registered parameter list does not match the call site, overload resolution fails.
-  - **Missing callback** — A method registered without  `SetCallback` resolves at compile time but does nothing when invoked.
-  - **Instance callback reads the wrong argument** — For  `LINK_INSTANCE` methods, `context.Args[0]` is  `this`. Treating it as the first real parameter reads instance state as a parameter.
-  - **Type parameter index out of range** — Reading  `context.Frame->TypeArguments` at an index that does not correspond to an `AddTypeParameter` call produces undefined behavior.
-  - **Interface implementation mismatch** —  `IsImplementationOf` requires matching name, return type, parameter count, and parameter types. A mismatch may cause the interface to remain unimplemented.
+- **Null handler**: `set_callback(nullptr)` throws `std::invalid_argument("method callback cannot be null")`. `set_async_handler(nullptr)` throws `std::invalid_argument("async method handler cannot be null")`.
+- **Unset handler**: A method registered without a handler (or with a handler whose type did not set the calling convention) keeps `CallingConvention::None`. Calling it from script halts the VM: the runtime throws `std::runtime_error("Method calling convention was 'None': <method name>")`.
+- **Argument index out of range**: `FuncCallState::get_argument(index)` throws `std::out_of_range` when `index >= get_argument_count()`. Remember that the receiver of a `LINK_INSTANCE` method is argument `0`.
+- **Typed tuple arity mismatch**: `FuncCallState::get_arguments<T...>()` throws `std::invalid_argument` when the number of template types does not equal the frame's argument count.
+- **Double settle in an async handler**: `AsyncFuncCallState::defer()` throws `std::logic_error("native async operation was already completed or deferred")` when the handler has already called `complete(...)`, `fail(...)`, or `defer()`.
+- **Interface contract mismatch**: A struct that lists an interface but has no method matching an interface member's name, `LINK_INSTANCE` linking, return type, and parameter list fails compilation with a diagnostic of the form `Type '<struct>' does not implement member '<member>' of interface '<interface>'`.
 
 ## Remarks
 
-<Info title="Native library shape">
-A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see `native-library-overview.mdx`.
-</Info>
-
-  **Callback contract.** Every native callback, whether for a static method, an instance method,
-  a property getter, or an operator, has the same C++ signature:
+**Handler signature and result writing.** Every synchronous method handler has the signature `void(FuncCallState&)`, and every async handler has `void(AsyncFuncCallState&)`. A handler returns nothing; results are written on the call state with `set_return(...)`, `set_return_integer(...)`, `set_return_float(...)`, `set_return_boolean(...)`, `set_return_string(...)`, or the nullable variants such as `set_return_nullable_integer(hasValue, value)`. Argument indices follow the frame: for `LINK_STATIC` methods argument `0` is the first declared parameter, and for `LINK_INSTANCE` methods argument `0` is the receiver (`this`) and arguments `1..n` are the declared parameters. Read arguments with the individual getters (`get_integer_argument`, `get_string_argument`, `get_argument`, and the rest) or with `get_arguments<T...>()`. Faults are raised with `throw_runtime`, `throw_argument_null`, `throw_argument_out_of_range`, or `propagate`. See [Func Call State](/library-building/reference/func-call-state) for the full surface.
 
 ```cpp
-shard::ObjectInstance* Callback(const shard::CallState& context);
+void handler(FuncCallState& state)
+{
+    ObjectInstance self = state.get_argument(0);
+    std::int64_t delta = state.get_integer_argument(1);
+
+    std::int64_t current = state.field(0).read_as<std::int64_t>();
+    std::int64_t next = current + delta;
+    state.field(0).write_as<std::int64_t>(next);
+
+    state.set_return_integer(next);
+}
 ```
 
-  The `context.Args` span contains `ObjectInstance*` pointers in
-  the order the parameters were registered. For `LINK_INSTANCE` methods, the first
-  element is the instance pointer. Read primitive values with helpers such as
-  `AsInteger()`, `AsDouble()`, or `AsString()`,
-  and box return values through `context.Collector.FromValue(...)`.
+**Escape contracts.** `add_parameter` takes an `EscapeContract` for each parameter and `set_instance_escape` takes one for the receiver. The contract reports how far a value handed to the callee may travel: `ESC_BORROW` (read or mutate for the duration of the call), `ESC_BOUNDED` (may be stored inside the receiver), and `ESC_GLOBAL` (may be stored anywhere and outlive the call). Parameters and the receiver default to `EscapeContract::GLOBAL`, so declare tighter contracts when the handler does not store the value; an unnecessarily wide contract forces the caller to heap allocate the argument on every call. Managed methods declare nothing; the compiler works that out from the body. See [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts).
 
-  **Method-level type parameters.** A type parameter added with
-  `AddTypeParameter` is scoped to the method. At runtime the concrete substitution is
-  available through `context.Frame->TypeArguments`, in the same order as the
-  `AddTypeParameter` calls. Use the captured `TypeParameterSymbol*`
-  when registering parameter types or when constructing generic types through
-  `SymbolFactory`.
+**Declared effects.** The compiler infers effects from managed method bodies only, so a native handler declares its own with the fluent setters. The flags are `mayThrow`, `mutatesInstance`, `mutatesStatic`, `mutatesArguments`, and `hasUnknownSideEffects`, plus the set of thrown types populated by `set_throws_type`. The checked-exception rule reads `mayThrow` and the thrown types: a script call to a method that may throw must be handled or propagated with `try <expr>`. Declare the setters in the same chain as `set_callback`; nothing infers them later. `promise_pure_function()` is the shortcut for a handler with no effects at all; `promise_pure_function(false)` marks every effect as present.
 
-  **Interface implementations.** To implement an interface method, capture the interface method
-  symbol with `.Get()` when registering the interface, then pass that pointer to
-  `IsImplementationOf` on the implementing class method. The parent class must also call
-  `Implements(interfaceSymbol)`.
+**Interface implementations are resolved structurally.** There is no `IsImplementationOf` registration. To implement an interface member, the struct registers a method with the same name, `LINK_INSTANCE` linking, the same return type, and the same parameter types, and the struct builder calls `implements(interfaceSymbol)`. The compiler matches the struct's methods against the interface members by signature, and a call through the interface dispatches to the matching struct method at run time. Static methods do not satisfy an instance interface contract. Accessors on properties and indexers are matched through their owning property or indexator.
 
-  **Global methods.** Calling `DeclareGlobal()` on a namespace-level method
-  makes it callable without the namespace prefix. Use sparingly to avoid polluting the global namespace.
+**Method-level type parameters.** `add_type_parameter(name)` adds a type parameter scoped to the method. Capture the returned builder's `get()` pointer to use the parameter in the return type and in parameter types, and call `add_constraint(type)` on the returned builder to constrain it. When script code calls a generic method, the call runs against a concrete instantiation that carries the type arguments, and the handler can read them from its frame:
 
-  **Effect summary setters.** ShardScript's flow analyzer computes effect bits
-  (`MayThrow`, `MutatesInstance`, `MutatesStatic`,
-  `MutatesArguments`, `HasUnknownSideEffects`) and a `ThrownTypes`
-  set by scanning method bodies. For native methods implemented in C++, the analyzer cannot see the
-  body, so you can declare the expected effects explicitly with the fluent setters. These bits feed
-  compiler warnings (for example, an unguarded call to a method marked `MayThrow` produces
-  a warning) and future nullable/definite-assignment checks. All five boolean setters default to
-  `true` and return the same method builder for chaining. Use
-  `SetThrowsType(type)` when the native callback raises a specific managed exception
-  type; it also sets `MayThrow` so the warning can name the type.
+```cpp
+MethodSymbol* method = state.get_frame()->get_method();
+if (method != nullptr && method->get_is_generic_instantiation())
+{
+    GenericMethodSymbol* generic = static_cast<GenericMethodSymbol*>(method);
+    const gmt::vector<StructSymbol*>& typeArguments = generic->get_type_arguments();
+}
+```
 
-<Info>
-Keep cross-library symbol lookups lazy. If a callback uses types from another native library, look them up
-  inside an `EnsureSymbols` helper called from the callback rather than caching pointers
-  during static initialization.
-</Info>
+Check `get_is_generic_instantiation()` first; the underlying symbol only reports `true` for a concrete instantiation, and the type arguments are in declaration order.
+
+**Async methods.** Use `set_async_handler` (or `set_callback` with an `AsyncFuncHandler`) to register an async handler. It sets `is_async` and `CallingConvention::NativeAsync`, so the method's declared return type is the inner result type and script callers see `Task<T>` (or `Task` for `void`). The handler receives `AsyncFuncCallState&` and settles the task with `complete(...)` or `fail(...)`; to finish later it calls `defer()` for an `AsyncToken` and completes through that token. See [Async Func Call State](/library-building/reference/async-func-call-state).
+
+**Global methods.** Calling `declare_global()` on a method declares it in the root namespace, making it callable without a namespace qualifier. Use it sparingly, since every global method shares one unqualified name space.
 
 ## Examples
 
-  **Namespace-level static method with multiple parameters.**
+**Namespace-level static method with parameters.**
 
-// mylibrary.cpp
 ```cpp
-static ObjectInstance* mylibrary_add(const CallState& context)
-{
-    std::int64_t left = context.Args[0]->AsInteger();
-    std::int64_t right = context.Args[1]->AsInteger();
-    std::int64_t sum = left + right;
+#include <ShardScript.hpp>
 
-    return context.Collector.FromValue(sum);
+using namespace shard;
+
+namespace
+{
+    void library_add(FuncCallState& state)
+    {
+        std::int64_t left = state.get_integer_argument(0);
+        std::int64_t right = state.get_integer_argument(1);
+        std::int64_t sum = left + right;
+        state.set_return_integer(sum);
+    }
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
+    SymbolTable& table = context.get_semantic_model().get_table();
     SymbolBuilder<NamespaceSymbol> ns(context, L"mylibrary");
 
-    ns.AddMethod(L"Add", TYPE_INT, LINK_STATIC, ACS_PUBLIC)
-      .AddParameter(L"left", TYPE_INT)
-      .AddParameter(L"right", TYPE_INT)
-      .SetCallback(&mylibrary_add);
+    StructSymbol* intType = table.get_integer_primitive();
+
+    ns.add_method(L"Add", intType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"left", intType, ESC_BORROW)
+        .add_parameter(L"right", intType, ESC_BORROW)
+        .promise_pure_function()
+        .set_callback(&library_add);
 }
 ```
 
-  ShardScript usage:
-
-// app.shard
 ```csharp
 using stdio;
 using mylibrary;
@@ -179,88 +180,153 @@ namespace demo;
 public static func Main() -> void
 {
     result: int = mylibrary.Add(10, 32);
-    println(result);   // 42
+    println(result);
 }
 ```
 
-  **Instance method that reads `this`.**
+Expected output:
 
-// counters.cpp
+```text
+42
+```
+
+**Instance method that reads and writes the receiver.** The receiver is argument `0`; `state.field(slot)` reads and writes the field declared at that slot of the instance layout.
+
 ```cpp
-static FieldSymbol* g_counter_value = nullptr;
+#include <ShardScript.hpp>
 
-static ObjectInstance* counter_increment(const CallState& context)
+using namespace shard;
+
+namespace
 {
-    ObjectInstance* self = context.Args[0];
-    std::int64_t delta = context.Args[1]->AsInteger();
+    void counter_increment(FuncCallState& state)
+    {
+        std::int64_t delta = state.get_integer_argument(1);
 
-    ObjectInstance* currentObj = self->GetField(g_counter_value->SlotIndex);
-    std::int64_t current = currentObj->AsInteger();
-    std::int64_t next = current + delta;
+        std::int64_t current = state.field(0).read_as<std::int64_t>();
+        std::int64_t next = current + delta;
+        state.field(0).write_as<std::int64_t>(next);
 
-    self->SetField(g_counter_value->SlotIndex, context.Collector.FromValue(next));
+        state.set_return_integer(next);
+    }
 
-    return context.Collector.FromValue(next);
+    void counter_ctor(FuncCallState& state)
+    {
+        state.field(0).write_as<std::int64_t>(0);
+    }
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
+    SymbolTable& table = context.get_semantic_model().get_table();
     SymbolBuilder<NamespaceSymbol> ns(context, L"counters");
 
-    ns.AddClass(L"Counter", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
-    {
-        g_counter_value = cls.AddField(L"_value", TYPE_INT, LINK_INSTANCE, ACS_PRIVATE);
+    StructSymbol* intType = table.get_integer_primitive();
 
-        cls.AddInit()
-           .SetCallback([](const CallState& context)
-           {
-               ObjectInstance* self = context.Args[0];
-               self->SetField(g_counter_value->SlotIndex, context.Collector.FromValue(0));
-               return self;
-           });
+    SymbolBuilder<StructSymbol> counter = ns.add_struct(L"Counter", LINK_INSTANCE, ACS_PUBLIC);
+    counter.add_field(L"_value", intType, LINK_INSTANCE, ACS_PRIVATE);
 
-        cls.AddMethod(L"Increment", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC)
-           .AddParameter(L"delta", TYPE_INT)
-           .SetCallback(&counter_increment);
-    });
+    counter.add_constructor(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&counter_ctor);
+
+    counter.add_method(L"Increment", intType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"delta", intType, ESC_BORROW)
+        .set_mutates_instance()
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&counter_increment);
 }
 ```
 
-  **Generic method with a type parameter.** The method-level type parameter is used both as a
-  parameter type and to allocate a correctly typed array.
+```csharp
+using stdio;
+using counters;
 
-// utils.cpp
-```cpp
-static ObjectInstance* utils_toArray(const CallState& context)
+namespace demo;
+
+public static func Main() -> void
 {
-    TypeSymbol* concreteT = context.Frame->TypeArguments[0];
-    ObjectInstance* value = context.Args[0];
+    counter: Counter = new Counter();
+    first: int = counter.Increment(3);
+    second: int = counter.Increment(4);
+    println(first);
+    println(second);
+}
+```
 
-    ObjectInstance* arr = context.Collector.AllocateArray(concreteT, 1);
-    arr->SetElement(0, value, context.Frame);
+Expected output:
 
-    return arr;
+```text
+3
+7
+```
+
+**Generic method returning `T[]`.** Build the array type from the method's type parameter with `table.find_or_create_array_type`, and resolve the concrete element type from the instantiated method inside the handler.
+
+```cpp
+#include <ShardScript.hpp>
+#include <shard/libframework/ScopedPin.hpp>
+
+using namespace shard;
+
+namespace
+{
+    StructSymbol* element_type_of(FuncCallState& state)
+    {
+        MethodSymbol* method = state.get_frame()->get_method();
+        if (method == nullptr || !method->get_is_generic_instantiation())
+        {
+            return nullptr;
+        }
+
+        GenericMethodSymbol* generic = static_cast<GenericMethodSymbol*>(method);
+        const gmt::vector<StructSymbol*>& typeArguments = generic->get_type_arguments();
+        if (typeArguments.empty())
+        {
+            return nullptr;
+        }
+
+        return typeArguments.front();
+    }
+
+    void utils_single(FuncCallState& state)
+    {
+        StructSymbol* elementType = element_type_of(state);
+        if (elementType == nullptr)
+        {
+            state.throw_runtime(L"Single requires a concrete element type");
+            return;
+        }
+
+        ObjectInstance value = state.get_argument(0);
+
+        ObjectInstance array = state.allocate_array(elementType, 1);
+        ScopedPin arrayPin(state.get_vm().get_collector(), array);
+
+        ArrayView view(array);
+        view.set_at(0, value);
+
+        state.set_return(array);
+    }
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
-    SymbolFactory factory(context.GetSemanticModel().Table.get());
+    SymbolTable& table = context.get_semantic_model().get_table();
     SymbolBuilder<NamespaceSymbol> ns(context, L"utils");
 
-    ArrayTypeSymbol* byteArray = factory.Array(TYPE_BYTE);
-    SymbolBuilder<MethodSymbol> toArray = ns.AddMethod(
-        L"ToArray", byteArray, LINK_STATIC, ACS_PUBLIC);
+    SymbolBuilder<MethodSymbol> method = ns.add_method(L"Single", nullptr, LINK_STATIC, ACS_PUBLIC);
+    TypeParameterSymbol* tParam = method.add_type_parameter(L"T").get();
 
-    TypeParameterSymbol* t = toArray.AddTypeParameter(L"T").Get();
+    // the array type is built from T, so the return type is set once T exists
+    method.get()->set_return_type(table.find_or_create_array_type(tParam));
 
-    toArray.AddParameter(L"value", t)
-           .SetCallback(&utils_toArray);
+    method.add_parameter(L"value", tParam, ESC_GLOBAL)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&utils_single);
 }
 ```
 
-  ShardScript usage:
-
-// app.shard
 ```csharp
 using stdio;
 using utils;
@@ -269,73 +335,75 @@ namespace demo;
 
 public static func Main() -> void
 {
-    arr: int[] = utils.ToArray<int>(7);
-    println(arr[0]);   // 7
+    values: int[] = utils.Single(7);
+    println(values[0]);
 }
 ```
 
-  **Implementing an interface method.** The interface method symbol is captured so the class
-  method can declare itself as the concrete implementation.
+Expected output:
 
-// logging.cpp
+```text
+7
+```
+
+**Implementing an interface member structurally.** The struct method matches the interface member by name, return type, and parameter list; no extra registration call is needed.
+
 ```cpp
-static ObjectInstance* console_log(const CallState& context)
+#include <ShardScript.hpp>
+#include <iostream>
+
+using namespace shard;
+
+namespace
 {
-    ObjectInstance* self = context.Args[0];
-    const wchar_t* message = context.Args[1]->AsString();
-
-    // Forward the message to the host console.
-    wprintf(L"%ls\\n", message);
-
-    return nullptr;
+    void console_log(FuncCallState& state)
+    {
+        std::wstring_view message = state.get_string_argument(1);
+        std::wcout << message << std::endl;
+    }
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
+    SymbolTable& table = context.get_semantic_model().get_table();
     SymbolBuilder<NamespaceSymbol> ns(context, L"logging");
 
-    SymbolBuilder<InterfaceSymbol> iLogger = ns.AddInterface(L"ILogger", ACS_PUBLIC);
-    MethodSymbol* logMethod = iLogger.AddMethod(L"Log", TYPE_VOID, LINK_INSTANCE, ACS_PUBLIC)
-                                    .AddParameter(L"message", TYPE_STRING)
-                                    .Get();
-    iLogger.DeclareGlobal();
+    StructSymbol* voidType = table.get_void_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
 
-    ns.AddClass(L"ConsoleLogger", ACS_PUBLIC, LINK_INSTANCE, [&](SymbolBuilder<ClassSymbol> cls)
-    {
-        cls.Implements(iLogger.Get());
+    SymbolBuilder<InterfaceSymbol> iLogger = ns.add_interface(L"ILogger", ACS_PUBLIC);
+    iLogger.add_method(L"Log", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"message", stringType, ESC_BORROW);
 
-        cls.AddMethod(L"Log", TYPE_VOID, LINK_INSTANCE, ACS_PUBLIC)
-           .AddParameter(L"message", TYPE_STRING)
-           .IsImplementationOf(logMethod)
-           .SetCallback(&console_log);
-    });
-}
-```
+    SymbolBuilder<StructSymbol> logger = ns.add_struct(L"ConsoleLogger", LINK_INSTANCE, ACS_PUBLIC);
+    logger.implements(iLogger.get());
 
-  ShardScript usage:
-
-// app.shard
-```csharp
-using stdio;
-using logging;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    logger: ILogger = new ConsoleLogger();
-    logger.Log("Hello from the native logger");
+    logger.add_method(L"Log", voidType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"message", stringType, ESC_BORROW)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&console_log);
 }
 ```
 
 ## See also
 
-  - [`library-building/class-symbol-builder`](/library-building/reference/class-symbol-builder) — registering classes.
-  - [`library-building/accessibility-and-linking`](/library-building/reference/accessibility-and-linking) — linking modes and accessibility.
-  - [`library-building/reading-arguments`](/library-building/how-to/reading-arguments) — reading arguments in callbacks.
-  - [`library-building/returning-values`](/library-building/how-to/returning-values) — returning values from callbacks.
+- [Namespace Symbol Builder](/library-building/reference/namespace-symbol-builder): declaring namespace-level types and methods.
+- [Struct Symbol Builder](/library-building/reference/struct-symbol-builder): struct methods, fields, properties, and interface implementation.
+- [Interface Symbol Builder](/library-building/reference/interface-symbol-builder): interface method contracts.
+- [Constructor Symbol Builder](/library-building/reference/constructor-symbol-builder): method-like builder for constructors.
+- [Func Call State](/library-building/reference/func-call-state): reading arguments, writing results, and raising faults.
+- [Async Func Call State](/library-building/reference/async-func-call-state): async handlers and `AsyncToken`.
+- [Native Callback Helpers](/library-building/reference/native-callback-helpers): typed argument extraction.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `EscapeContract` values and the guarantees behind them.
+- [Native Error Handling](/library-building/reference/native-error-handling): throwing from native handlers.
+- [Accessibility and Linking](/library-building/reference/accessibility-and-linking): `ACS_*` and `LINK_*` constants.
 
 ## Source
 
-  The native side of this API is implemented in `shard/semantic/SymbolBuilder.hpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`.
+- `ShardScript/include/shard/semantic/SymbolBuilder.hpp`: [`SymbolBuilder<MethodSymbol>`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp)
+- `ShardScript/src/semantic/SymbolBuilder.cpp`: [`SymbolBuilder<MethodSymbol>::set_callback` and effect setters](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/semantic/SymbolBuilder.cpp)
+- `ShardScript/include/shard/semantic/symbols/MethodSymbol.hpp`: [`MethodSymbol` and `CallingConvention`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/symbols/MethodSymbol.hpp)
+- `ShardScript/include/shard/semantic/MethodEffectSummary.hpp`: [`MethodEffectSummary`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/MethodEffectSummary.hpp)
+- `ShardScript/include/shard/libframework/NativeHandlers.hpp`: [`FuncHandler` and `AsyncFuncHandler`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/NativeHandlers.hpp)
+- `ShardScript/include/shard/ReferenceContract.hpp`: [`EscapeContract`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/ReferenceContract.hpp)
+- `ShardScript/src/semantic/SemanticModel.cpp`: [interface conformance matching](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/semantic/SemanticModel.cpp)

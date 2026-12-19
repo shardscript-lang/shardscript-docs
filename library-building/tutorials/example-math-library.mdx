@@ -3,8 +3,8 @@ title: "Example: shard.mathlib"
 description: Walk through the real shard.mathlib native library and rebuild its static Math type with the v0.7 registration API.
 ---
 
-This tutorial reads the framework's own math library — metadata name `shard.mathlib`, script namespace
-`math` — and rebuilds its `Math` type from an empty file using the current registration API. Along
+This tutorial reads the framework's own math library (metadata name `shard.mathlib`, script namespace
+`math`) and rebuilds its `Math` type from an empty file using the current registration API. Along
 the way you will see how constants become getter-only properties, how overloads are registered, and
 how a native library stays reachable from ShardScript code.
 
@@ -20,7 +20,7 @@ how a native library stays reachable from ShardScript code.
 ## Scenario
 
 `shard.mathlib` is a shared library whose symbols are registered into the ShardScript namespace
-`math`. It registers twelve types — `Math`, `Vector2`, `Vector3`, `Vector4`, `Quaternion`,
+`math`. It registers twelve types: `Math`, `Vector2`, `Vector3`, `Vector4`, `Quaternion`,
 `Matrix3x3`, `Matrix4x4`, `Complex`, `Random`, `Noise`, `Statistics` and `Easing`. Only `Math` is
 covered here; the other eleven types follow exactly the same registration rules.
 
@@ -32,14 +32,14 @@ using math;
 area: float = Math.PI * Math.Pow(radius, 2.0);
 ```
 
-`Math` is a static type: it is never instantiated, it has no instance fields, and every member is
+`Math` is a static type: it is not instantiated, it has no instance fields, and every member is
 reached through the type name.
 
 <Info>
 ShardScript has exactly one floating-point type, `float`. There is no `double` in the language and
 there is no `TYPE_DOUBLE` symbol constant. For historical reasons the native wire representation in
 C++ is a 64-bit `double`, which is why `FuncCallState::get_float_argument` returns a `double` and
-`set_return_float` accepts one. ShardScript's `float` never appears as a C++ type name.
+`set_return_float` accepts one. ShardScript's `float` does not appear as a C++ type name.
 </Info>
 
 ## Step-by-Step Instructions
@@ -71,14 +71,14 @@ namespace shard::mathlib
 	}
 }
 
-SHARDLIB_GETMETADATA
+SHARDLIB_GETMETADATA(lib)
 {
 	lib.Name = L"shard.mathlib";
 	lib.Description = L"Math and RNG for ShardScript";
 	lib.Version = L"6.2.0";
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
 	register_mathlib(context);
 }
@@ -93,12 +93,12 @@ Points to take from this file:
   into an already-populated namespace is normal.
 - **`lib.Version` is a three-part semantic version.** A two-part spelling such as `6.2` does not
   parse.
-- **Only the compiler calls entry points.** A library never calls another library's `register_*`; it
+- **Only the compiler calls entry points.** A library does not call another library's `register_*`; it
   declares a dependency in `lib.Dependencies` and reads the other library's symbols instead.
 
 ### 2. Create the file and take primitive types from the symbol table
 
-Create `src/MathType.cpp`. Registration never names a primitive with a string constant: the symbol
+Create `src/MathType.cpp`. Registration does not name a primitive with a string constant: the symbol
 table hands out the real symbols. This is the skeleton the following steps extend.
 
 ```cpp
@@ -132,7 +132,7 @@ is reached through the type name.
 
 <Warning>
 `StandardTypes` still contains entries left over from v0.6 (`IAsyncState*`, `IAwaitable*`,
-`ValueTask*`, and others) that are never populated and return `nullptr`. Use only the live ones, such
+`ValueTask*`, and others) that are not populated and return `nullptr`. Use only the live ones, such
 as `IPrintable`, `IDisposable`, `IThrowable`, `IEnumerable`, `IIndexable`, `IComparable`,
 `IHashable`, `Task` and `RuntimeException`.
 </Warning>
@@ -211,7 +211,7 @@ namespace
 The escape contract on the parameter is not decoration. `ESC_BORROW` states that the native keeps no
 reference to the argument past the call, which lets the compiler keep the argument in a stack slot.
 Use `ESC_BOUNDED` when the reference is stored into the receiver, and `ESC_GLOBAL` only when the
-reference genuinely outlives the call.
+reference outlives the call.
 
 <Warning>
 The default contract for `add_parameter` is `ESC_GLOBAL`. Leaving it off is legal but pessimistic, and
@@ -268,7 +268,7 @@ compile time, including the argument count check.
 ```
 
 `wrap_native` accepts arithmetic types, enums, strings, `ObjectInstance` and non-function pointers.
-It cannot unpack a C struct by value, it reports a pointer result as a script `int`, and it copies
+It cannot marshal a C struct passed by value, it reports a pointer result as a script `int`, and it copies
 every string argument. That makes it a good fit for scalar math and a poor fit for hot string paths.
 
 ### 7. Say which calls can throw
@@ -305,7 +305,7 @@ namespace
 
 Two rules go with that:
 
-- **Always `return;` immediately after `throw_runtime`, `throw_argument_null` or
+- **`return;` immediately after `throw_runtime`, `throw_argument_null` or
   `throw_argument_out_of_range`.** Raising a fault does not stop the C++ function; returning does.
 - **Do not use C++ exceptions for script errors.** The VM boundary translates `std::exception` into a
   managed `RuntimeException`, but a thrown type that is not derived from `std::exception` skips frame
@@ -385,10 +385,10 @@ six significant digits rather than every bit of the value. The last two lines ar
 
 Two failures are worth recognising:
 
-- **`Namespace 'math' was not found`** — the library was not loaded. Fix the `-l` path, or copy the
+- **`Namespace 'math' was not found`**: the library was not loaded. Fix the `-l` path, or copy the
   shared library into the interpreter's `system` directory.
-- **A call resolves, but the VM faults inside a member you registered** — that member's callback was
-  never set. A symbol without a handler is not a no-op at runtime; it panics. Finish every method,
+- **A call resolves, but the VM faults inside a member you registered**: that member's callback was
+  not set. A symbol without a handler is not a no-op at runtime; it panics. Finish every method,
   constructor, accessor and operator with `set_callback` or `set_handler`.
 
 ## What's next?
@@ -396,7 +396,7 @@ Two failures are worth recognising:
 - Add an instance type: give a struct `LINK_INSTANCE` linking, a constructor and an indexer. See
   [Working with objects](/library-building/how-to/working-with-objects) and
   [Indexer symbol builder](/library-building/reference/indexer-symbol-builder).
-- Expose a native type with fields and operators the way `Vector3` does — start at
+- Expose a native type with fields and operators the way `Vector3` does; start at
   [Struct symbol builder](/library-building/reference/struct-symbol-builder) and
   [Operator symbol builder](/library-building/reference/operator-symbol-builder).
 - Learn how arguments, arrays and returned objects cross the boundary safely in

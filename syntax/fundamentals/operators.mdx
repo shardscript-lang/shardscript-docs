@@ -1,20 +1,19 @@
 ---
 title: Operators
-description: Arithmetic, bitwise, comparison, logical, null-coalescing, type-test, and assignment operators in ShardScript, including operand rules and the parser's precedence table.
+description: Arithmetic, bitwise, comparison, logical, null-coalescing, type-test, and assignment operators in ShardScript, including operand rules and the precedence table.
 ---
 
 ## Summary
 
   ShardScript builds every expression from a fixed, explicitly typed operator set. Arithmetic
   operators work on numeric primitives, `and` / `or` / `not` work on `bool`, `&` / `|` / shifts
-  work on integral values, and comparison operators work on compatible operand types. The parser
-  groups operators with the precedence table shown below; assignment is the only right-associative
-  level.
+  work on integral values, and comparison operators work on compatible operand types. Operators are
+  grouped by the precedence table shown below; assignment is the only right-associative level.
 
   The language deliberately omits several familiar tokens. `&&`, `||`, `&=` and `|=` are not
-  lexed at all, the ternary `? :` operator does not exist, and unary `+` parses but has no code
-  generator. Use `and` / `or` for short-circuiting boolean logic, `if` expressions for conditional
-  values, and `+=` / `-=` / `*=` / `/=` / `%=` / `^=` for compound assignment.
+  part of the language, the ternary `? :` operator does not exist, and unary `+` is not supported.
+  Use `and` / `or` for short-circuiting boolean logic, `if` expressions for conditional values, and
+  `+=` / `-=` / `*=` / `/=` / `%=` / `^=` for compound assignment.
 
 ## Syntax
 
@@ -56,14 +55,13 @@ func Main() -> void
 ```
 
 <Warning>
-`a && b`, `a || b`, `a &= b` and `a |= b` are syntax errors — those tokens never reach the
-parser. Write `a and b`, `a or b`, or expand the compound form as `a = a & b` / `a = a | b`.
+`a && b`, `a || b`, `a &= b` and `a |= b` are syntax errors: those tokens are not part of the language. Write `a and b`, `a or b`, or expand the compound form as `a = a & b` / `a = a | b`.
 </Warning>
 
 ## Parameters / Arguments
 
-  Binary operators take a left and a right operand; unary operators take one operand. The
-  compiler checks both operand types during semantic analysis and again when it emits bytecode.
+  Binary operators take a left and a right operand; unary operators take one operand. Both operand
+  types are checked at compile time.
 
 | Operator | Accepted operands | Result |
 | --- | --- | --- |
@@ -89,13 +87,12 @@ parser. Write `a and b`, `a or b`, or expand the compound form as `a = a & b` / 
     or enum values.
   - `!value` and `not value` require a `bool` operand.
   - `++value`, `--value`, `value++`, `value--` require a mutable `int` or `float` local variable
-    or parameter. Fields, properties, indexers, constants, and captured variables are rejected by
-    the code generator.
-  - `+value` is parsed and type-checked, but the code generator has no unary-plus form, so it fails
-    compilation with an "is not yet supported by the code generator" error.
+    or parameter. Fields, properties, indexers, constants, and captured variables are rejected.
+  - `+value` passes parsing and type checking, but fails compilation with an "is not yet supported
+    by the code generator" error.
 
   `and` / `or` are evaluated short-circuit when both operands are `bool`. `&` / `|` are bitwise
-  only: they reject `bool` operands and always evaluate both sides.
+  only: they reject `bool` operands and evaluate both sides.
 
   Enums support `==` and `!=` only. The relational operators are not defined for enum operands.
 
@@ -117,29 +114,29 @@ parser. Write `a and b`, `a or b`, or expand the compound form as `a = a & b` / 
 
 ## Exceptions / Errors
 
-  - **Unsupported tokens** — `&&`, `||`, `&=`, `|=`, and the ternary `? :` produce parser errors
-    because no such tokens or productions exist.
-  - **Type mismatch** — Applying an arithmetic operator to non-numeric operands, mixing unrelated
+  - **Unsupported tokens.** `&&`, `||`, `&=`, `|=`, and the ternary `? :` are syntax errors
+    because no such tokens or forms exist.
+  - **Type mismatch.** Applying an arithmetic operator to non-numeric operands, mixing unrelated
     types in a comparison, or assigning an incompatible value is a compile error such as
     `Type mismatch in arithmetic operation: 'bool' and 'int'`.
-  - **Operator not defined** — A user-defined type with no matching `operator` member produces
+  - **Operator not defined.** A user-defined type with no matching `operator` member produces
     `Operator 'op_AddOperator' is not defined for type 'Widget'`.
-  - **Bitwise on `bool`** — `true & false` and `true | false` are compile errors. Use `and` / `or`.
-  - **Invalid assignment target** — The left side of an assignment must be a variable, parameter,
+  - **Bitwise on `bool`.** `true & false` and `true | false` are compile errors. Use `and` / `or`.
+  - **Invalid assignment target.** The left side of an assignment must be a variable, parameter,
     field, property, or indexer expression.
-  - **Compound assignment target** — The code generator supports compound assignment only for
-    local variables, parameters, captured variables, static fields, and instance fields. A property
-    or indexer target fails with `compound assignment on this target is not yet supported by the code generator`.
-  - **Unary plus** — `+value` fails with `this unary operator is not yet supported by the code generator`.
-  - **`DivideByZeroException`** — Integer `/` or `%` with a zero divisor raises a
+  - **Compound assignment target.** Compound assignment works only on local variables,
+    parameters, captured variables, static fields, and instance fields. A property or indexer target
+    fails with `compound assignment on this target is not yet supported by the code generator`.
+  - **Unary plus.** `+value` fails with `this unary operator is not yet supported by the code generator`.
+  - **`DivideByZeroException`.** Integer `/` or `%` with a zero divisor raises a
     `RuntimeException` whose message is `DivideByZeroException`. Floating-point division by zero
     follows IEEE-754 instead and does not throw.
-  - **`OverflowException`** — Checked integer addition, subtraction, multiplication, division,
+  - **`OverflowException`.** Checked integer addition, subtraction, multiplication, division,
     modulo, exponentiation, shifts, and negation raise a `RuntimeException` whose message is
     `OverflowException` when the 64-bit result does not fit.
-  - **String ordering** — Two `string` operands compile for `<`, `<=`, `>`, and `>=`, but the VM has
-    no string ordering and raises `unsupported operands for comparison`. Only `==` and `!=` are
-    meaningful for strings.
+  - **String ordering.** Two `string` operands compile for `<`, `<=`, `>`, and `>=`, but string
+    ordering is not implemented and raises `unsupported operands for comparison`. Only `==` and
+    `!=` are meaningful for strings.
 
 ## Remarks
 
@@ -149,45 +146,40 @@ parser. Write `a and b`, `a or b`, or expand the compound form as `a = a & b` / 
   `/` keeps the fraction and `%` uses floating-point remainder.
 
   **String concatenation.** `+` returns `string` when either operand is a `string`. The other
-  operand is rendered by the runtime's display conversion, so `"count: " + 42` produces
-  `"count: 42"`. This convenience exists only for `+`; a `string` parameter does not accept an
-  `int` argument.
+  operand is converted to text, so `"count: " + 42` produces `"count: 42"`. This convenience exists
+  only for `+`; a `string` parameter does not accept an `int` argument.
 
   **Logical operators versus bitwise operators.** `and` / `or` short-circuit when both operands
   are `bool`: the right operand is not evaluated when the left one decides the result. With
-  integral operands the keyword forms fall back to plain bitwise AND/OR and always evaluate both
-  sides, exactly like `&` / `|`. `&` / `|` never accept `bool`.
+  integral operands the keyword forms fall back to plain bitwise AND/OR and evaluate both sides, exactly like `&` / `|`. `&` / `|` reject `bool`.
 
   **Exponentiation.** `^` raises the left operand to the right operand. It is not XOR and has no
-  bitwise meaning. The parser treats it as a left-associative binary operator, so `2 ^ 3 ^ 2` is
-  `(2 ^ 3) ^ 2` and equals `64`. Integral operands use a checked, repeated-squaring loop that
-  returns `int` and throws `OverflowException` on overflow; a negative exponent yields `1` because
-  the loop body never executes. If either operand is `float`, the VM uses `std::pow` and returns
-  `float`.
+  bitwise meaning. It is a left-associative binary operator, so `2 ^ 3 ^ 2` is
+  `(2 ^ 3) ^ 2` and equals `64`. With integral operands the result is a checked `int`, and overflow
+  throws `OverflowException`; a negative exponent yields `1`. If either operand is `float`, the
+  result is `float`.
 
-  **Compound assignment.** `+= -= *= /= %= ^=` are real operators, not sugar expanded by the
-  programmer. The emitter loads the target, applies the arithmetic or string concatenation, stores
-  the result, and leaves the new value on the evaluation stack. `+=` works on `string` targets.
+  **Compound assignment.** `+= -= *= /= %= ^=` are real operators, not shorthand you expand by
+  hand. The target is read, the arithmetic or concatenation is applied, and the result is stored
+  and yielded as the expression's value. `+=` works on `string` targets.
 
   **Increment and decrement.** Prefix `++x` stores the new value and yields it; postfix `x++`
   yields the old value and then stores the new one. Only `int` and `float` variables and
-  parameters are accepted; the code generator rejects field, property, and indexer targets.
+  parameters are accepted; fields, properties, and indexers are rejected.
 
   **Implicit numeric conversions.** The type checker accepts a small set of implicit numeric
   conversions: `byte`, `nint`, and enum values convert to `int`, and numeric values convert to
-  `float` in mixed arithmetic. A converting `as` cast is the reliable form: the code generator does
-  not emit the payload conversion for an implicitly widened `char`-to-`int` or to-`float`
-  assignment, argument, or return, so write `value as float` explicitly when the converted value
-  must be stored.
+  `float` in mixed arithmetic. An implicit widening is accepted but does not convert the value, so
+  write an explicit `as` cast when the converted value must be stored.
 
 | Source | Target | Behaviour |
 | --- | --- | --- |
-| `byte`, `nint` | `int` | Accepted; the payload is already an 8-byte integer |
-| enum value | `int` | Accepted; the payload is already an 8-byte integer |
-| `char` | `int` | Accepted by the type checker; cast explicitly with `as int` |
-| `int`, `char`, `byte`, `nint` | `float` | Accepted by the type checker; cast explicitly with `as float` |
-| `int` | `byte`, `nint` | Rejected — cast explicitly with `as` |
-| `float` | `int`, `byte`, `char`, `nint` | Rejected — cast explicitly with `as` |
+| `byte`, `nint` | `int` | Accepted; already a 64-bit integer |
+| enum value | `int` | Accepted; already a 64-bit integer |
+| `char` | `int` | Accepted; cast explicitly with `as int` to convert the code unit |
+| `int`, `char`, `byte`, `nint` | `float` | Accepted; cast explicitly with `as float` to convert the value |
+| `int` | `byte`, `nint` | Rejected; cast explicitly with `as` |
+| `float` | `int`, `byte`, `char`, `nint` | Rejected; cast explicitly with `as` |
 
   Mixed arithmetic converts its operands for the operation itself, so `7 / 2.0` is `3.5` and
   `7 + 2.0` is `9`.
@@ -217,9 +209,8 @@ parser. Write `a and b`, `a or b`, or expand the compound form as `a = a & b` / 
 
 ### Operator precedence and associativity
 
-  Higher levels bind tighter. Every binary level associates left-to-right except assignment,
-  which the parser handles with an explicit right-associative branch. Parentheses override the
-  table completely.
+  Higher levels bind tighter. Every binary level associates left-to-right except assignment, which
+  associates right-to-left. Parentheses override the table completely.
 
 | Level | Operators | Associativity |
 | --- | --- | --- |
@@ -236,19 +227,18 @@ parser. Write `a and b`, `a or b`, or expand the compound form as `a = a & b` / 
 | 2 | `??` | left-to-right |
 | 1 (loosest) | `= += -= *= /= %= ^=` | right-to-left |
 
-  Prefix `-`, `!`, `not`, and `try` are parsed as operand-level forms rather than as a table row,
-  so they bind before every binary operator: `-a * b` is `(-a) * b` and `await f() + 1` is
-  `(await f()) + 1`. `new`, `default`, `if ... else ...` expressions, and `|params| =>` lambdas are
-  also operand-level primaries.
+  Prefix `-`, `!`, `not`, and `try` bind before every binary operator: `-a * b` is `(-a) * b` and
+  `await f() + 1` is `(await f()) + 1`. `new`, `default`, `if ... else ...` expressions, and
+  `|params| =>` lambdas bind at the same level.
 
-  `??` is **left-associative**, not right-associative: `a ?? b ?? c` groups as `(a ?? b) ?? c`.
+  `??` is left-associative, not right-associative: `a ?? b ?? c` groups as `(a ?? b) ?? c`.
   The ternary `? :` does not exist; use an `if` expression such as
   `value: int = if ready 1 else 0;` (see
   [Conditionals](/syntax/control-flow/conditionals)).
 
 ## Examples
 
-  **Arithmetic, division, and exponentiation**
+  ### Arithmetic, division, and exponentiation
 
 ```csharp
 using stdio;
@@ -271,7 +261,7 @@ func Main() -> void
 }
 ```
 
-  **Checked integer overflow**
+  ### Checked integer overflow
 
 ```csharp
 using stdio;
@@ -285,7 +275,7 @@ func Main() -> void
 }
 ```
 
-  **Bitwise operators and short-circuit logic**
+  ### Bitwise operators and short-circuit logic
 
 ```csharp
 using stdio;
@@ -311,7 +301,7 @@ func Main() -> void
 }
 ```
 
-  **Comparison and string equality**
+  ### Comparison and string equality
 
 ```csharp
 using stdio;
@@ -331,7 +321,7 @@ func Main() -> void
 }
 ```
 
-  **Compound assignment and increment**
+  ### Compound assignment and increment
 
 ```csharp
 using stdio;
@@ -355,7 +345,7 @@ func Main() -> void
 }
 ```
 
-  **Precedence and explicit grouping**
+  ### Precedence and explicit grouping
 
 ```csharp
 using stdio;
@@ -372,7 +362,7 @@ func Main() -> void
 }
 ```
 
-  **Implicit widening and explicit casts**
+  ### Implicit widening and explicit casts
 
 ```csharp
 using stdio;
@@ -394,7 +384,7 @@ func Main() -> void
 }
 ```
 
-  **Null-coalescing**
+  ### Null-coalescing
 
 ```csharp
 using stdio;
@@ -411,13 +401,13 @@ func Main() -> void
 
 ## See also
 
-  - [Primitive Types](/syntax/fundamentals/primitive-types) — the operand types and their widths.
-  - [Nullability](/syntax/fundamentals/nullability) — `T?`, `??`, and lifted operators.
-  - [Enums](/syntax/fundamentals/enums) — `&` and `|` on flags enums.
-  - [Conditionals](/syntax/control-flow/conditionals) — `if` expressions, the replacement for `? :`.
-  - [Exceptions](/syntax/control-flow/exceptions) — the `try` prefix and `RuntimeException`.
-  - [Operator Overloading](/syntax/object-oriented/operator-overloading) — user-defined operators.
-  - [Loops](/syntax/control-flow/loops) — iterating lazy `..` and `..&` ranges.
+  - [Primitive Types](/syntax/fundamentals/primitive-types): the operand types and their widths.
+  - [Nullability](/syntax/fundamentals/nullability): `T?`, `??`, and lifted operators.
+  - [Enums](/syntax/fundamentals/enums): `&` and `|` on flags enums.
+  - [Conditionals](/syntax/control-flow/conditionals): `if` expressions, the replacement for `? :`.
+  - [Exceptions](/syntax/control-flow/exceptions): the `try` prefix and `RuntimeException`.
+  - [Operator Overloading](/syntax/object-oriented/operator-overloading): user-defined operators.
+  - [Loops](/syntax/control-flow/loops): iterating lazy `..` and `..&` ranges.
 
 ## Source
 

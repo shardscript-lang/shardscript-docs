@@ -1,6 +1,6 @@
 ---
 title: Loops
-description: Loop statements in ShardScript v0.7.0 — while and until conditions, the for ... in iteration statement, lazy ranges, and break and continue.
+description: "Loop statements in ShardScript v0.7.0: while and until conditions, the for ... in iteration statement, lazy ranges, and break and continue."
 ---
 
 ShardScript has three loop statements: `while`, `until`, and `for ... in`. There is no C-style `for` header and no `foreach` statement. `for identifier in expression { }` is the only iteration form, and it consumes an array, a lazy range, an `IEnumerable<T>`, or an indexable collection. Every body is a braced block; parentheses around a condition are optional.
@@ -70,7 +70,7 @@ func Main() -> void
 }
 ```
 
-Parentheses around a condition are optional because the condition is an ordinary expression. `while (counter < 3)` and `while counter < 3` parse identically; the parentheses are a grouping expression, not part of the statement grammar. The braces, by contrast, are part of the grammar: `while counter < 3 println(counter);` is rejected.
+Parentheses around a condition are optional because the condition is an ordinary expression. `while (counter < 3)` and `while counter < 3` mean the same thing; the parentheses are a grouping expression, not part of the statement syntax. Braces, by contrast, are required: `while counter < 3 println(counter);` is rejected.
 
 ## Parameters / Arguments
 
@@ -79,13 +79,13 @@ Parentheses around a condition are optional because the condition is an ordinary
 | loop variable | `identifier` | Named after `for`, without a type annotation. Its type is the element type of the iterated expression, and it is scoped to the loop body. |
 | iterated expression | `expression` | An array, a range, an `IEnumerable<T>`, or an indexable collection. Any other type is rejected. |
 | condition | `expression` | Must have type `bool` exactly. Nullable, numeric, string, and reference conditions do not convert. |
-| body | `{ statement* }` | Required. A loop can never have a braceless body. |
+| body | `{ statement* }` | Required. A loop body without braces is a parse error. |
 | `break` | `break;` | Required to appear lexically inside a loop body. Takes no argument. |
 | `continue` | `continue;` | Required to appear lexically inside a loop body. Takes no argument. |
 | lower bound | `expression` | The start of a range. Must have type `int`. |
 | upper bound | `expression` | The end of a range. `..` excludes it, `..&` includes it. Must have type `int`. |
 
-The iterated expression is evaluated once, before the first iteration. A range is not an array: `1..5` has no `Length`, cannot be assigned to an `int[]`, and never materializes an array of its elements.
+The iterated expression is evaluated once, before the first iteration. A range is not an array: `1..5` has no `Length`, cannot be assigned to an `int[]`, and does not materialize an array of its elements.
 
 ## Returns
 
@@ -93,7 +93,7 @@ The iterated expression is evaluated once, before the first iteration. A range i
 | --- | --- |
 | `while`, `until`, `for ... in` | No value. Each is a statement, so execution continues at the statement after the loop. |
 | `break`, `continue` | No value. Each transfers control inside the loop. |
-| range expression (`a..b`, `a..&b`) | A lazy `RangeEnumerable` value, consumed by `for` or nested in another expression. |
+| range expression (`a..b`, `a..&b`) | A lazy range value, consumed by `for` or nested in another expression. |
 
 ## Exceptions / Errors
 
@@ -112,7 +112,7 @@ The iterated expression is evaluated once, before the first iteration. A range i
 | `OverflowException` | runtime: checked integer arithmetic in a condition or body overflows |
 | `DivideByZeroException` | runtime: a division or modulo by zero in a condition or body |
 
-`foreach` is a reserved keyword, but no `foreach` statement exists, so `foreach (x in xs)` fails to parse. `break label;` and `continue label;` parse and then fail in the code generator with `labeled break is not yet supported by the code generator` and its `labeled continue` counterpart. Labels are not usable.
+`foreach` is a reserved keyword, but no `foreach` statement exists, so `foreach (x in xs)` fails to parse. `break label;` and `continue label;` parse and then fail with `labeled break is not yet supported by the code generator` and its `labeled continue` counterpart. Labels are not usable.
 
 ## Remarks
 
@@ -120,30 +120,30 @@ The iterated expression is evaluated once, before the first iteration. A range i
 
 **`until` is an inverted `while`.** The condition is evaluated before every iteration. `until` runs the body while the condition is `false` and leaves the loop as soon as it becomes `true`, so `until done { ... }` is equivalent to `while !done { ... }`.
 
-**Braces are mandatory, parentheses are not.** The parser calls the statement-block reader immediately after the condition or the iterated expression. `if`, `unless`, `while`, and `until` all share this rule, so a single-statement body without braces is a parse error rather than a style choice.
+**Braces are mandatory, parentheses are not.** A block must follow the condition or the iterated expression. `if`, `unless`, `while`, and `until` all share this rule, so a single-statement body without braces is a parse error rather than a style choice.
 
-**Ranges are lazy and half-open by default.** `a..b` yields `a`, `a + 1`, … up to but excluding `b`; `a..&b` includes `b`. The sequence is a `RangeEnumerable` that advances a cursor one step per iteration, so `for i in 0..1000000` allocates no array and uses no element storage. A range literal iterated by `for` keeps its cursor inline in the frame; only a range used as a general value creates a heap-allocated `RangeEnumerable`. Because the cursor only advances while it is below the upper bound, a descending range such as `3..0` runs the body zero times — it is empty, not reversed. Bracketing a range in a collection literal, as in `[1..5]`, builds an array whose single element is that range, so its `Length` is `1`.
+**Ranges are lazy and half-open by default.** `a..b` yields `a`, `a + 1`, ... up to but excluding `b`; `a..&b` includes `b`. The sequence advances one step per iteration, so `for i in 0..1000000` allocates no array and uses no per-element storage. A range used as a general value is a single lazy value that holds only its bounds and current position. Because the cursor only advances while it is below the upper bound, a descending range such as `3..0` runs the body zero times. It is empty, not reversed. Bracketing a range in a collection literal, as in `[1..5]`, builds an array whose single element is that range, so its `Length` is `1`.
 
-**How `for ... in` chooses a strategy.** The statement tests the iterated expression's type in a fixed order and lowers the first match:
+**How `for ... in` supplies elements.** The iterated expression's type is tested in a fixed order, and the first match decides how elements are read:
 
-| Source | Lowering |
+| Source | Behavior |
 | --- | --- |
-| array `T[]` | Reads `ARRAYLENGTH` once, compares the running index with `COMPARE_LESS`, and reads each element with `LOADARRAYELEMENT`; the index increments with `MATH_ADDITION`. |
-| range literal or range value | Advances the inline cursor by `1` at the loop head and compares it with the stored end using `COMPARE_LESS`. `a..b` stores `b` and `a..&b` stores `b + 1`, so both tests are exclusive. No heap `RangeEnumerable` is needed for a literal. |
-| type implementing `IEnumerable<T>` | Calls `GetEnumerator` once, then `MoveNext` and `Current` per iteration through `CALLMETHODSYMBOL`. A concrete enumerator type resolves all three members to concrete methods once; an interface-typed range keeps dispatching through the vtable, one lookup per call. |
-| indexable collection | Calls the `Count` getter per iteration and reads through the integer indexator. The index increments with `MATH_ADDITION`. |
+| array `T[]` | The loop reads each element by index, from `0` up to `Length - 1`. |
+| range literal or range value | The loop advances its cursor by one at each step while it is below the end. `a..b` stops before `b`; `a..&b` includes `b`. |
+| type implementing `IEnumerable<T>` | Calls `GetEnumerator` once, then `MoveNext` and `Current` per iteration. A concrete enumerator type uses its own implementations; an interface-typed range dispatches through the interface instead. |
+| indexable collection | Reads `Count` and each element through the integer indexator, advancing the index by one per iteration. |
 
-**Indexable collections.** A type is indexable when it exposes a public `Count` property whose type is `int` and an indexator whose single parameter is `int`. No interface declaration is required: the compiler resolves the members structurally, exactly as it resolves a declared `IIndexable<T>` implementation. `List<T>` from the `collections` framework library is the built-in example; the framework libraries are not documented yet.
+**Indexable collections.** A type is indexable when it exposes a public `Count` property whose type is `int` and an indexator whose single parameter is `int`. No interface declaration is required: the members are matched structurally, exactly as for a declared `IIndexable<T>` implementation. `List<T>` from the `collections` framework library is the built-in example; the framework libraries are not documented yet.
 
-**The loop variable borrows.** Each iteration writes one element into the loop variable's slot. The variable owns nothing, so leaving the loop body — normally, by `break`, or by `continue` — runs no release for it. It is an ordinary local otherwise: assigning to it inside the body is legal, but the next iteration overwrites it, so a write never steers the loop.
+**The loop variable borrows.** Each iteration assigns one element to the loop variable. The variable owns nothing, so leaving the loop body (normally, by `break`, or by `continue`) runs no release for it. It is an ordinary local otherwise: assigning to it inside the body is legal, but the next iteration overwrites it, so a write does not steer the loop.
 
-**`break` and `continue`.** Both statements must appear inside a loop body. `break` jumps to the statement after the loop; `continue` jumps to the loop's continuation point, which is the condition test for `while` and `until` and the next advance step for `for ... in`. Before either jump, the emitter drains every defer registered since the loop was entered — including ones in blocks nested inside the body — so cleanup written in the loop body runs on both paths. See [Deferred Execution](/syntax/control-flow/deferred-execution).
+**`break` and `continue`.** Both statements must appear inside a loop body. `break` jumps to the statement after the loop; `continue` jumps to the loop's continuation point, which is the condition test for `while` and `until` and the next advance step for `for ... in`. Before either jump, every defer registered since the loop was entered runs (including ones in blocks nested inside the body), so cleanup written in the loop body runs on both paths. See [Deferred Execution](/syntax/control-flow/deferred-execution).
 
-**Conditions and checked arithmetic.** A condition is evaluated afresh before every iteration, and its value is popped from the evaluation stack. Integer arithmetic in a condition or in a loop body is checked: overflow raises `OverflowException`, and division or modulo by zero raises `DivideByZeroException`. Both are ordinary runtime exceptions that a surrounding `try`/`catch` can handle.
+**Conditions and checked arithmetic.** A condition is evaluated afresh before every iteration. Integer arithmetic in a condition or in a loop body is checked: overflow raises `OverflowException`, and division or modulo by zero raises `DivideByZeroException`. Both are ordinary runtime exceptions that a surrounding `try`/`catch` can handle.
 
-**Infinite loops.** The virtual machine does not detect or abort a loop that never terminates. A `while true` with no `break`, `return`, or throwing path runs until the process is stopped.
+**Infinite loops.** ShardScript does not detect or abort a non-terminating loop. A `while true` with no `break`, `return`, or throwing path runs until the process is stopped.
 
-**Loop scopes.** The loop variable is declared in its own scope, so sibling loops may reuse the same name, and the name does not exist after the loop. Each body block is also its own defer scope, which is why `break` and `continue` drain loop-body defers rather than leaving them registered.
+**Loop scopes.** The loop variable is declared in its own scope, so sibling loops may reuse the same name, and the name does not exist after the loop. Each body block is also its own defer scope, which is why `break` and `continue` run loop-body defers rather than leaving them pending.
 
 ## Examples
 
@@ -175,7 +175,7 @@ func Main() -> void
 }
 ```
 
-The `while` loop prints `15` and the `until` loop prints `3`, `2`, `1`.
+The `while` loop sums `1` through `5` and prints `15`. The `until` loop prints `3`, `2`, `1`.
 
 ### Iterating an array and a range
 
@@ -207,9 +207,9 @@ func Main() -> void
 }
 ```
 
-The first range is exclusive, so it prints `0 1 2`; `0..&3` is inclusive and prints `0 1 2 3`.
+The first range is exclusive, so it prints `0 1 2`. The `0..&3` range is inclusive and prints `0 1 2 3`.
 
-### Iterating an IEnumerable<T>
+### Iterating an `IEnumerable<T>`
 
 ```csharp
 using stdio;
@@ -261,7 +261,7 @@ func Main() -> void
 }
 ```
 
-The loop prints `1`, `2`, `3`. Because `Counter` is a concrete type, `GetEnumerator`, `MoveNext`, and `Current` are each resolved once at compile time; a range declared as `IEnumerable<int>` dispatches the same three calls through the interface vtable instead.
+The loop prints `1`, `2`, `3`. Because `Counter` is a concrete type, `GetEnumerator`, `MoveNext`, and `Current` are each bound once at compile time; a range declared as `IEnumerable<int>` dispatches the same three calls through the interface instead.
 
 ### Iterating an indexable collection
 
@@ -331,7 +331,7 @@ func Main() -> void
 }
 ```
 
-The loop prints only the odd values below `5` — `1` and `3` — then `break` leaves it at `5`.
+The loop prints only the odd values below `5` (`1` and `3`). Then `break` leaves it at `5`.
 
 ### Nested loops with an early exit
 
@@ -364,7 +364,7 @@ func Main() -> void
 }
 ```
 
-`break` leaves only the innermost loop, so the outer loop needs its own test — here the `found` flag — to stop as well. The program prints `14`, the first product of two values in `2..8` that is divisible by `7`.
+`break` leaves only the innermost loop, so the outer loop needs its own test, here the `found` flag, to stop as well. The program prints `14`, the first product of two values in `2..8` that is divisible by `7`.
 
 ### Cleanup with continue
 
@@ -391,11 +391,11 @@ func Main() -> void
 
 ## See also
 
-- [Conditionals](/syntax/control-flow/conditionals) — `if`, `unless`, and the `if` expression, which share the mandatory-braces rule.
-- [Deferred Execution](/syntax/control-flow/deferred-execution) — how `break` and `continue` drain the defers registered in a loop body.
-- [Arrays](/syntax/fundamentals/arrays) — `T[]`, `Length`, and how ranges differ from arrays.
-- [Variables and Types](/syntax/fundamentals/variables-and-types) — declaration forms and the loop variable's scope.
-- [Operators](/syntax/fundamentals/operators) — the comparisons and short-circuiting `and`/`or` used in conditions.
+- [Conditionals](/syntax/control-flow/conditionals): `if`, `unless`, and the `if` expression, which share the mandatory-braces rule.
+- [Deferred Execution](/syntax/control-flow/deferred-execution): how `break` and `continue` drain the defers registered in a loop body.
+- [Arrays](/syntax/fundamentals/arrays): `T[]`, `Length`, and how ranges differ from arrays.
+- [Variables and Types](/syntax/fundamentals/variables-and-types): declaration forms and the loop variable's scope.
+- [Operators](/syntax/fundamentals/operators): the comparisons and short-circuiting `and`/`or` used in conditions.
 
 ## Source
 

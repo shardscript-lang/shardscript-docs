@@ -1,309 +1,299 @@
 ---
 title: Working with Fields
+description: Register fields on a v0.7 native struct and read or write them from handlers using the receiver's 0-based slot numbers.
 ---
+
+A native handler reaches a field through the receiver it was called on, and the key it uses is a 0-based slot number. v0.7 removed `FieldSymbol::SlotIndex`, the collector's static-field helpers, and the fluent `.AddGetter().SetCallback(...).AddSetter()` chain. This guide covers the replacement: a slot enum that must match your registration order, `state.field(slot)`, `FieldView`, and a property registered as two separate accessors.
 
 ## Prerequisites
 
-  - A C++ shared library that exports `ShardLib_GetMetadata` and  `ShardLib_EntryPoint`. The library may contain one source file or many, and it may live inside `ShardScript.Framework` or in a completely separate project.
-  - The ShardScript runtime headers available on the include path, typically  `ShardScript/include`.
-  - A linked ShardScript runtime shared library so the binary can resolve symbols such as  `ObjectInstance`, `GarbageCollector`, and  `SymbolBuilder`.
-  - Familiarity with the callback contract from `library-building/accessibility-and-linking`  or `library-building/shardlib-entrypoint`.
+- A native library that exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`, and links the ShardScript runtime.
+- The headers in `ShardScript/include` on the include path.
+- A registered struct or interface, as shown in [Working with Objects](/library-building/how-to/working-with-objects).
+- Familiarity with the `void(FuncCallState&)` callback contract from [Callback Contract Overview](/library-building/concepts/callback-contract-overview).
 
 ## Goal
 
-  Register fields on ShardScript types from native C++ code, then read and write them inside callbacks. This
-  guide covers instance fields, static fields, private native handles, and the backing fields used by properties.
-  By the end you will know how to use `FieldSymbol->SlotIndex` as the stable runtime key
-  for object storage.
+Give a native struct three private fields (an `int` id, a `nint` handle, and a `string` label) plus one public property backed by the label field. Handlers then read and write those fields without hard-coding an offset.
 
 ## Step-by-Step Instructions
 
-  **1. Keep a global pointer to every FieldSymbol you register.**
+**1. Declare a slot enum that mirrors the `add_field` order.**
 
-  `AddField` returns a `FieldSymbol*`. Store that pointer in a
-  file-scope static variable. The field object carries a `SlotIndex`, which is the stable
-  offset the runtime uses when it allocates instances of the containing type. The actual numeric value is assigned
-  by the semantic model, so your code must read it from the symbol at runtime rather than hard-coding an index.
+The runtime assigns slot numbers by the order fields were declared on the owner: `ObjectInstance::get_field(std::uint32_t)` indexes the type shape, and `get_field(FieldSymbol*)` walks the owner's field list to the same ordinal. A C++ enum documents that order once, in one place.
 
 ```cpp
 #include <ShardScript.hpp>
 
+#include <cstdint>
+#include <string>
+
 using namespace shard;
 
-// Pointers are filled in inside SHARDLIB_ENTRYPOINT and read by callbacks.
-static FieldSymbol* g_sensor_idField     = nullptr;
-static FieldSymbol* g_sensor_handleField = nullptr;
-static FieldSymbol* g_sensor_nextIdField = nullptr;
-```
-
-  **2. Register instance fields, static fields, and private handles.**
-
-  Pass a `SymbolLinking` value and an accessibility value to
-  `AddField`. `LINK_INSTANCE` stores the field per object;
-  `LINK_STATIC` stores it once per type. Mark implementation-only storage such as native
-  handles with `ACS_PRIVATE` so ShardScript callers cannot access them directly.
-
-```cpp
-SHARDLIB_ENTRYPOINT
+namespace
 {
-    SymbolBuilder<NamespaceSymbol> devices(context, L"devices");
-
-    devices.AddClass(L"Sensor", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> sensor)
+    enum SensorSlot : std::uint32_t
     {
-        // Per-instance state.
-        g_sensor_idField = sensor.AddField(L"_id", TYPE_INT, LINK_INSTANCE, ACS_PRIVATE);
-
-        // Per-instance native handle. ACS_PRIVATE keeps it out of ShardScript code.
-        g_sensor_handleField = sensor.AddField(L"_handle", TYPE_NINT, LINK_INSTANCE, ACS_PRIVATE);
-
-        // Shared state: one value for the whole type.
-        g_sensor_nextIdField = sensor.AddField(L"_nextId", TYPE_INT, LINK_STATIC, ACS_PRIVATE);
-
-        sensor.AddInit()
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-
-                // Read and increment the static counter.
-                std::int64_t nextId = context.Collector.GetStaticField(g_sensor_nextIdField)->AsInteger();
-                context.Collector.SetStaticField(g_sensor_nextIdField, context.Collector.FromValue(nextId + 1));
-
-                // Assign the instance id and a synthetic native handle.
-                self->SetField(g_sensor_idField->SlotIndex, context.Collector.FromValue(nextId));
-                self->SetField(g_sensor_handleField->SlotIndex, context.Collector.FromNint(nullptr, true));
-
-                return self;
-            });
-
-        sensor.AddMethod(L"Read", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC)
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                ObjectInstance* handleObj = self->GetField(g_sensor_handleField->SlotIndex);
-
-                // In a real library the handle would be cast back to a device pointer.
-                std::int64_t handle = handleObj->AsInteger();
-                double sample = static_cast<double>(handle + self->GetField(g_sensor_idField->SlotIndex)->AsInteger());
-
-                return context.Collector.FromValue(sample);
-            });
-    });
+        IdSlot = 0,
+        HandleSlot = 1,
+        LabelTextSlot = 2
+    };
 }
 ```
 
-<Info title="Why keep the FieldSymbol*">
-The semantic model may reorder fields or insert hidden slots for value-type layout.
-  `FieldSymbol->SlotIndex` is the only supported way to know where a field lives at
-  runtime. Hard-coding slot numbers will break when the type changes.
-</Info>
+Give every script-visible or hidden field its own slot in that enum, including a backing field if you register one. Reordering the `add_field` calls without reordering the enum silently reinterprets every stored value.
 
-  **3. Read and write instance fields.**
+**2. Register the fields and keep the symbols you need.**
 
-  Inside an instance callback, `context.Args[0]` is `this`. Use
-  `ObjectInstance::GetField(std::uint32_t)` and
-  `SetField(std::uint32_t, ObjectInstance*)` with the field&apos;s
-  `SlotIndex`. Values passed to `SetField` must be GC-owned
-  instances produced by `context.Collector`.
+`add_field(name, type, linking, access)` returns a `SymbolBuilder<FieldSymbol>`; call `.get()` only when you want to keep the `FieldSymbol*`. `LINK_INSTANCE` puts one value per object, `LINK_STATIC` one per type, and `ACS_PRIVATE` hides the field from script code.
 
 ```cpp
-static ObjectInstance* sensor_reset(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
+SymbolBuilder<StructSymbol> sensor = sensors.add_struct(L"Sensor", LINK_INSTANCE, ACS_PUBLIC);
 
-    // Read the current id; we keep it but reset the synthetic handle.
-    std::int64_t id = self->GetField(g_sensor_idField->SlotIndex)->AsInteger();
-
-    // Write a new boxed int back into the instance slot.
-    self->SetField(g_sensor_idField->SlotIndex, context.Collector.FromValue(id));
-    self->SetField(g_sensor_handleField->SlotIndex, context.Collector.FromNint(nullptr, true));
-
-    return nullptr;
-}
+sensor.add_field(L"id", intType, LINK_INSTANCE, ACS_PRIVATE);
+s_handleField = sensor.add_field(L"handle", nintType, LINK_INSTANCE, ACS_PRIVATE).get();
+sensor.add_field(L"labelText", stringType, LINK_INSTANCE, ACS_PRIVATE);
 ```
 
-  **4. Read and write static fields.**
+The semantic model owns every symbol it creates, so a kept `FieldSymbol*` stays valid for the life of the compilation. The pointer is a convenience for calls that take a field symbol; it stores no offset.
 
-  Static fields are owned by the `GarbageCollector`, not by any instance. Read them with
-  `context.Collector.GetStaticField(FieldSymbol*)` and write them with
-  `context.Collector.SetStaticField(FieldSymbol*, ObjectInstance*)`. Because static fields
-  are shared across the application domain, guard writes carefully and prefer immutable configuration values when
-  possible.
+**3. Write a scalar field through `state.field(slot)`.**
+
+Inside an instance handler, `state.field(slot)` is the receiver's field. `FieldView::write_as<T>` stores a scalar cell, `read_as<T>` reads one back, and `read()` returns the field as an `ObjectInstance` for reference-typed fields.
 
 ```cpp
-static ObjectInstance* sensor_resetCounter(const CallState& context)
+static void sensor_ctor(FuncCallState& state)
 {
-    // Static method: no 'this', Args[0] is the first real parameter.
-    std::int64_t value = context.Args[0]->AsInteger();
+    state.field(IdSlot).write_as<std::int64_t>(s_nextId);
+    s_nextId = s_nextId + 1;
 
-    context.Collector.SetStaticField(g_sensor_nextIdField, context.Collector.FromValue(value));
+    state.field(HandleSlot).write_as<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(&s_device));
 
-    return nullptr;
+    state.store_field(LabelTextSlot, state.get_argument(1));
 }
-
-// Registration inside SHARDLIB_ENTRYPOINT:
-// sensor.AddMethod(L"ResetCounter", TYPE_VOID, LINK_STATIC, ACS_PUBLIC)
-//     .AddParameter(L"value", TYPE_INT)
-//     .SetCallback(&sensor_resetCounter);
 ```
 
-  **5. Store private native handles.**
+Use `store_field` for a reference field. It is the call that knows the instance is the receiver, so it is the one that establishes the claim the collector needs; it returns the stored value as `Bounded<ObjectInstance>`.
 
-  A private `TYPE_NINT` field is the standard pattern for wrapping OS resources, third-party
-  library objects, or any pointer that ShardScript code should not see. Register it with
-  `ACS_PRIVATE` and `LINK_INSTANCE`, then read it inside methods that
-  operate on the resource.
+**4. Read a field by symbol when you kept the pointer.**
+
+`ObjectInstance::get_field(FieldSymbol*)` resolves the symbol to its ordinal and reads the same slot. It is useful for helpers that take an arbitrary instance rather than working with the receiver.
 
 ```cpp
-// Forward declaration of a callback defined elsewhere.
-ObjectInstance* sensor_open(const CallState& context);
-
-SHARDLIB_ENTRYPOINT
+static void sensor_read(FuncCallState& state)
 {
-    SymbolBuilder<NamespaceSymbol> devices(context, L"devices");
+    const ObjectInstance self = state.get_argument(0);
 
-    devices.AddClass(L"Sensor", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> sensor)
-    {
-        g_sensor_handleField = sensor.AddField(L"_handle", TYPE_NINT, LINK_INSTANCE, ACS_PRIVATE);
+    const std::int64_t id = state.field(IdSlot).read_as<std::int64_t>();
+    const std::uintptr_t handle = self.get_field(s_handleField).as_nint();
 
-        sensor.AddMethod(L"Open", TYPE_VOID, LINK_INSTANCE, ACS_PUBLIC)
-            .SetCallback(&sensor_open);
-    });
-}
-
-static ObjectInstance* sensor_open(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-
-    // In a real implementation this would be a real device pointer.
-    void* nativeHandle = reinterpret_cast<void*>(0x1234);
-
-    // isTransient = true: the GC must not try to free this pointer.
-    self->SetField(g_sensor_handleField->SlotIndex, context.Collector.FromNint(nativeHandle, true));
-
-    return nullptr;
+    const double offset = (handle != 0) ? 0.5 : 0.0;
+    state.set_return_float(static_cast<double>(id) + offset);
 }
 ```
 
-<Warning title="Handle lifetime">
-Set `isTransient = true` when the memory behind the handle is owned by the OS or by a
-  third-party library. Set `isTransient = false` only when your native library allocated the
-  memory and will free it explicitly, and you want the GC to participate in that cleanup.
+`get_field(std::uint32_t)` and `get_field(FieldSymbol*)` are both field reads; `set_field(std::uint32_t, value)` and `set_field(FieldSymbol*, value)` are both field writes. The `FieldView` route is the one that also retypes a reference field under its own shape.
+
+**5. Expose a private field through a property.**
+
+Register the storage as a private field, then register the property and call `add_getter` and `add_setter` on the property builder in separate statements. `set_callback` returns an `AccessorSymbol` builder, which has no `add_setter`, so the old single chain cannot compile.
+
+```cpp
+SymbolBuilder<PropertySymbol> label = sensor.add_property(L"label", stringType, LINK_INSTANCE, ACS_PUBLIC);
+
+label.add_getter(ACS_PUBLIC)
+    .set_instance_escape(ESC_BORROW)
+    .set_callback(&sensor_get_label);
+
+label.add_setter(ACS_PUBLIC)
+    .set_instance_escape(ESC_BORROW)
+    .set_callback(&sensor_set_label);
+```
+
+The getter returns the stored value; the setter receives the new value as argument `1`, with the receiver still at argument `0`.
+
+```cpp
+static void sensor_get_label(FuncCallState& state)
+{
+    state.set_return(state.field(LabelTextSlot).read());
+}
+
+static void sensor_set_label(FuncCallState& state)
+{
+    state.store_field(LabelTextSlot, state.get_argument(1));
+}
+```
+
+`add_backing_field()` on the property builder creates the same kind of private field under a compiler-generated name and returns its builder. It occupies a field slot too, so decide whether you want explicit storage or a backing field before you number the enum.
+
+**6. Keep shared state in C++ statics, not in script statics.**
+
+v0.7 has no `Collector.GetStaticField` or `SetStaticField`. Static field storage still exists inside the engine, reachable at the engine level through `GarbageCollector::get_static_storage(FieldSymbol*, const TypeShape*, bool)`, but there is no typed static getter or setter for natives. A library that needs process-wide state should own it in a C++ static and expose it through methods, as this example does with `s_nextId`.
+
+**7. Store native handles in a private `nint` field.**
+
+`nint` is a plain `std::uintptr_t` scalar in v0.7. There is no boxed handle object, no `isTransient` flag, and nothing for the collector to free: the field holds the value, and ownership of whatever it points at stays with your library.
+
+```cpp
+state.field(HandleSlot).write_as<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(&s_device));
+
+std::uintptr_t handle = state.field(HandleSlot).read_as<std::uintptr_t>();
+```
+
+<Warning>
+A handle field is invisible to the collector. When the resource behind it must be released, register a `drop` finalizer or expose a `close` method that frees it, and make that path idempotent so a double release cannot happen.
 </Warning>
-
-  **6. Add backing fields for properties.**
-
-  Properties registered with `AddProperty` can use a hidden field for storage. Call
-  `AddBackingField()` on the property builder and keep the returned
-  `FieldSymbol*`. The getter and setter callbacks then read and write that field just like
-  any other instance field.
-
-```cpp
-static FieldSymbol* g_sensor_statusBacking = nullptr;
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> devices(context, L"devices");
-
-    devices.AddClass(L"Sensor", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> sensor)
-    {
-        SymbolBuilder<PropertySymbol> statusProp = sensor.AddProperty(L"Status", TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC);
-        g_sensor_statusBacking = statusProp.AddBackingField().Get();
-
-        statusProp.AddGetter()
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                ObjectInstance* status = self->GetField(g_sensor_statusBacking->SlotIndex);
-
-                if (status == nullptr || status == GarbageCollector::NullInstance)
-                {
-                    return context.Collector.FromValue(std::wstring(L"unknown"));
-                }
-
-                return status;
-            })
-            .AddSetter()
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                ObjectInstance* value = context.Args[1];
-
-                // The setter validates the value before storing it.
-                if (value == nullptr || value == GarbageCollector::NullInstance)
-                {
-                    self->SetField(g_sensor_statusBacking->SlotIndex, context.Collector.FromValue(std::wstring(L"unknown")));
-                }
-                else
-                {
-                    self->SetField(g_sensor_statusBacking->SlotIndex, value);
-                }
-
-                return nullptr;
-            });
-    });
-}
-```
-
-<Info title="NullInstance is a valid object">
-ShardScript `null` is represented by `GarbageCollector::NullInstance`,
-  not by a C++ `nullptr`. Always check for both before dereferencing a reference-typed field.
-</Info>
 
 ## Verification
 
-  Build the shared library and load it from a ShardScript program. The program below creates two sensors, reads their
-  ids, and exercises the property setter and getter.
+The full library registers `Sensor` in a `sensors` namespace, constructs it from a label, and exercises the id, the handle, and the property.
 
-// app.shard
-```csharp
-using stdio;
-using devices;
+```cpp
+#include <ShardScript.hpp>
 
-namespace demo;
+#include <cstdint>
+#include <string>
 
-public static func Main() -> void
+using namespace shard;
+
+namespace
 {
-    a: Sensor = new Sensor();
-    b: Sensor = new Sensor();
+    enum SensorSlot : std::uint32_t
+    {
+        IdSlot = 0,
+        HandleSlot = 1,
+        LabelTextSlot = 2
+    };
 
-    // Each instance receives a unique id from the static _nextId field.
-    println(a.Read());
-    println(b.Read());
+    FieldSymbol* s_handleField = nullptr;
+    std::int64_t s_nextId = 1;
+    int s_device = 0;
 
-    // Static method that resets the shared counter.
-    Sensor.ResetCounter(100);
+    void sensor_ctor(FuncCallState& state)
+    {
+        state.field(IdSlot).write_as<std::int64_t>(s_nextId);
+        s_nextId = s_nextId + 1;
 
-    c: Sensor = new Sensor();
-    println(c.Read());
+        state.field(HandleSlot).write_as<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(&s_device));
 
-    // Property backed by a private field.
-    a.Status = "active";
-    println(a.Status);
+        state.store_field(LabelTextSlot, state.get_argument(1));
+    }
+
+    void sensor_get_label(FuncCallState& state)
+    {
+        state.set_return(state.field(LabelTextSlot).read());
+    }
+
+    void sensor_set_label(FuncCallState& state)
+    {
+        state.store_field(LabelTextSlot, state.get_argument(1));
+    }
+
+    void sensor_read(FuncCallState& state)
+    {
+        const ObjectInstance self = state.get_argument(0);
+
+        const std::int64_t id = state.field(IdSlot).read_as<std::int64_t>();
+        const std::uintptr_t handle = self.get_field(s_handleField).as_nint();
+
+        const double offset = (handle != 0) ? 0.5 : 0.0;
+        state.set_return_float(static_cast<double>(id) + offset);
+    }
+}
+
+SHARDLIB_GETMETADATA(lib)
+{
+    lib.Name = L"shard.sensors";
+    lib.Description = L"Demonstrates native field access.";
+    lib.Version = L"1.0.0";
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
+    StructSymbol* floatType = table.get_float_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
+    StructSymbol* nintType = table.get_nint_primitive();
+
+    SymbolBuilder<NamespaceSymbol> sensors(context, L"sensors");
+
+    SymbolBuilder<StructSymbol> sensor = sensors.add_struct(L"Sensor", LINK_INSTANCE, ACS_PUBLIC);
+
+    sensor.add_field(L"id", intType, LINK_INSTANCE, ACS_PRIVATE);
+    s_handleField = sensor.add_field(L"handle", nintType, LINK_INSTANCE, ACS_PRIVATE).get();
+    sensor.add_field(L"labelText", stringType, LINK_INSTANCE, ACS_PRIVATE);
+
+    sensor.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"label", stringType, ESC_BOUNDED)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_callback(&sensor_ctor);
+
+    SymbolBuilder<PropertySymbol> label = sensor.add_property(L"label", stringType, LINK_INSTANCE, ACS_PUBLIC);
+
+    label.add_getter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&sensor_get_label);
+
+    label.add_setter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&sensor_set_label);
+
+    sensor.add_method(L"read", floatType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&sensor_read);
 }
 ```
 
-  Expected output when the synthetic handle is `0x1234` and the counter starts at
-  `0`:
+Consume the library from ShardScript:
+
+```csharp
+using stdio;
+using sensors;
+
+func Main() -> void
+{
+    first: sensors.Sensor = new sensors.Sensor("alpha");
+    second: sensors.Sensor = new sensors.Sensor("beta");
+
+    println(first.read());
+    println(second.read());
+
+    first.label = "primary";
+    println(first.label);
+}
+```
+
+Expected output:
 
 ```text
-4660
-4661
-4684
-active
+1.5
+2.5
+primary
 ```
+
+<Info>
+Run the program with `--gc-stress` while developing. Each allocation in a handler then reconciles the collector, which surfaces a missing pin immediately instead of in production.
+</Info>
 
 ## Troubleshooting
 
-  - **Crash when reading a field** — Verify you are using the field symbol returned by `AddField`, not a stale pointer from a previous registration. The `SlotIndex` is valid only for the type on which the field was registered.
-  - **Static field value is shared across instances unexpectedly**  — That is the intended behavior. Move the data to an instance field if each object needs its own copy.
-  - **Instance callback reads the wrong value** — Remember that  `context.Args[0]` is `this` for instance members. The first real parameter is at index `1`.
-  - **Native handle is collected or freed by the GC** — Pass the correct `isTransient` flag to `Collector.FromNint`. Most external handles should be marked transient.
-  - **Property getter returns null** — A backing field starts out as `GarbageCollector::NullInstance`. Provide a default value in the getter or initialize the field in the constructor.
-  - **Static field write throws at runtime** —  `SetStaticField` rejects `nullptr`. Use  `GarbageCollector::NullInstance` or a boxed value instead.
+- **A field reads back as another field's value.** The slot enum and the `add_field` order diverged, usually after a field was inserted or a backing field was added. Slot numbers are ordinals, not stable identifiers, so renumber the enum in the same edit.
+- **`state.field(...)` faults or reads nonsense in a static method.** `state.field` addresses the receiver, and a `LINK_STATIC` method has none. Pass the instance as an argument and use `get_field` on it.
+- **A stored string field dangles later.** `read_as<std::wstring_view>` points into the field's string object. Copy into a `std::wstring` if the view has to survive a store, a call, or any allocation.
+- **A reference write is collected under the object.** Direct `set_field` writes work, but `state.store_field` is the call that mints the claim the collector tracks for a receiver field. Prefer it for references.
+- **`FieldSymbol::SlotIndex` does not compile.** It was removed in v0.7. Use the `std::uint32_t` slot enum, or call `get_field(FieldSymbol*)` and let the runtime resolve the ordinal.
+- **`Collector.GetStaticField` / `SetStaticField` do not compile.** They were removed with the old `CallState`/`Collector` surface. Keep shared state in a C++ static or pass it explicitly.
+- **The property registration chain does not compile.** `set_callback` returns an `AccessorSymbol` builder. Keep the `SymbolBuilder<PropertySymbol>` in a variable and call `add_getter` and `add_setter` on it separately.
+- **A property has no setter even though one was registered.** The setter was chained onto the getter builder's temporary. See the previous item; both accessors belong to the property builder.
+- **`new Sensor("alpha")` leaves fields uninitialized.** The constructor callback runs with the receiver at argument `0` and parameters from `1`; if the callback is missing, the runtime panics rather than silently doing nothing.
 
 ## See also
 
-  - `library-building/working-with-objects` — working with object instances.
-  - `library-building/reading-arguments` — reading arguments.
-  - `library-building/returning-values` — returning values.
-  - `library-building/native-handles-and-object-lifetime` — native handle lifetime.
+- [Working with Objects](/library-building/how-to/working-with-objects) covers allocating instances and reading their concrete shape.
+- [Returning Values from a Native Handler](/library-building/how-to/returning-values) covers writing results back to the caller.
+- [Property Symbol Builder](/library-building/reference/property-symbol-builder) covers `add_property`, `add_getter`, `add_setter`, `add_backing_field`.
+- [Array and Field Views](/library-building/reference/array-and-field-views) documents `FieldView` and `ArrayView` in full.
+- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime) explains releasing the resource behind a handle field.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties) shows the script-side view of the same members.

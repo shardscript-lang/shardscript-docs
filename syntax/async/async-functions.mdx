@@ -1,13 +1,13 @@
 ---
 title: Async Functions
-description: The async modifier in ShardScript v0.7.0 — unwrapped return types, the Task and Task-of-T handles callers receive, await in synchronous functions, and how a frame suspends on the libuv event loop.
+description: The async modifier in ShardScript v0.7.0 - unwrapped return types, the Task and Task-of-T callers receive, await in synchronous functions, and when a call runs and suspends.
 ---
 
 ## Summary
 
-The `async` modifier marks a function whose body may suspend at `await`. An async function declares its **unwrapped** return type: `async func Foo() -> int` returns an `int` to its own body, while callers receive a `Task<int>`; `async func Bar() -> void` gives callers a `Task`.
+The `async` modifier marks a function whose body may suspend at `await`. An async function declares its unwrapped return type: `async func Foo() -> int` returns an `int` to its own body, while callers receive a `Task<int>`; `async func Bar() -> void` gives callers a `Task`.
 
-There is no compiler-generated state machine. `await` suspends the live call frame, and the runtime resumes it from the libuv event loop when the awaited task settles.
+An async call starts running immediately. When the function reaches an `await` on a task that has not settled, it suspends and lets other asynchronous work on the same thread make progress; it resumes after the `await` with the task's result.
 
 ## Syntax
 
@@ -46,7 +46,7 @@ async func Notify() -> void
 
 ## Parameters / Arguments
 
-Parameters are declared exactly as in a synchronous function. A parameter lives in the frame that owns it, so it keeps its value across any number of `await` suspensions, and any reference it holds keeps its target alive for as long as the frame is suspended.
+Parameters are declared exactly as in a synchronous function. Parameters and locals keep their values across any number of suspensions, and any object a parameter references stays alive for as long as the function is suspended.
 
 - `async` is accepted on top-level functions, instance methods, and static methods.
 - `async` is read only from a function declaration; a constructor, a `drop` body, or a field has no async form.
@@ -74,46 +74,54 @@ A caller of `GetCount` holds a `Task<int>`, which it can `await` to obtain the `
 
 ## Exceptions / Errors
 
-- **Async entry point** — `async func Main()` is rejected with `entry point 'Main' cannot be async`. The program entry point must be synchronous; `Main` may still `await`.
-- **Awaiting a non-task** — awaiting a value that is not a `Task` or `Task<T>` raises `await target is not a Task`.
-- **Deadlock** — if a synchronous frame awaits a task that can never settle, the runtime raises `deadlock: awaited task never completed`. The same guard for child tasks reports `deadlock: async children never completed`.
-- **Unobserved child fault** — an unawaited child task that faults does not lose its exception; the fault is rethrown when the spawning frame returns, so it surfaces as an ordinary exception at that point.
-- **Faulted await** — awaiting a faulted task raises the exact exception the task stored.
+- **Async entry point**: `async func Main()` is rejected with `entry point 'Main' cannot be async`. The program entry point must be synchronous; `Main` may still `await`.
+- **Awaiting a non-task**: awaiting a value that is not a `Task` or `Task<T>` raises `await target is not a Task`; awaiting `nil` raises `NullReferenceException`.
+- **Deadlock**: if a synchronous function awaits a task that cannot settle, the runtime raises `deadlock: awaited task never completed`. The same guard for child tasks reports `deadlock: async children never completed`.
+- **Unobserved child fault**: an unawaited child task that faults does not lose its exception; the fault is rethrown when the calling function returns, so it surfaces as an ordinary exception at that point.
+- **Faulted await**: awaiting a faulted task raises the exact exception the task stored.
 
 ## Remarks
 
-### No state machine
+### Calling an async function
 
-Earlier designs lowered async functions into classes with a `MoveNext` method and a state field. That machinery no longer exists. An async call creates a child `CallStackFrame`; `OpCode::AWAIT` either parks that frame or, when the awaiting frame is synchronous, pumps the event loop inline until the task settles.
+Calling an `async func` starts its body immediately. The call returns a `Task` / `Task<T>` to the caller at the point where the body first waits on a task that has not settled, or when the body returns, whichever comes first:
 
-### Where suspension happens
+- If the body does not suspend, the returned task is already settled when the call returns.
+- If the body reaches an `await` on a pending task, the function suspends and the caller receives a pending task. Other asynchronous work continues to run, and the function resumes after the `await` once that task settles.
+- The task the caller holds settles with the function's return value, or with the exception that escaped the body.
 
-The runtime distinguishes two situations at an `await`:
+### Suspending versus waiting
 
-- **The awaiting frame is an async frame.** The frame is recorded as a waiter on the task, its interruption is set to awaiting, and control returns to the VM. When the task settles, the frame is made runnable again and resumes at the instruction after the `await`.
-- **The awaiting frame is synchronous.** The frame cannot be parked, so the VM runs the event loop (`pump_async_once`) until the task settles, then continues with the result. This is why `await` works in an ordinary function — including `Main`.
+`await` behaves differently depending on where it appears:
+
+- **Inside an `async func`**: the function suspends until the awaited task settles. Other asynchronous functions and timers keep running, and this function resumes after the `await` with the result.
+- **Inside a synchronous `func`**: the function waits for the task to settle while other asynchronous work continues to run on the same thread, then continues with the result. This is why `await` works in an ordinary function, including `Main`.
 
 <Info>
-Because a synchronous `await` pumps the loop, `await` in `Main` is the normal way to run asynchronous work to completion. The entry point itself still must not be declared `async`.
+`await` in `Main` is the normal way to run asynchronous work to completion. The entry point itself still must not be declared `async`.
 </Info>
 
 ### Structured concurrency
 
-A child task belongs to the frame that spawned it:
+A child task belongs to the function that called the async function:
 
-- When a frame returns, it waits for the children it launched and did not await (`wait_for_children`) before the frame is torn down.
-- A child that faulted while unobserved is rethrown on frame exit.
-- When a frame unwinds because of an exception, its children are abandoned rather than awaited (`abandon_children`).
+- When a function returns, it waits for the child tasks it started and did not await before it finishes.
+- A child task that faulted and went unobserved has its exception rethrown when the calling function returns.
+- When a function exits because of an exception, its pending children are abandoned: their tasks fault with `async operation was abandoned`.
 
-This means discarding an async call is not fire-and-forget: the result is still awaited automatically when the spawning frame returns. `Task` has no `Wait` and no `Shoot`; nothing has to be done to observe a child.
+This means discarding an async call is not fire-and-forget: the call still runs to completion, and its result is waited for when the calling function returns. `Task` has no `Wait` and no `Shoot`; nothing has to be done to observe a child.
 
 ### defers and effects across a suspension
 
-A `defer` registered before an `await` still runs when the function eventually returns, no matter how many times the frame suspended in between. A suspended frame is a root: its locals, its `defer` entries, and everything those reach stay alive until the frame finishes.
+A `defer` registered before an `await` still runs when the function eventually returns, no matter how many times the function suspended in between. Locals, parameters and objects they reference stay alive until the function finishes.
 
 ### The event loop is not a thread pool
 
-Async execution is single-threaded and cooperative. Only one frame's bytecode runs at a time, and suspension happens only at `await`. Long synchronous work inside an async function therefore stalls every other task; the language provides no cancellation token or thread-offload primitive.
+Async execution is single-threaded and cooperative. Only one piece of managed code runs at a time, and a function suspends only at `await`. Long synchronous work inside an async function therefore stalls every other task; the language provides no cancellation token or thread-offload primitive.
+
+### Where the machinery lives
+
+The behavior above is implemented by the virtual machine and its event loop; see [The Virtual Machine](/implementation-details/virtual-machine) and [The Event Loop](/implementation-details/event-loop) if you want the internals.
 
 ## Examples
 
@@ -138,7 +146,7 @@ func Main() -> void
 42
 ```
 
-### An unawaited child is awaited when the frame returns
+### An unawaited child is awaited when the calling function returns
 
 ```csharp
 using stdio;
@@ -156,7 +164,7 @@ func Main() -> void
 }
 ```
 
-`Main` prints `2` and then returns; the frame return awaits the child, which prints `1`.
+`Main` prints `2` and then returns; the return waits for the child, which prints `1`. The child was started without `await`, and the parent still waits for it before returning.
 
 ```text
 2
@@ -223,7 +231,7 @@ func Main() -> void
 20
 ```
 
-### An unobserved child fault is rethrown on frame exit
+### An unobserved child fault is rethrown on return
 
 ```csharp
 using stdio;
@@ -284,18 +292,19 @@ released
 
 ## See also
 
-- [Tasks](/syntax/async/tasks) — `Task`, `Task<T>`, `Task.Delay`, `ContinueWith`, and `TaskCompletionSource<T>`.
-- [Cooperative Multitasking](/syntax/async/cooperative-multitasking) — the single-threaded execution model behind suspension.
-- [Deferred Execution](/syntax/control-flow/deferred-execution) — `defer` and how deferred work is drained when a frame exits.
-- [Lambda Expressions](/syntax/functional/lambda-expressions) — pipe lambdas, including the continuations passed to `ContinueWith`.
-- [The Event Loop](/implementation-details/event-loop) — the libuv loop that resumes suspended frames.
-- [The Virtual Machine](/implementation-details/virtual-machine) — call frames, the eval region, and resumption.
+- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.Delay`, `ContinueWith`, and `TaskCompletionSource<T>`.
+- [Await and Suspension](/syntax/async/await-and-state-machines): when `await` suspends, what survives, and how results and faults return.
+- [Cooperative Multitasking](/syntax/async/cooperative-multitasking): single-threaded execution, ordering, and structured concurrency.
+- [Deferred Execution](/syntax/control-flow/deferred-execution): `defer` and when deferred work runs.
+- [Lambda Expressions](/syntax/functional/lambda-expressions): pipe lambdas, including the continuations passed to `ContinueWith`.
+- [The Event Loop](/implementation-details/event-loop): how timers and resumptions are scheduled.
+- [The Virtual Machine](/implementation-details/virtual-machine): how suspended functions are stored and resumed.
 
 ## Source
 
 - `async` as a declaration modifier: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
 - The entry-point rule (`entry point 'Main' cannot be async`): [`ShardScript/src/compilation/ByteCodeEmitter.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter.cpp)
-- Frame suspension and resumption at `await`: [`ShardScript/src/runtime/VirtualMachine_Async.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine_Async.cpp)
-- `AsyncRuntime` (tasks, waiters, continuations, the event loop): [`ShardScript/include/shard/runtime/AsyncRuntime.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/runtime/AsyncRuntime.hpp)
-- `OpCode::AWAIT`: [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
+- Suspension and resumption at `await`: [`ShardScript/src/runtime/VirtualMachine_Async.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine_Async.cpp)
+- Tasks, waiters, continuations, and the event loop: [`ShardScript/include/shard/runtime/AsyncRuntime.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/runtime/AsyncRuntime.hpp)
+- `await` operation: [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
 - Tests: [`tests/async/basic_await.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/basic_await.shard), [`tests/async/auto_await.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/auto_await.shard), [`tests/async/non_async_await_helper.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/non_async_await_helper.shard), [`tests/async/abandoned_child.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/abandoned_child.shard)

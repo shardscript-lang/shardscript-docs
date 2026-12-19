@@ -1,40 +1,96 @@
 ---
 title: Community Showcase
-description: Projects and applications built by the community using ShardScript.
+description: Projects built by the ShardScript community, and the information required to submit one.
 ---
 
 ## Summary
 
-  The ShardScript community uses the language for game scripting, configuration, automation,
-  embedded logic, and more. This page highlights selected community projects.
+This page is reserved for third-party projects built with ShardScript 0.7.0: games and tools that
+embed the runtime, native libraries published outside `ShardScript.Framework`, and utilities written
+in ShardScript. **No community projects are listed yet.** This page describes the empty state, what
+qualifies, and exactly what a submitter must provide.
 
-## Featured projects
+## What problem it solves
 
-  PLACEHOLDER: Replace the cards below with real community projects. Each card should include the
-  project name, a short description, the author's name or organization, and a link to the source or
-  website.
+Readers want to see real uses of the language, and authors want a place to point prospective users.
+At the same time, the page must not contain invented or stale entries. Instead of placeholder
+cards, this page states that the list is empty and defines an auditable process for adding entries
+once real submissions arrive.
 
-<CardGroup cols={2}>
-  <Card title="PLACEHOLDER — Project name" icon="star">
-    PLACEHOLDER: Description of the project, what it does, and how ShardScript is used. Replace
-    this card with real content.
-  </Card>
+## How it works
 
-  <Card title="PLACEHOLDER — Project name" icon="star">
-    PLACEHOLDER: Description of the project, what it does, and how ShardScript is used. Replace
-    this card with real content.
-  </Card>
-</CardGroup>
+<Note>
+  The list is currently empty. No third-party project has been submitted and accepted. When
+  accepted entries exist, they will be listed below as a table with the project name, its public
+  link, the maintainer, how it uses ShardScript, and the ShardScript version it targets.
+</Note>
 
-## Submit your project
+An entry is accepted only if the project:
 
-  PLACEHOLDER: Explain the submission process. For example:
+- Is publicly reachable (source repository, release download, or website).
+- Builds or runs against ShardScript 0.7.0, or explicitly states the version it targets.
+- Uses the 0.7.0 language and native API surface: `struct` rather than `class`, `new(...)`
+  constructors, `->` properties, `FuncHandler = void(*)(FuncCallState&)` for native handlers, and
+  root-namespace `Task` / `Task<T>` rather than `using async;`.
+- Has a named maintainer and a stated license.
 
-  - Open a pull request adding a card to this page.
-  - Open a discussion or issue with the project name, description, and link.
-  - Contact the maintainers through a specific channel.
+Projects that only target 0.5 or 0.6 are not listed until they publish a 0.7.0-compatible release.
+Mentioning a project here is a directory listing, not a code review or endorsement.
 
-## See also
+## Key ideas
 
-  - [`Official Projects`](/related-projects/official-projects) — tools and libraries maintained by the ShardScript team.
-  - [`Your First Shard-C++ Library`](/library-building/tutorials/your-first-shard-cpp-library) — build a library that can be used by community projects.
+### What the submitted information must include
+
+Every submission must provide each of the following. Incomplete submissions are returned with a
+comment listing the missing fields.
+
+| Field | Required | Details |
+| --- | --- | --- |
+| Project name | Yes | The name users will recognise; no marketing taglines. |
+| Public URL | Yes | Repository or download page. The page links out and does not mirror code. |
+| Maintainer | Yes | Name or handle to credit, plus a public contact route (issue tracker or profile). |
+| Description | Yes | One paragraph: what the project does and who it is for. |
+| How it uses ShardScript | Yes | One of: embeds the runtime library; ships a native library loaded by `shard`; is a script or tool written in ShardScript; or is host tooling. |
+| ShardScript version | Yes | The release the project targets. Current release is 0.7.0. |
+| License | Yes | SPDX identifier or a link to the license file. |
+| Usage snippet | Optional | A short ShardScript or C++ example. It must follow the 0.7.0 syntax rules if included. |
+
+### How to submit
+
+1. Check the list above; an accepted entry needs every required field.
+2. Confirm the project builds or runs against release 0.7.0 and that any linked documentation
+   describes the current API rather than the 0.5 or 0.6 surface.
+3. Open a pull request or issue against the documentation repository,
+   [`Rikitav/shardscript-docs`](https://github.com/Rikitav/shardscript-docs). The file is
+   `related-projects/community-showcase.mdx`, and the page is already present in `docs.json`, so
+   no navigation change is needed.
+4. Include the fields from the table above in the request. For a pull request, add the row to the
+   project table and keep the existing section order: Summary, empty-state or project table, this
+   submission guide, then Related articles.
+5. In the request, state which section of the project the reviewers can inspect to verify the
+   ShardScript usage (for example the code that registers `ShardLib_GetMetadata` and
+   `ShardLib_EntryPoint`, or the script entry point `Main`).
+
+Reviewers verify that the link resolves, that the submitted details match what the project
+contains, and that examples do not use removed 0.5 or 0.6 constructs. Accepted entries are added as
+rows to the project table; the empty-state note is removed once at least one row exists.
+
+## When to use / When not to use
+
+Use this page when you want to:
+
+- Submit a project that uses ShardScript 0.7.0.
+- Check what information an entry needs before opening a pull request.
+
+Do not use it to report bugs in third-party projects, request features from them, or advertise
+unreleased work. Official components are covered on
+[Official Projects](/related-projects/official-projects), and library authoring is covered under
+`/library-building`.
+
+## Related articles
+
+- [Official Projects](/related-projects/official-projects): the maintained components shipped with ShardScript.
+- [Related Projects](/related-projects/index): overview of how the repositories fit together.
+- [Your First Shard-C++ Library](/library-building/tutorials/your-first-shard-cpp-library): build a native library from scratch.
+- [Native Library Overview](/library-building/concepts/native-library-overview): what makes a shared library a ShardScript native library.
+- [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules): lifetime rules a native library must follow.

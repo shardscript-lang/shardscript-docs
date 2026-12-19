@@ -1,15 +1,15 @@
 ---
 title: Generic Constraints
-description: The where clause in ShardScript v0.7.0 — constraining type parameters to interfaces or structs, ordering rules, member access through a constraint, and primitive conformance to IHashable and IComparable<T>.
+description: "The where clause in ShardScript v0.7.0: constraining type parameters to interfaces or structs, ordering rules, member access through a constraint, and primitive conformance to IHashable and IComparable<T>."
 ---
 
 ## Summary
 
-A `where` clause restricts a generic type parameter to type arguments that satisfy a list of constraint types. The constraint gives the compiler enough information to resolve member access on values whose declared type is the type parameter. Constraints name `struct` or `interface` types; there is no `class` in ShardScript.
+A `where` clause restricts a generic type parameter to type arguments that satisfy a list of constraint types. The constraint tells the compiler which members are available on a value whose declared type is the type parameter. Constraints name `struct` or `interface` types; there is no `class` in ShardScript.
 
 ## Syntax
 
-A `where` clause names one type parameter, a colon, and one or more constraint types separated by commas. On a `struct` or `interface`, it is written after the type-parameter list and **before** any interface list:
+A `where` clause names one type parameter, a colon, and one or more constraint types separated by commas. On a `struct` or `interface`, it is written after the type-parameter list and before any interface list:
 
 ```csharp
 struct Holder<T> where T : INameable
@@ -43,9 +43,9 @@ func Describe<T>(item: T) -> string where T : INameable, ICountable
 
 ## Parameters / Arguments
 
-- **Type parameter** — The identifier declared by the enclosing generic declaration, for example `T`. Each `where` clause names exactly one parameter; several parameters require several clauses.
-- **Constraint type** — An `interface` or `struct` type that the type argument must satisfy. A constraint type may itself be generic, as in `IComparable<T>`, where the constraint's own argument refers to the parameter being constrained.
-- **Multiple constraints** — A single parameter may require several constraint types separated by commas. The type argument must satisfy every constraint.
+- **Type parameter.** The identifier declared by the enclosing generic declaration, for example `T`. Each `where` clause names exactly one parameter; several parameters require several clauses.
+- **Constraint type.** An `interface` or `struct` type that the type argument must satisfy. A constraint type may itself be generic, as in `IComparable<T>`, where the constraint's own argument refers to the parameter being constrained.
+- **Multiple constraints.** A single parameter may require several constraint types separated by commas. The type argument must satisfy every constraint.
 
 ## Returns
 
@@ -53,22 +53,22 @@ A `where` clause produces no value. It is a compile-time requirement checked whe
 
 ## Exceptions / Errors
 
-- **Constraint violation** — A type argument that does not satisfy every constraint is rejected at the instantiation or call site.
-- **Unknown type parameter** — A `where` clause that names an identifier which is not a declared type parameter of the same declaration reports `Type parameter '<name>' not found`.
-- **Unresolvable constraint type** — A constraint that does not resolve to a usable type reports `Could not resolve constraint type for type parameter '<name>'`.
-- **Missing constraint type** — A colon with no constraint types after it is a syntax error; at least one constraint type is required.
-- **Unsupported constraint kinds** — Special constraint keywords such as `class`, `struct`, or `new()` are not part of the language; constraints are ordinary type names.
-- **Operators cannot be constrained** — Operators cannot declare generic type parameters at all (`Operators cannot declare generic type parameters`), so they never carry a `where` clause.
+- **Constraint violation.** A type argument that does not satisfy every constraint is rejected at the instantiation or call site.
+- **Unknown type parameter.** A `where` clause that names an identifier which is not a declared type parameter of the same declaration reports `Type parameter '<name>' not found`.
+- **Unresolvable constraint type.** A constraint that does not resolve to a usable type reports `Could not resolve constraint type for type parameter '<name>'`.
+- **Missing constraint type.** A colon with no constraint types after it is a syntax error; at least one constraint type is required.
+- **Unsupported constraint kinds.** Special constraint keywords such as `class`, `struct`, or `new()` are not part of the language; constraints are ordinary type names.
+- **Operators cannot be constrained.** Operators cannot declare generic type parameters at all (`Operators cannot declare generic type parameters`), so they cannot carry a `where` clause.
 
 ## Remarks
 
-**Where the clause goes.** For a `struct` or `interface`, the order is: type-parameter list, then `where` clauses, then the optional `:` interface list. Writing the constraint list after the interface list is a parse error. For a `func`, the order is: type-parameter list, parameter list, `->` return type, then `where` clauses.
+**Where the clause goes.** For a `struct` or `interface`, the order is: type-parameter list, then `where` clauses, then the optional `:` interface list. Writing the constraint list after the interface list is a parse error. For a `func`, the order is the type-parameter list, the parameter list, the `->` return type, then the `where` clauses.
 
 **What may be constrained.** The type parameter must be declared by the same generic declaration. Constraint types resolve like any other type name, so the usual `using` directives and scope rules apply. In practice constraints are interfaces (or interface constructions such as `IComparable<T>`); a concrete `struct` type is also a valid constraint.
 
 **Member access through a constraint.** Inside the declaration body, member lookup on a value of type `T` resolves against the constraint. Without a constraint, member access on `T` is rejected. So `func HashOf<T>(value: T) -> int where T : IHashable` may call `value.GetHashCode()`, while the same call without the constraint does not bind.
 
-**Delegates parse but do not enforce.** A `where` clause is accepted syntactically on a delegate declaration, after the return type, but it is currently not bound or enforced. Write constraints on the types and functions that use the delegate instead of relying on a delegate-level clause.
+**Delegates parse but do not enforce.** A `where` clause is accepted on a delegate declaration, after the return type, but it is currently not checked. Write constraints on the types and functions that use the delegate instead of relying on a delegate-level clause.
 
 **Built-in interfaces.** Two interfaces in the root namespace are intended for use as constraints:
 
@@ -79,7 +79,7 @@ A `where` clause produces no value. It is a compile-time requirement checked whe
 
 **Primitive conformance.** The primitive types `bool`, `int`, `float`, `char`, `byte`, `nint`, and `string` satisfy both `IHashable` and `IComparable<T>` for their own type. That makes `HashOf(42)`, `HashOf("abc")`, and `CompareOf(1.5, 2.5)` valid calls of the generic functions shown above, and it is why such primitives can be used where a hashable or comparable argument is required. A user-defined `struct` that does not implement these interfaces cannot be used as the corresponding type argument.
 
-**Equals.** A root-namespace function `Equals(left, right)` compares values using the same machinery, and is also reachable as a method-style extension on individual values.
+**Equals.** A root-namespace function `Equals(left, right)` reports whether two values are equal by calling `CompareTo`, and is also reachable as a method-style extension on individual values.
 
 ## Examples
 
@@ -294,10 +294,10 @@ func Main() -> void
 
 ## See also
 
-- [Generic Types](/syntax/object-oriented/generics) — Declaring and instantiating generic structs, interfaces, delegates, and functions.
-- [Interfaces](/syntax/object-oriented/interfaces) — Contracts, including `IHashable`, `IComparable<T>`, and `IIndexable<T>`.
-- [Structs](/syntax/object-oriented/structs) — Where a `where` clause is placed on a type declaration.
-- [Functions and Delegates](/syntax/functional/functions-and-delegates) — Function and delegate declarations that accept `where` clauses.
+- [Generic Types](/syntax/object-oriented/generics): Declaring and instantiating generic structs, interfaces, delegates and functions.
+- [Interfaces](/syntax/object-oriented/interfaces): Contracts, including `IHashable`, `IComparable<T>`, and `IIndexable<T>`.
+- [Structs](/syntax/object-oriented/structs): Where a `where` clause is placed on a type declaration.
+- [Functions and Delegates](/syntax/functional/functions-and-delegates): Function and delegate declarations that accept `where` clauses.
 
 ## Source
 

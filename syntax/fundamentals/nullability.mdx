@@ -1,11 +1,11 @@
 ---
 title: Nullability
-description: Nullable types in ShardScript: T?, nil, the ?? operator, lifted operators, nullable casts, default values, nullable generics, and flow-sensitive null narrowing.
+description: "Nullable types in ShardScript: T?, nil, the ?? operator, lifted operators, nullable casts, default values, nullable generics, and flow-sensitive null narrowing."
 ---
 
 ## Summary
 
-Types in ShardScript are non-nullable by default. A type annotation may be suffixed with `?` to form a nullable type (`T?`) that can hold either a `T` value or `nil`. Nullable values are checked by a dedicated semantic pass, so a use that has not been proven non-null is a compile error rather than a null dereference.
+Types in ShardScript are non-nullable by default. A type annotation may be suffixed with `?` to form a nullable type (`T?`) that can hold either a `T` value or `nil`. Nullable values are checked at compile time, so a use that has not been proven non-null is a compile error rather than a null dereference.
 
 ## Syntax
 
@@ -47,7 +47,7 @@ The right operand of `??` may be the null literal, another nullable value with t
 | `left ?? right` | The underlying `T` when `right` is a value assignable to `T`; otherwise `T?`. |
 | Lifted arithmetic and bit operators | Nullable of the shared underlying type. If either operand is null, the result is `nil`. |
 | Lifted `<` `<=` `>` `>=` | `bool`. A comparison involving `nil` is `false`. |
-| `==` / `!=` | `bool`. Two nulls are equal; one null is never equal to a value. |
+| `==` / `!=` | `bool`. Two nulls are equal; a null and a value are not. |
 | `expr as T?` | The target nullable type. |
 | `default(T)` | The default value of `T`: zero for numeric and `bool` values, `nil` for a nullable `T`, and a fresh instance for a struct type. |
 
@@ -75,23 +75,23 @@ Every entry below is a compile-time error unless stated otherwise.
 There are no `Value`, `HasValue`, or `Some` members on a nullable type. Unwrap a value with a `!= null` check, a `??` fallback, or a nullable cast.
 </Info>
 
-At run time, the virtual machine backs every unwrap with a non-null assertion. If a null payload ever reaches it, the VM raises a `RuntimeException` whose message is `InvalidOperationException: nullable value is null`. Well-analyzed code cannot reach that path.
+At run time, unwrapping a null value raises a `RuntimeException` whose message is `InvalidOperationException: nullable value is null`; code that passes the compile-time null checks cannot reach that path.
 
 ## Remarks
 
-**Non-nullable by default.** `string`, `int[]`, a struct instance, an interface reference, and a delegate cannot be `nil`. Only a `T?` binding can. The compiler records a wrap conversion when a `T` value enters a `T?`, and a checked unwrap when a `T?` value is used as a `T`.
+**Non-nullable by default.** `string`, `int[]`, a struct instance, an interface reference, and a delegate cannot be `nil`. Only a `T?` binding can. A `T` value is accepted wherever a `T?` is expected, and using a `T?` value as a `T` requires proof that it is not null.
 
 **Nullable types do not nest.** `T?` where `T` is already nullable is the same type, not a `(T?)?`. Repeating `?` in source is a compile error.
 
-**No nullable widening between value types.** A nullable may widen to a nullable interface or to another nullable reference whose underlying type is assignable, because both keep a reference. Value types do not convert: `int?` is not assignable to `float?`, even though `int` widens to `float`.
+**No nullable widening between value types.** A nullable may widen to a nullable interface or to another nullable reference whose underlying type is assignable, because both keep a reference. Value types do not convert: `int?` is not assignable to `float?`, though `int` widens to `float`.
 
 **Nullable interface widening.** A `Struct?` may be assigned to an `Interface?` when the struct implements that interface, which re-tags the same wrapper. This is the nullable mirror of ordinary interface assignment.
 
 **Lifted operators follow the underlying type.** The compiler lifts arithmetic, bit, and relational operators over nullable value types when both sides share one underlying type. The result is nullable for arithmetic and bit operators and `bool` for relational ones. Equality and inequality compare a nullable with a nullable, a nullable with a value, or a nullable with the null literal. `and` / `or` are not lifted: nullable `bool` values are not conditions.
 
-**Nullable casts.** `expr as T?` accepts a value that already has the target type, the null literal, a value whose type is exactly the underlying type, or a reference-shaped type assignable to the underlying type — which is what lets a `Struct?` widen to an `Interface?`. It performs no conversion between underlying value types, so `1 as float?` is rejected while `4 as int?`, `label as IPrintable?`, and `wrapped as Label?` are accepted.
+**Nullable casts.** `expr as T?` accepts a value that already has the target type, the null literal, a value whose type is exactly the underlying type, or a reference-shaped type assignable to the underlying type, which is what lets a `Struct?` widen to an `Interface?`. It performs no conversion between underlying value types, so `1 as float?` is rejected while `4 as int?`, `label as IPrintable?`, and `wrapped as Label?` are accepted.
 
-**`default` and `default(T)`.** `default` takes its type from context; `default(T)` states it. For a primitive it produces zero, for a nullable it produces `nil`, and for a struct it allocates an instance and runs the struct's parameterless constructor when one exists — including the implicit constructor that the compiler synthesizes to run field initializers. A struct that declares only parameterized constructors yields an instance whose fields are zero, because no parameterless constructor is selected. `default` is unavailable for types that have no zero form: `string`, `T[]`, interfaces, delegates, and bare type parameters.
+**`default` and `default(T)`.** `default` takes its type from context; `default(T)` states it. For a primitive it produces zero, for a nullable it produces `nil`, and for a struct it creates an instance and runs the struct's parameterless constructor when one exists, including the implicit constructor that runs field initializers. A struct that declares only parameterized constructors yields an instance whose fields are zero, because no parameterless constructor is selected. `default` is unavailable for types that have no zero form: `string`, `T[]`, interfaces, delegates, and bare type parameters.
 
 **Nullable generics.** A generic declaration may use `T?` for any type parameter, and a nullable type argument is allowed with it:
 
@@ -109,7 +109,7 @@ func Maybe<T>(value: T?) -> T?
 
 `Crate<int>` holds an `int?`, and the `T?` field of `Crate<int?>` also collapses to `int?` because nullability does not nest. The two generic constructions remain distinct types. `default(T)` stays unavailable for an unconstrained type parameter.
 
-**Flow-sensitive narrowing.** The `NullableFlowAnalyzer` pass runs after binding and before the pragmatic phase. It tracks a null state — definitely null, maybe null, or not null — per *path*: a local or parameter, or a member chain read from one (`outer.Part.Item`). Narrowing applies to locals, parameters, fields, static fields, and properties whose body reads a tracked path.
+**Flow-sensitive narrowing.** A nullable value has a null state (definitely null, maybe null, or not null) tracked per *path*: a local or parameter, or a member chain read from one (`outer.Part.Item`). Narrowing applies to locals, parameters, fields, static fields, and properties whose body reads a tracked path.
 
 - A nullable local or parameter is known non-null from the point of its non-null initializer until something assigns it.
 - `if (x == null) { return; }` (or `throw`, `break`, `continue`) makes `x` definitely non-null for the rest of the enclosing block.
@@ -119,10 +119,10 @@ func Maybe<T>(value: T?) -> T?
 - A member path is narrowed by checking it directly, and a property whose getter reads that path inherits the fact.
 - Assigning to a path discards every fact recorded for paths below it, and assigning `null` records a definite null for that path.
 - A method call or an `await` invalidates all member-path facts, because the callee or another task may mutate a reachable field. Facts about bare locals and parameters are unaffected.
-- Inside a loop, facts about any path the loop body assigns are discarded before the body is analyzed, so a null check performed before the loop does not carry into a body that reassigns the value.
-- A `defer` body is analyzed as if it ran at scope exit, using the state after the last statement of the scope, in reverse registration order.
+- Inside a loop, facts about any path the loop body assigns are discarded before the body is checked, so a null check performed before the loop does not carry into a body that reassigns the value.
+- A `defer` body is checked as if it ran at scope exit, using the state after the last statement of the scope, in reverse registration order.
 
-The analyzer reports an unproven use as `cannot prove that this nullable value is non-null; check for null or use ??`, and a use it can prove null as `nullable value is always null here`.
+The compiler reports an unproven use as `cannot prove that this nullable value is non-null; check for null or use ??`, and a use it can prove null as `nullable value is always null here`.
 
 ## Examples
 
@@ -396,19 +396,19 @@ true
 ```
 
 <Warning>
-The standard framework libraries — collections, LINQ, streams, filesystem, math, HTTP, sockets — are not documented yet. Nothing on this page depends on them.
+The standard framework libraries (collections, LINQ, streams, filesystem, math, HTTP, sockets) are not documented yet. Nothing on this page depends on them.
 </Warning>
 
 ## See also
 
-- [Variables and Types](/syntax/fundamentals/variables-and-types) — declaration forms, lexical scoping, and the type vocabulary.
-- [Type Inference](/syntax/fundamentals/type-inference) — how `:=` resolves a type, and why `:= null` is rejected.
-- [Operators](/syntax/fundamentals/operators) — assignment, `??`, comparisons, and compound assignment.
-- [Conditionals](/syntax/control-flow/conditionals) — the conditions that drive narrowing, including `unless` and `if` expressions.
-- [Generics](/syntax/object-oriented/generics) — type parameters used as `T?`.
-- [Deferred Execution](/syntax/control-flow/deferred-execution) — why a `defer` body sees scope-exit state.
-- [Compiler Pipeline](/implementation-details/compiler-pipeline) — where `NullableFlowAnalyzer` sits among the semantic passes.
-- [Garbage Collection](/syntax/resource-management/garbage-collection) — how nullable references participate in deferred reference counting.
+- [Variables and Types](/syntax/fundamentals/variables-and-types): declaration forms, lexical scoping, and the type vocabulary.
+- [Type Inference](/syntax/fundamentals/type-inference): how `:=` resolves a type, and why `:= null` is rejected.
+- [Operators](/syntax/fundamentals/operators): assignment, `??`, comparisons, and compound assignment.
+- [Conditionals](/syntax/control-flow/conditionals): the conditions that drive narrowing, including `unless` and `if` expressions.
+- [Generics](/syntax/object-oriented/generics): type parameters used as `T?`.
+- [Deferred Execution](/syntax/control-flow/deferred-execution): why a `defer` body sees scope-exit state.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline): how compilation checks and narrows nullable values.
+- [Garbage Collection](/syntax/resource-management/garbage-collection): when a nullable reference's value is reclaimed.
 
 ## Source
 

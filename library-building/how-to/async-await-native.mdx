@@ -1,337 +1,284 @@
 ---
-title: Async / Await in Native Libraries
+title: Async and Await in Native Libraries
+description: Expose native operations as awaitable tasks through AsyncFuncCallState, AsyncToken, the event loop, and NativeAsyncResource.
 ---
 
-ShardScript&apos;s `async` and `await` keywords work on any object
-  that exposes the async-state trait, including objects built by native C++ libraries. The runtime provides
-  helpers in `shard/runtime/NativeAsync.hpp` so a native library can produce
-  `async.Task` and `async.ValueTask<T>` without writing a
-  state machine by hand. This guide shows how to use `DoAsync`,
-  `DoValueTask`, the completed and faulted shortcuts, and the event-loop rules that keep
-  the VM safe.
+An `async func` in ShardScript suspends at `await` and resumes when its task settles. A native library produces a task the same way: register the member with `set_async_handler`, keep the unwrapped result type, and settle the task through `AsyncFuncCallState`.
+
+This guide wraps synchronous work with `complete_sync`, defers to a libuv timer with `AsyncToken` and `EventLoop::schedule_timer`, keeps a borrowed argument alive across the wait, and owns shared native state with `NativeAsyncResource` and `AsyncMutex`.
 
 ## Prerequisites
 
-  - A working native-library project that links against the ShardScript runtime shared library and includes  `ShardScript/include`.
-  - The async helper header `<shard/runtime/NativeAsync.hpp>` (included transitively by `<ShardScript.hpp>`).
-  - Familiarity with the callback contract described in  `library-building/native-library-overview`: every native callback receives a  `CallState&` and returns an `ObjectInstance*`.
-  - A ShardScript interpreter that loads your shared library with the `-l` flag.
+- A native library project linked against the ShardScript runtime, with `ShardLib_GetMetadata` and `ShardLib_EntryPoint` exported; see [Library Build Setup](/library-building/how-to/library-build-setup).
+- `#include <ShardScript.hpp>` before any platform header. The umbrella header provides `AsyncFuncCallState`, `AsyncToken`, `EventLoop`, `NativeAsyncResource`, `AsyncMutex`, `Heaped` and `ArrayView`.
+- Familiarity with synchronous handlers in [Reading Arguments](/library-building/how-to/reading-arguments) and object lifetime in [Working with Objects](/library-building/how-to/working-with-objects).
+- A consumer script run with the interpreter; async needs no extra import, because `Task`, `Task<T>` and `Task.Delay` live in the root namespace.
+- If the library calls libuv directly, build against the same libuv the engine uses (`USING_UV_SHARED`). A second libuv copy creates a loop the VM does not pump.
 
 ## Goal
 
-  Expose native methods that return awaitable tasks from a C++ shared library. The consumer code in ShardScript
-  should be able to call the methods with `await` exactly as if they were written in the
-  language.
+Build a library `shard.asyncdemo` with three async members in the `asyncdemo` namespace:
+
+- `double_it(value: int) -> int`, completed from a synchronous handler.
+- `measure_after(buffer: int[], milliseconds: int) -> int`, completed by an event-loop timer while holding the array alive.
+- `fail_always() -> void`, faulted with a `RuntimeException`.
+
+ShardScript callers see `Task<int>`, `Task<int>` and `Task` respectively.
 
 ## Step-by-Step Instructions
 
-  **1. Create the library skeleton.**
+### 1. Register async members with their unwrapped result type
 
-  Include the umbrella header and the library macros, then export the two required C-linkage entry points. The
-  example below registers a namespace called `native_async`.
+`set_async_handler` records the callback, sets the native-async calling convention and marks the method async. The declared return type is what the operation produces, not the task: register `int`, and callers receive `Task<int>`; register `void`, and callers receive `Task`. Use the ordinary typed getters inside the handler.
 
-// native_async.cpp
 ```cpp
 #include <ShardScript.hpp>
 
+#include <memory>
+#include <mutex>
+
 using namespace shard;
 
-SHARDLIB_GETMETADATA
+namespace
 {
-    lib.Name        = L"shard.nativeasync";
-    lib.Description = L"Native async/await helpers";
-    lib.Version     = L"1.0.0";
-}
+    StructSymbol* g_intType = nullptr;
+    StructSymbol* g_intArrayType = nullptr;
+    StructSymbol* g_voidType = nullptr;
 
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> ns(context, L"native_async");
-
-    // Register methods here as the steps progress.
-    (void)ns;
-}
-```
-
-  **2. Return a plain `async.Task` with `DoAsync`.**
-
-  `shard::DoAsync` creates a pending `async.Task`, passes an
-  `AsyncScope` to your work lambda, and returns the task object. Call
-  `async.Complete()` when the operation finishes, or `async.Fail(...)`
-  when it errors.
-
-// native_async.cpp
-```cpp
-static ObjectInstance* NativeAsync_Delay(const CallState& context) noexcept
-{
-    std::int64_t milliseconds = context.Args[0]->AsInteger();
-
-    return shard::DoAsync(context, [milliseconds](shard::AsyncScope async)
+    void double_it(FuncCallState& state)
     {
-        async.Delay(milliseconds, [async]() mutable
-        {
-            async.Complete();
-        });
-    });
-}
-```
+        state.set_return_integer(state.get_integer_argument(0) * 2);
+    }
 
-// native_async.cpp
-```cpp
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> ns(context, L"native_async");
-
-    ns.AddMethod(L"Delay", CLASS_TASK, LINK_STATIC, ACS_PUBLIC)
-        .AddParameter(L"milliseconds", TYPE_INT)
-        .SetCallback(&NativeAsync_Delay);
-}
-```
-
-  **3. Return a valued task with `DoValueTask`.**
-
-  `shard::DoValueTask<T>` produces an
-  `async.ValueTask<T>`. Register the method with the generic return type built from
-  `CLASS_VALUETASK` and a `SymbolFactory`.
-
-// native_async.cpp
-```cpp
-static ObjectInstance* NativeAsync_ReadNumberAsync(const CallState& context) noexcept
-{
-    std::int64_t value = context.Args[0]->AsInteger();
-    std::int64_t delayMs = context.Args[1]->AsInteger();
-
-    return shard::DoValueTask<std::int64_t>(context, [value, delayMs](shard::AsyncValueScope<std::int64_t> async)
+    void double_it_async(AsyncFuncCallState& state)
     {
-        async.Delay(delayMs, [async, value]() mutable
-        {
-            async.Complete(value);
-        });
-    });
-}
-```
+        // Runs the synchronous handler with the same argument list, then settles the task
+        // with its return value or with the exception the handler raised.
+        state.complete_sync(&double_it);
+    }
 
-// native_async.cpp
-```cpp
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> ns(context, L"native_async");
-    SymbolFactory factory(context.GetSemanticModel().Table.get());
-
-    GenericTypeSymbol* valueTaskOfInt = factory.GenericType(CLASS_VALUETASK, { { L"T", TYPE_INT } });
-
-    ns.AddMethod(L"ReadNumberAsync", valueTaskOfInt, LINK_STATIC, ACS_PUBLIC)
-        .AddParameter(L"value", TYPE_INT)
-        .AddParameter(L"delayMs", TYPE_INT)
-        .SetCallback(&NativeAsync_ReadNumberAsync);
-}
-```
-
-  **4. Use completed and faulted shortcuts for synchronous outcomes.**
-
-  When the result is already known, avoid scheduling a callback. Return a task that is already in the completed
-  or faulted state.
-
-// native_async.cpp
-```cpp
-static ObjectInstance* NativeAsync_AlreadyDone(const CallState& context) noexcept
-{
-    (void)context;
-    return shard::CompletedTask(context);
-}
-
-static ObjectInstance* NativeAsync_AlwaysFails(const CallState& context) noexcept
-{
-    return shard::FaultedTask(context, L"native async fault");
-}
-
-static ObjectInstance* NativeAsync_AlreadyHasValue(const CallState& context) noexcept
-{
-    (void)context;
-    return shard::CompletedValueTask<std::int64_t>(context, 42);
-}
-```
-
-  **5. Move blocking work off the event-loop thread.**
-
-  The VM runs async continuations on the `ApplicationDomain`&apos;s event-loop thread.
-  Never block that thread with synchronous I/O or heavy computation. Use
-  `async.RunOnThreadPool` to run work on a pool thread and marshal the callback back to
-  the loop thread.
-
-// native_async.cpp
-```cpp
-static ObjectInstance* NativeAsync_ComputeOffLoop(const CallState& context) noexcept
-{
-    std::int64_t input = context.Args[0]->AsInteger();
-
-    return shard::DoValueTask<std::int64_t>(context, [input](shard::AsyncValueScope<std::int64_t> async)
+    void fail_always_async(AsyncFuncCallState& state)
     {
-        async.RunOnThreadPool(
-            [input]()
-            {
-                // Heavy work happens on a thread-pool thread, not the event loop.
-                (void)input;
-            },
-            [async, input]() mutable
-            {
-                // This callback runs on the event-loop thread, so it is safe to complete the task.
-                async.Complete(input * input);
-            });
-    });
+        state.fail(L"InvalidOperationException: fail_always always fails");
+    }
+}
+
+SHARDLIB_GETMETADATA(lib)
+{
+    lib.Name = L"shard.asyncdemo";
+    lib.Description = L"Asynchronous native operations for ShardScript";
+    lib.Version = L"1.0.0";
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    g_intType = table.get_integer_primitive();
+    g_intArrayType = table.find_or_create_array_type(g_intType);
+    g_voidType = table.get_void_primitive();
+
+    SymbolBuilder<NamespaceSymbol> demo(context, L"asyncdemo");
+
+    demo.add_method(L"double_it", g_intType, LINK_STATIC)
+        .add_parameter(L"value", g_intType, ESC_BORROW)
+        .set_async_handler(&double_it_async);
+
+    demo.add_method(L"fail_always", g_voidType, LINK_STATIC)
+        .set_async_handler(&fail_always_async);
 }
 ```
 
 <Info>
-Always complete or fault tasks on the owning `ApplicationDomain`&apos;s event-loop
-  thread. Calling `Complete`, `Fail`, or
-  `ResumeContinuation` from a raw worker thread without marshalling can corrupt VM state.
+`complete_sync` takes a `FuncHandler`, not an `AsyncFuncHandler`. The engine invokes it with the async frame's arguments, so an instance async member passes the receiver at index `0` exactly as a synchronous handler would.
 </Info>
 
-  **6. Manipulate tasks manually when the helpers are not enough.**
+### 2. Defer the task and settle it from the event loop
 
-  For operations with complex lifecycles, allocate a `ValueTask<T>` directly, set
-  its state fields, store the result, and resume awaiters with
-  `ResumeContinuation`.
+When the operation finishes later, call `state.defer()`. It returns an `AsyncToken` that owns the task state: exactly one of `complete(...)` or `fail(...)` must settle it. The token is move-only, so store it in the operation object rather than copying it.
 
-// native_async.cpp
 ```cpp
-static ObjectInstance* NativeAsync_ManualValueTask(const CallState& context) noexcept
+namespace
 {
-    ObjectInstance* task = context.Collector.AllocateGeneric(CLASS_VALUETASK, { TYPE_INT });
-
-    // Start in the pending state so awaiters register a continuation.
-    SetTaskState(task, CLASS_VALUETASK_StateField, AsyncState::PENDING, context.Collector);
-
-    // Schedule completion later; in real code this would come from an OS callback or thread-pool result.
-    shard::AsyncScope placeholder;
-    placeholder.Delay(100, [task]() mutable
+    struct MeasureOp
     {
-        (void)task;
-        // On the event-loop thread, promote to completed and resume awaiters.
-        // SetTaskState(task, CLASS_VALUETASK_StateField, AsyncState::COMPLETED, gc);
-        // task->SetField(CLASS_VALUETASK_ResultField->SlotIndex, result);
-        // ResumeContinuation(task, CLASS_VALUETASK_ContinuationField, TRAIT_ASYNCSTATE_MoveNext, domain);
-    });
+        AsyncToken token;
+        Heaped<ObjectInstance> buffer;
 
-    return task;
+        // Heaped promotes the argument to a counted heap reference, so the array
+        // survives for as long as the operation object holds it.
+        explicit MeasureOp(ObjectInstance value)
+            : buffer(value) { }
+    };
+
+    void measure_elapsed(void* context)
+    {
+        MeasureOp* op = static_cast<MeasureOp*>(context);
+
+        std::int64_t length = ArrayView(op->buffer.raw()).length();
+        op->token.complete(length);
+
+        delete op;
+    }
+
+    void measure_after_async(AsyncFuncCallState& state)
+    {
+        ObjectInstance buffer = state.get_argument(0);
+        if (buffer.is_null())
+        {
+            state.fail(L"ArgumentNullException: buffer cannot be null.");
+            return;
+        }
+
+        std::int64_t milliseconds = state.get_integer_argument(1);
+        if (milliseconds < 0)
+        {
+            state.fail(L"ArgumentOutOfRangeException: milliseconds cannot be negative.");
+            return;
+        }
+
+        MeasureOp* op = new MeasureOp(buffer);
+        op->token = state.defer();
+
+        EventLoop& loop = state.get_vm().get_async().get_event_loop();
+        loop.schedule_timer(static_cast<std::uint64_t>(milliseconds), &measure_elapsed, op);
+    }
 }
 ```
 
-<Warning>
-Manual task state changes must happen on the event-loop thread and must use a stable GC reference for the
-  task. Pin any borrowed arguments with `ObjectRef` if they outlive the synchronous
-  callback.
+Register it with the array type:
+
+```cpp
+demo.add_method(L"measure_after", g_intType, LINK_STATIC)
+    .add_parameter(L"buffer", g_intArrayType, ESC_BORROW)
+    .add_parameter(L"milliseconds", g_intType, ESC_BORROW)
+    .set_async_handler(&measure_after_async);
+```
+
+<Warning title="Timer callbacks and managed code">
+`EventLoop::schedule_timer` invokes the callback on the loop thread, and the callback must not execute managed code. Settle the `AsyncToken` and return; the VM resumes the awaiting frames itself. Do not call into script functions, allocate managed objects, or pump the loop from the timer callback.
 </Warning>
 
-## Verification
+<Note>
+`AsyncToken` owns the pending task state. Destroying it without calling `complete` or `fail` settles the task as a fault with the message `Asynchronous operation was abandoned`, which is what a cancelled or discarded operation reports to the awaiter.
+</Note>
 
-  Build the shared library with a normal CMake target. The example below assumes the ShardScript runtime library
-  and headers are next to the project directory; adjust `SHARDSCRIPT_ROOT` to match your
-  layout.
+For a libuv operation that is not a timer, keep the engine's loop rather than creating one: `static_cast<uv_loop_t*>(state.get_vm().get_async().get_event_loop().get_native_loop())`. The libuv callback runs on the same loop thread, so it may settle the `AsyncToken` directly; a loop owned by the library would run outside the VM and could not resume managed frames.
 
-// CMakeLists.txt
-```cmake
-cmake_minimum_required(VERSION 3.20)
-project(NativeAsync CXX)
+### 3. Keep long-lived native state with NativeAsyncResource
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+A native handle, buffer or queue that must outlive an individual call belongs to the VM. Derive from `NativeAsyncResource` and hand ownership to `AsyncRuntime::add_resource`; the runtime destroys the resource with the VM, so library teardown cannot leave a dangling callback context.
 
-set(SHARDSCRIPT_ROOT "\${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
-    CACHE PATH "Root of the ShardScript repository or install prefix")
+```cpp
+namespace
+{
+    struct WatchState : public NativeAsyncResource
+    {
+        AsyncMutex mutex;
+        std::int64_t calls = 0;
+    };
 
-find_library(SHARDSCRIPT_LIB
-    NAMES ShardScript libShardScript
-    PATHS
-        "\${SHARDSCRIPT_ROOT}/build/bin"
-        "\${SHARDSCRIPT_ROOT}/build/bin/Release"
-        "\${SHARDSCRIPT_ROOT}/lib"
-    NO_DEFAULT_PATH
-    REQUIRED
-)
+    WatchState* g_watch = nullptr;
 
-add_library(native_async SHARED native_async.cpp)
+    void ensure_watch(AsyncFuncCallState& state)
+    {
+        if (g_watch != nullptr)
+        {
+            return;
+        }
 
-set_target_properties(native_async PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
-    RUNTIME_OUTPUT_DIRECTORY "\${CMAKE_BINARY_DIR}/bin"
-    LIBRARY_OUTPUT_DIRECTORY "\${CMAKE_BINARY_DIR}/bin"
-)
+        std::unique_ptr<WatchState> owned = std::make_unique<WatchState>();
+        g_watch = static_cast<WatchState*>(state.get_vm().get_async().add_resource(std::move(owned)));
+    }
 
-target_include_directories(native_async PRIVATE "\${SHARDSCRIPT_ROOT}/ShardScript/include")
-target_link_libraries(native_async PRIVATE \${SHARDSCRIPT_LIB})
+    void count_call_async(AsyncFuncCallState& state)
+    {
+        ensure_watch(state);
+
+        std::int64_t calls = 0;
+        {
+            std::lock_guard<AsyncMutex> lock(g_watch->mutex);
+            g_watch->calls = g_watch->calls + 1;
+            calls = g_watch->calls;
+        }
+
+        state.complete(calls);
+    }
+}
 ```
 
-```bash
-# Configure and build.
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target native_async
+`AsyncMutex` is a libuv-backed mutex that works with `std::lock_guard`, `std::unique_lock` and `std::scoped_lock`. A handler such as `count_call_async` is registered with `set_async_handler` exactly like the methods in step 1; the resource is created on its first call and reused afterwards. It is not recursive: tasks run on the loop thread, so re-locking from a continuation of the same task fails fast instead of hanging. Use `RecursiveAsyncMutex` only where same-thread re-entry is intended. Release the lock before settling the task, because completion can queue code that reaches the same state.
 
-# Confirm the shared library was produced.
-ls build/bin/native_async.dll   # Windows
-ls build/bin/libnative_async.so # Linux
-```
+### 4. Await the native operations from ShardScript
 
-  Write a ShardScript program that awaits the native methods.
+No `using async;` exists and there is no `ValueTask<T>`. The call returns `Task<T>`, and `await` unwraps it. `await` is valid in a synchronous function, including `Main`; an `async func Main()` is rejected by the compiler.
 
-// app.shard
 ```csharp
 using stdio;
-using native_async;
+using asyncdemo;
 
-namespace demo;
-
-public static async func Main() -> void
+func Main() -> void
 {
-    await native_async.Delay(100);
+    doubled: int = await asyncdemo.double_it(21);
+    println(doubled);
 
-    value: int = await native_async.ReadNumberAsync(7, 50);
-    println("value: " + value);
+    values: int[] = [1, 2, 3, 4];
+    size: int = await asyncdemo.measure_after(values, 25);
+    println(size);
 
     try
     {
-        await native_async.AlwaysFails();
+        await asyncdemo.fail_always();
     }
-    catch (e: Exception)
+    catch error: RuntimeException
     {
-        println("caught expected fault");
+        println(error.message);
     }
-
-    squared: int = await native_async.ComputeOffLoop(12);
-    println("squared: " + squared);
 }
 ```
 
-```bash
-# On Windows.
-shard app.shard -l build/bin/native_async.dll
+`catch` takes no parentheses. The three forms are `catch ex: T { }`, `catch T { }` and `catch { }`; `IThrowable` exposes `message` and `stack_trace`, both lowercase.
 
-# On Linux.
-shard app.shard -l build/bin/libnative_async.so
+## Verification
 
-# On macOS.
-shard app.shard -l build/bin/libnative_async.dylib
-```
-
-  Expected output:
+Build the shared library with the same target layout as the rest of your native project, then run the script against it:
 
 ```bash
-value: 7
-caught expected fault
-squared: 144
+# Windows
+shard app.shard -l build/asyncdemo.dll
+
+# Linux
+shard app.shard -l build/libasyncdemo.so
+
+# macOS
+shard app.shard -l build/libasyncdemo.dylib
 ```
+
+Expected output:
+
+```text
+42
+4
+InvalidOperationException: fail_always always fails
+```
+
+Add `--gc-stress` to the same command while developing. It collects before every allocation, which exposes an async operation that kept a borrowed argument without a `Heaped` holder or a pin. A correct implementation prints the same output under stress.
 
 ## Troubleshooting
 
-  - **The VM crashes after the async callback fires.** Verify that the callback that completes or faults the task is running on the same  `ApplicationDomain`&apos;s event-loop thread. If the work started on a thread-pool thread, use `RunOnThreadPool`&apos;s second lambda to marshal the completion back.
-  - **A borrowed object is collected before the async operation finishes.**  Pin it with `ObjectRef` before handing it to a thread-pool lambda or a libuv handle. The scope keeps the object alive until the reference is released.
-  - **The compiler cannot resolve the `ValueTask<T>`&#123;' '&#125; return type.** Build the generic type with `factory.GenericType(CLASS_VALUETASK, {'{ { L"T", TYPE_INT } }'})` and pass that to `AddMethod`. Do not pass the raw `CLASS_VALUETASK` symbol as the return type.
-  - **The task never completes.** Ensure  `async.Complete()` or `async.Fail(...)` is called exactly once. The helper guards against double completion, but a missing callback or an exception swallowed on a worker thread will leave the task pending forever.
-  - **The shared library fails to load.** Confirm that the binary exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`, that the runtime shared library is discoverable by the OS loader, and that the path passed to  `-l` points at the file you just built.
+- **The task does not settle.** Every path through an async handler must call `complete`, `complete_sync` or `fail`, or move a deferred `AsyncToken` into the operation that will settle it. A missing timer callback or an early `return` without a settle leaves the awaiter parked.
+- **The awaiter reports `Asynchronous operation was abandoned`**. An `AsyncToken` was destroyed while still pending. Keep the token in the operation object, move it with `std::move`, and settle it exactly once.
+- **The VM faults when the operation completes**. Completing a task resumes the awaiting frames on the loop thread. Settle the token on the loop thread: from `schedule_timer`, from a libuv callback on the engine loop, or from a marshalled post back to that loop. Do not complete from a raw worker thread.
+- **A borrowed argument is collected before the timer fires**. `AsyncFuncCallState` returns `ObjectInstance` handles that are valid for the call only. Promote the ones the operation needs with `Heaped<ObjectInstance>`, which counts a heap value and copies a frame-resident one onto the heap.
+- **The return type is rejected or the caller gets `Task<Task<int>>`**. Register the unwrapped type. `set_async_handler` already changes the calling convention and marks the method async; do not pass `Task<int>` as the return type.
+- **`complete_sync` does not compile**. It accepts `FuncHandler` (`void (*)(FuncCallState&)`). An `AsyncFuncHandler` belongs on `set_async_handler`, not on `complete_sync`.
+- **The exception type is unknown at the call site**. `fail(std::wstring_view)` raises the built-in `RuntimeException`. `fail(ObjectInstance)` accepts any instance implementing `IThrowable`, whose `stack_trace` needs both a getter and a setter.
 
 ## See also
 
-  - `library-building/async-helpers-reference` — async helper reference.
-  - `library-building/example-async-io` — async file and stream example.
-  - `library-building/working-with-objects` — pinning objects across async boundaries.
-  - `library-building/garbage-collection-rules` — object lifetime rules.
+- [`AsyncFuncCallState`](/library-building/reference/async-func-call-state): every getter, `complete`, `fail`, `complete_sync` and `defer`.
+- [The Event Loop](/implementation-details/event-loop): how libuv timers drive task completion.
+- [Async Functions](/syntax/async/async-functions): unwrapped return types and `await` rules.
+- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.Delay` and `ContinueWith`.
+- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime): `drop`, handles and resource ownership.
+- [Scoped Pins](/library-building/reference/scoped-pin): pinning values that must survive allocations.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `Borrowed`, `Bounded` and `Heaped`.

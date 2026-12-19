@@ -1,346 +1,329 @@
 ---
 title: Working with Objects
+description: Allocate, initialise, inspect and invoke methods on ShardScript objects from native C++ callbacks using ObjectInstance, FieldView, FuncCallState and the runtime symbol table.
 ---
 
-This how-to explains how to allocate, inspect, and mutate ShardScript objects from inside native C++
-  callbacks. You will register a concrete class with instance fields, read and write those fields through
-  `ObjectInstance::GetField` and `SetField`, allocate
-  constructed generic instances with `AllocateGeneric`, use
-  `getInfo` and `getShape` to recover runtime type
-  information, and use the convenience helpers in
-  `<shard/runtime/NativeHelpers.hpp>` for construction, method calls, field
-  access, and property access.
+An `ObjectInstance` is a value handle: a shape, a memory address and the collector that owns the storage. Copying it costs nothing and does not change a reference count, because reference counting in the runtime is driven by writes into heap storage, not by C++ copies. This guide shows the three things a native callback does with objects (build one, read or write its slots, and drive its managed methods) for both a concrete `struct` and a constructed generic type.
 
 ## Prerequisites
 
-  - A C++20 toolchain and a project that links the ShardScript runtime shared library.
-  - The ShardScript headers on your include path, especially  `ShardScript.hpp`, `shard/runtime/ObjectInstance.hpp`,  `shard/runtime/NativeHelpers.hpp`, and  `shard/semantic/SymbolFactory.hpp`.
-  - Familiarity with the two exported symbols, `SHARDLIB_GETMETADATA` and  `SHARDLIB_ENTRYPOINT`, and the `SymbolBuilder` fluent registration API.
-  - Basic understanding of ShardScript generic syntax from the caller side.
+- A shared library that exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`, linked against the ShardScript runtime and compiled against the headers in `ShardScript/include`.
+- `#include <ShardScript.hpp>` before any platform header: the umbrella header raises `#error` if `<Windows.h>` came first.
+- `#include <shard/libframework/ScopedPin.hpp>`: the umbrella header provides `FuncCallState`, `FieldView` and `ArrayView`, but not `ScopedPin`.
+- The registration basics from [Your first ShardScript C++ library](/library-building/tutorials/your-first-shard-cpp-library), and the argument model from [Reading Arguments](/library-building/how-to/reading-arguments).
 
 ## Goal
 
-  Build a small native library called `shard.objectsdemo` that exposes:
+Build a library `shard.objectsdemo` that exposes:
 
-  - A `Counter` class with an integer field and an instance method that increments it.
-  - A `Cell<T>` generic class with a single field and methods to set and get the value.
-  - A helper that prints the concrete type arguments of a generic instance by inspecting its shape.
+- A `Counter` struct with a private `int` field, an incrementing method, and a static factory that returns a new instance.
+- A generic `Cell<T>` struct, plus namespace-level helpers that construct a `Cell<int>` from native code and report which type argument it was built with.
 
 ## Step-by-Step Instructions
 
-  **1. Create the library source file.**
+### 1. Capture the symbols at registration time
 
-  A native library is any shared library that exports `ShardLib_GetMetadata` and
-  `ShardLib_EntryPoint`. It can be built from one source file or many, inside the
-  framework tree or in a separate project. Create a single C++ source file for this demo.
+Native callbacks run long after registration, so every symbol a callback needs is resolved once inside `SHARDLIB_ENTRYPOINT` and stored. Fields are addressed by a `std::uint32_t` slot, and the slot of a field is its position in the order the fields were added, starting at zero. Declare one enum per type so the numbers stay in one place.
 
-// objects_demo.shard.cpp
 ```cpp
 #include <ShardScript.hpp>
-#include <shard/runtime/ObjectInstance.hpp>
-#include <shard/runtime/MethodCallState.hpp>
-#include <shard/runtime/NativeHelpers.hpp>
-#include <shard/semantic/SymbolBuilder.hpp>
-#include <shard/semantic/SymbolFactory.hpp>
+
+#include <shard/libframework/FieldView.hpp>
+#include <shard/libframework/FuncCallState.hpp>
+#include <shard/libframework/ScopedPin.hpp>
+
+#include <cstdint>
 
 using namespace shard;
-```
 
-  **2. Capture the symbols you will need at runtime.**
-
-  Field access uses the `SlotIndex` that `AddField`
-  assigns at registration time. Generic allocation needs the raw class definition and its type parameter.
-  Store these as static pointers so the callbacks can reach them later.
-
-// objects_demo.shard.cpp
-```cpp
-// Concrete type symbols.
-static ClassSymbol* counterClass = nullptr;
-static MethodSymbol* counterIncrementMethod = nullptr;
-static FieldSymbol* counter_valueField = nullptr;
-
-// Generic Cell<T> symbols.
-static ClassSymbol* cellClass_raw = nullptr;
-static TypeParameterSymbol* cell_T = nullptr;
-static FieldSymbol* cell_valueField = nullptr;
-```
-
-  **3. Register the `Counter` class and its methods.**
-
-  Use `LINK_INSTANCE` for the class so ShardScript can create instances of it.
-  The constructor callback receives the newly allocated instance as `context.Args[0]`
-  and must return that same instance.
-
-// objects_demo.shard.cpp
-```cpp
-static ObjectInstance* Counter_Init(const CallState& context)
+namespace
 {
-    ObjectInstance* self = context.Args[0];
-    self->SetField(counter_valueField->SlotIndex, context.Collector.FromValue(0));
-    return self;
-}
+    StructSymbol* g_counterType = nullptr;
+    ConstructorSymbol* g_counterDefaultConstructor = nullptr;
 
-static ObjectInstance* Counter_Increment(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
+    StructSymbol* g_cellType = nullptr;
+    ConstructorSymbol* g_cellConstructor = nullptr;
 
-    std::int64_t current = self->GetField(counter_valueField->SlotIndex)->AsInteger();
-    std::int64_t next = current + 1;
+    StructSymbol* g_intType = nullptr;
+    StructSymbol* g_stringType = nullptr;
 
-    self->SetField(counter_valueField->SlotIndex, context.Collector.FromValue(next));
-    return nullptr;
-}
+    MethodSymbol* g_counterIncrementMethod = nullptr;
 
-static ObjectInstance* Counter_GetValue(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* value = self->GetField(counter_valueField->SlotIndex);
-    return value;
-}
-```
-
-// objects_demo.shard.cpp
-```cpp
-static void RegisterCounter(SymbolBuilder<NamespaceSymbol>& ns)
-{
-    ns.AddClass(L"Counter", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
+    enum CounterSlot : std::uint32_t
     {
-        counterClass = cls.Get();
-        counter_valueField = cls.AddField(L"_value", TYPE_INT, LINK_INSTANCE, ACS_PRIVATE).Get();
+        CounterValueSlot = 0
+    };
 
-        cls.AddInit()
-            .SetCallback(&Counter_Init);
-
-        counterIncrementMethod = cls.AddMethod(L"Increment", TYPE_VOID, LINK_INSTANCE)
-            .SetCallback(&Counter_Increment)
-            .Get();
-
-        cls.AddMethod(L"GetValue", TYPE_INT, LINK_INSTANCE)
-            .SetCallback(&Counter_GetValue);
-    });
-}
-```
-
-<Info title="Why capture FieldSymbol*">
-The runtime assigns each field a stable slot number, but the exact number depends on registration order
-  and base types. Always store the returned `FieldSymbol*` and use
-  `SlotIndex` rather than hard-coding an integer offset.
-</Info>
-
-  **4. Register the generic `Cell<T>` class.**
-
-  A generic class needs a type parameter before its fields or method parameters can reference it. Use
-  `AddTypeParameter` to introduce `T`, then use
-  `SymbolFactory` to build array or generic field types when necessary.
-
-// objects_demo.shard.cpp
-```cpp
-static ObjectInstance* Cell_Init(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-
-    // The concrete substitution for T is the first type argument on the current frame.
-    TypeSymbol* concreteT = context.Frame->TypeArguments[0];
-
-    // For a reference type T, default-initialize the field to null.
-    self->SetField(cell_valueField->SlotIndex, GarbageCollector::NullInstance);
-    return self;
-}
-
-static ObjectInstance* Cell_SetValue(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* value = context.Args[1];
-    self->SetField(cell_valueField->SlotIndex, value);
-    return nullptr;
-}
-
-static ObjectInstance* Cell_GetValue(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    return self->GetField(cell_valueField->SlotIndex);
-}
-```
-
-// objects_demo.shard.cpp
-```cpp
-static void RegisterCell(SymbolBuilder<NamespaceSymbol>& ns)
-{
-    ns.AddClass(L"Cell", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
+    enum CellSlot : std::uint32_t
     {
-        cellClass_raw = cls.Get();
-        cell_T = cls.AddTypeParameter(L"T").Get();
-        cell_valueField = cls.AddField(L"_value", cell_T, LINK_INSTANCE, ACS_PRIVATE).Get();
-
-        cls.AddInit()
-            .SetCallback(&Cell_Init);
-
-        cls.AddMethod(L"SetValue", TYPE_VOID, LINK_INSTANCE)
-            .AddParameter(L"value", cell_T)
-            .SetCallback(&Cell_SetValue);
-
-        cls.AddMethod(L"GetValue", cell_T, LINK_INSTANCE)
-            .SetCallback(&Cell_GetValue);
-    });
+        CellValueSlot = 0
+    };
 }
 ```
 
-  **5. Allocate a constructed generic instance from another callback.**
-
-  `GarbageCollector::AllocateGeneric` creates an instance of the raw generic
-  definition with concrete type arguments substituted. Use it when you need to manufacture a generic object
-  inside native code rather than returning it from a constructor.
-
-// objects_demo.shard.cpp
-```cpp
-static ObjectInstance* MakeIntCell(const CallState& context)
-{
-    // Allocate Cell<int> directly.
-    ObjectInstance* cell = context.Collector.AllocateGeneric(cellClass_raw, { TYPE_INT });
-
-    // Initialize the backing field so the object is in a valid state.
-    cell->SetField(cell_valueField->SlotIndex, context.Collector.FromValue(42));
-    return cell;
-}
-```
-
-<Warning title="AllocateGeneric vs AllocateInstance">
-Always use `AllocateGeneric` for generic classes.
-  `AllocateInstance` creates an instance of the raw definition without substituting
-  type arguments, which leaves the object with an incorrect shape and breaks field layout for value-type
-  type arguments.
+<Warning title="Slots are positional">
+The slot is the index of the field in the type's field list. Adding a field in the middle of the `add_field` sequence, or adding a backing field for a property, shifts every slot after it. Keep the enum next to the registration function that builds the type and update both together.
 </Warning>
 
-  **6. Inspect runtime type information with `getInfo` and&#123;' '&#125;
-  `getShape`.**
+### 2. Write the instance handlers
 
-  `getInfo` returns the generic class definition symbol. The concrete type arguments
-  live on `getShape()->GenericArguments`. Use this when a callback receives a generic
-  object and must reason about the actual substitution.
+Inside an instance member, argument `0` is the receiver, and the engine prepends it to the declared parameters. `FuncCallState::field(slot)` is shorthand for `FieldView(get_argument(0), slot)`, so it reads and writes the receiver, and the first script-visible argument is at index `1`.
 
-// objects_demo.shard.cpp
 ```cpp
-static ObjectInstance* InspectCell(const CallState& context)
-{
-    ObjectInstance* cell = context.Args[0];
-
-    ClassSymbol* definition = cell->getInfo();
-    TypeSymbol* concreteT = nullptr;
-
-    if (cell->getShape() != nullptr && !cell->getShape()->GenericArguments.empty())
+    void counter_default_ctor(FuncCallState& state)
     {
-        concreteT = cell->getShape()->GenericArguments[0];
+        state.field(CounterValueSlot).write_as<std::int64_t>(0);
     }
 
-    std::wstring message = L"definition=" + definition->Name;
-    if (concreteT != nullptr)
+    void counter_ctor(FuncCallState& state)
     {
-        message += L", T=" + concreteT->Name;
+        state.field(CounterValueSlot).write_as<std::int64_t>(state.get_integer_argument(1));
     }
 
-    return context.Collector.FromValue(message);
-}
+    void counter_increment(FuncCallState& state)
+    {
+        std::int64_t current = state.field(CounterValueSlot).read_as<std::int64_t>();
+        state.field(CounterValueSlot).write_as<std::int64_t>(current + 1);
+    }
+
+    void counter_get_value(FuncCallState& state)
+    {
+        state.set_return_integer(state.field(CounterValueSlot).read_as<std::int64_t>());
+    }
 ```
 
-  **7. Wire everything together in the entry point.**
+A constructor callback returns `void` and writes into the receiver it was handed. It does not return `self`; the engine already owns the instance it allocated and passes as argument `0`. The same holds for `drop` and for property setters.
 
-// objects_demo.shard.cpp
+### 3. Box a value-typed argument
+
+An `int` parameter arrives as a pointer to a cell. To pass one, allocate the cell from the collector and write the value into it. The cell is an ordinary heap object, so it needs a pin while any later allocation can run.
+
 ```cpp
-SHARDLIB_GETMETADATA
-{
-    lib.Name        = L"shard.objectsdemo";
-    lib.Description = L"ObjectInstance, fields, and generic allocation demo";
-    lib.Version     = L"1.0.0";
-}
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> ns(context, L"objectsdemo");
-
-    RegisterCounter(ns);
-    RegisterCell(ns);
-
-    SymbolFactory factory(context.GetSemanticModel().Table.get());
-
-    ns.AddMethod(L"MakeIntCell", TYPE_ANY, LINK_STATIC, ACS_PUBLIC)
-        .SetCallback(&MakeIntCell);
-
-    ns.AddMethod(L"InspectCell", TYPE_STRING, LINK_STATIC, ACS_PUBLIC)
-        .AddParameter(L"cell", factory.GenericType(cellClass_raw, { { L"T", cell_T } }))
-        .SetCallback(&InspectCell);
-}
+    ObjectInstance allocate_boxed_int(FuncCallState& state, std::int64_t value)
+    {
+        VirtualMachine& vm = state.get_vm();
+        const TypeShape* intShape = vm.get_pragmatic().find_or_create_type_shape(vm.get_model(), g_intType);
+        ObjectInstance boxed = vm.get_collector().allocate_instance(intShape);
+        boxed.write_integer(value);
+        return boxed;
+    }
 ```
 
-<Info title="Registering generic method parameters">
-Use `SymbolFactory::GenericType` to describe an open generic parameter type such
-  as `Cell<T>` at registration time. Pass the raw class and a list of its type
-  parameters in the same order as `AddTypeParameter`.
+### 4. Allocate and initialise an object from native code
+
+`FuncCallState::new_object` takes the type symbol and returns an `InvokeResult`: either the constructed instance or the exception the constructor raised. With only a type symbol it looks for a parameterless constructor and runs it; with a constructor symbol and an argument list it runs that constructor, prepending the new instance as argument `0`.
+
+```cpp
+    void counter_create(FuncCallState& state)
+    {
+        std::int64_t start = state.get_integer_argument(0);
+
+        InvokeResult created = state.new_object(g_counterType);
+        if (!created.is_ok())
+        {
+            state.propagate(created.get_exception());
+            return;
+        }
+
+        ObjectInstance counter = created.get_value();
+
+        // Nothing roots the new instance until it is stored or returned, and the pin is what
+        // keeps a following allocation from reconciling it away.
+        ScopedPin pin(state.get_vm().get_collector(), counter);
+
+        FieldView(counter, CounterValueSlot).write_as<std::int64_t>(start);
+
+        state.set_return(counter);
+    }
+```
+
+<Info title="Why the factory cannot use state.field">
+`counter_create` is registered with `LINK_STATIC`, so argument `0` is its first declared parameter, not a receiver. `state.field(slot)` would read that parameter's slot as if it were a field. Address the instance explicitly instead. Use `FieldView(instance, slot)`, `instance.get_field(slot)` or `instance.get_field(FieldSymbol*)`.
 </Info>
 
-  **8. Build the shared library.**
+### 5. Construct a generic instance
 
-  Link against the ShardScript runtime shared library and include `ShardScript/include`.
-  The exact command depends on your build system; a minimal CMake target looks like this.
+A generic type is not instantiated by the constructor you registered. `SymbolTable::find_or_create_generic_type` returns the `Cell<int>` symbol for a base type and a type-argument list, creating it on first use, and that symbol is what `new_object` needs. Resolve it at registration time when the concrete type is known, or at call time when it comes from the caller.
 
-// CMakeLists.txt
-```cmake
-add_library(objects_demo SHARED objects_demo.shard.cpp)
+```cpp
+    void make_int_cell(FuncCallState& state)
+    {
+        SymbolTable& table = state.get_vm().get_model().get_table();
+        GenericTypeSymbol* cellOfInt = table.find_or_create_generic_type(g_cellType, g_intType);
 
-target_include_directories(objects_demo PRIVATE "\${SHARDSCRIPT_ROOT}/ShardScript/include")
-target_link_libraries(objects_demo PRIVATE ShardScript)
+        ObjectInstance value = allocate_boxed_int(state, 42);
+        ScopedPin valuePin(state.get_vm().get_collector(), value);
+
+        ObjectInstance args[] = { value };
+        InvokeResult created = state.new_object(cellOfInt, g_cellConstructor, args);
+        if (!created.is_ok())
+        {
+            state.propagate(created.get_exception());
+            return;
+        }
+
+        ObjectInstance cell = created.get_value();
+        ScopedPin cellPin(state.get_vm().get_collector(), cell);
+
+        state.set_return(cell);
+    }
 ```
 
-## Convenience helpers from NativeHelpers.hpp
+`Cell<T>` stores its field with `store_field` rather than `write_as`, because `T` may be a reference type and the store is what counts the reference:
 
-  The helpers in `<shard/runtime/NativeHelpers.hpp>` wrap the low-level object
-  API so callbacks can construct instances, invoke methods, and read or write fields and properties without
-  manually managing argument arrays or reference counts. They are ordinary inline functions, so including the
-  header is enough; no extra library link is required.
-
-| Helper | Purpose |
-| --- | ---
-| `NewObject` | Allocates an instance and invokes a constructor, returning an owning reference. |
-| `CallMethod` | Invokes a static or instance method with an initializer list of arguments. |
-| `GetField` | Reads a field value through its FieldSymbol. |
-| `SetField` | Writes a field value through its FieldSymbol. |
-| `GetProperty` | Invokes a property getter. |
-| `SetProperty` | Invokes a property setter. |
-
-  For example, the following callback manufactures a `Counter`, increments it twice
-  through its instance method, and returns the final value object. The helper handles the argument vector,
-  the `this` pointer, and reference counting during the constructor call.
-
-// objects_demo.shard.cpp
 ```cpp
-#include <shard/runtime/NativeHelpers.hpp>
+    void cell_ctor(FuncCallState& state)
+    {
+        state.store_field(CellValueSlot, state.get_argument(1));
+    }
+```
 
-static ObjectInstance* ManufactureAndIncrement(const CallState& context)
+### 6. Inspect the concrete type of an instance
+
+A slot that holds a `Cell<T>` may be declared as the raw generic or as an interface. `ObjectInstance::get_concrete_shape()` asks the object header for the shape it was allocated with, and `TypeShape::get_generic_arguments()` gives the type arguments in declaration order.
+
+```cpp
+    void describe_cell(FuncCallState& state)
+    {
+        ObjectInstance cell = state.get_argument(0);
+        if (cell.is_null())
+        {
+            state.throw_argument_null(L"cell cannot be null.");
+            return;
+        }
+
+        const TypeShape* concrete = cell.get_concrete_shape();
+        if (concrete == nullptr || concrete->get_generic_arguments().empty())
+        {
+            state.throw_runtime(L"ArgumentException: expected a constructed Cell<T>.");
+            return;
+        }
+
+        StructSymbol* argument = concrete->get_generic_arguments()[0];
+        state.set_return_string(argument->get_name());
+    }
+```
+
+<Note title="GenericTypeSymbol versus the instance shape">
+`GenericTypeSymbol::get_type_arguments()` describes the type as registered, keyed by type-parameter name. The instance shape describes the object in front of you, in positional order. For an object that arrived as an argument, read the shape.
+</Note>
+
+### 7. Invoke a managed method
+
+`try_invoke_method` runs another managed method and returns an `InvokeResult`. A failed result carries the exception that the callee raised; re-raise it on your own frame with `propagate` so script-level `catch` clauses see it. The first element of the argument span is the receiver, exactly as the engine passes it.
+
+```cpp
+    void increment_twice(FuncCallState& state)
+    {
+        ObjectInstance counter = state.get_argument(0);
+        if (counter.is_null())
+        {
+            state.throw_argument_null(L"counter cannot be null.");
+            return;
+        }
+
+        ScopedPin pin(state.get_vm().get_collector(), counter);
+
+        for (std::int32_t step = 0; step < 2; step++)
+        {
+            ObjectInstance args[] = { counter };
+            InvokeResult result = state.try_invoke_method(g_counterIncrementMethod, args);
+            if (!result.is_ok())
+            {
+                state.propagate(result.get_exception());
+                return;
+            }
+        }
+    }
+```
+
+### 8. Register the types and the factories
+
+```cpp
+SHARDLIB_GETMETADATA(lib)
 {
-    // Allocate and construct Counter with the parameterless constructor.
-    ObjectInstance* counter = NewObject(context, counterClass);
+    lib.Name = L"shard.objectsdemo";
+    lib.Description = L"Object allocation, field slots, and generic instances";
+    lib.Version = L"1.0.0";
+}
 
-    // Invoke Counter.Increment() twice via the registered method symbol.
-    CallMethod(context, counterIncrementMethod, counter);
-    CallMethod(context, counterIncrementMethod, counter);
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    NamespaceSymbol* objectsDemo = table.get_root_namespace()->lookup_or_create(L"objectsdemo", table);
 
-    // Return the value field directly; the caller receives a borrowed reference.
-    return GetField(counter, counter_valueField);
+    g_intType = table.get_integer_primitive();
+    g_stringType = table.get_string_primitive();
+
+    SymbolBuilder<StructSymbol> counterBuilder(table, L"Counter", objectsDemo);
+    g_counterType = counterBuilder.get();
+
+    counterBuilder.add_field(L"value", g_intType, LINK_INSTANCE, ACS_PRIVATE);
+
+    g_counterDefaultConstructor = counterBuilder.add_constructor(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_callback(&counter_default_ctor)
+        .get();
+
+    counterBuilder.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"start", g_intType, ESC_BORROW)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_callback(&counter_ctor);
+
+    g_counterIncrementMethod = counterBuilder.add_method(L"increment", table.get_void_primitive(), LINK_INSTANCE, ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_callback(&counter_increment)
+        .get();
+
+    counterBuilder.add_method(L"get_value", g_intType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&counter_get_value);
+
+    counterBuilder.add_method(L"create", g_counterType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"start", g_intType, ESC_BORROW)
+        .set_callback(&counter_create);
+
+    counterBuilder.add_method(L"increment_twice", table.get_void_primitive(), LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"counter", g_counterType, ESC_BORROW)
+        .set_mutates_arguments(true)
+        .set_callback(&increment_twice);
+
+    SymbolBuilder<StructSymbol> cellBuilder(table, L"Cell", objectsDemo);
+    g_cellType = cellBuilder.get();
+
+    TypeParameterSymbol* cellTypeParameter = cellBuilder.add_type_parameter(L"T").get();
+    cellBuilder.add_field(L"value", cellTypeParameter, LINK_INSTANCE, ACS_PUBLIC);
+
+    g_cellConstructor = cellBuilder.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"value", cellTypeParameter, ESC_BOUNDED)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_callback(&cell_ctor)
+        .get();
+
+    GenericTypeSymbol* cellOfInt = table.find_or_create_generic_type(g_cellType, g_intType);
+
+    SymbolBuilder<NamespaceSymbol> demoFunctions(table, L"objectsdemo", nullptr);
+    demoFunctions.add_method(L"make_int_cell", cellOfInt, LINK_STATIC, ACS_PUBLIC)
+        .declare_global()
+        .set_callback(&make_int_cell);
+
+    demoFunctions.add_method(L"describe_cell", g_stringType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"cell", cellOfInt, ESC_BORROW)
+        .declare_global()
+        .set_callback(&describe_cell);
 }
 ```
 
-<Info title="Reference counting with NewObject">
-`NewObject` returns an object whose reference count is already 1. If you do not
-  store it in a field, return it, or hand it to the garbage collector before the callback exits, decrement
-  the reference with `DecrementReference()` to avoid leaking the instance.
-</Info>
+`declare_global()` marks a symbol as reachable by name from script code; without it the registration is local to the declaring namespace and the compiler cannot resolve the call.
 
 ## Verification
 
-  Run the following ShardScript program against the compiled shared library. It creates a
-  `Counter`, increments it, constructs a `Cell<int>`,
-  and calls the native helpers.
+Build the shared library, then run this program with the library loaded:
 
-// demo.shard
 ```csharp
 using stdio;
 using objectsdemo;
@@ -349,23 +332,21 @@ namespace demo;
 
 public static func Main() -> void
 {
-    Counter counter = new Counter();
-    counter.Increment();
-    counter.Increment();
-    println("Counter: " + counter.GetValue());
+    Counter counter = Counter.create(7);
 
-    Cell<int> cell = new Cell<int>();
-    cell.SetValue(99);
-    println("Cell value: " + cell.GetValue());
+    counter.increment();
+    counter.increment();
+    println(counter.get_value());
 
-    Cell<int> manufactured = MakeIntCell();
-    println("Manufactured: " + manufactured.GetValue());
+    Counter.incremented = Counter.create(0);
+    Counter.increment_twice(incremented);
+    println(incremented.get_value());
 
-    println("Inspection: " + InspectCell(manufactured));
+    Cell<int> cell = make_int_cell();
+    println(cell.value);
+    println(describe_cell(cell));
 }
 ```
-
-  Load the library with the `-l` flag and run the program:
 
 ```bash
 # Windows
@@ -378,27 +359,33 @@ shard demo.shard -l libobjects_demo.so
 shard demo.shard -l libobjects_demo.dylib
 ```
 
-  Expected output:
+Expected output:
 
 ```text
-Counter: 2
-Cell value: 99
-Manufactured: 42
-Inspection: definition=Cell, T=int
+9
+2
+42
+int
 ```
+
+The `int` line is the registered name of the type argument that `describe_cell` read back from the instance shape. If the type was not constructed, the call raises instead.
 
 ## Troubleshooting
 
-  - **Field reads return stale or garbage values.** Verify that you stored the  `FieldSymbol*` returned by `AddField` and that you use  `field->SlotIndex` for both `GetField` and  `SetField`.
-  - **Generic instance behaves as if its type arguments are missing.** Make sure you allocated it with `AllocateGeneric(rawClass, { concreteT })`, not  `AllocateInstance(rawClass)`.
-  - **`getInfo()` returns the raw definition instead of the constructed type.** This is expected. For concrete type arguments read  `instance->getShape()->GenericArguments` instead.
-  - **Null reference when reading a field.** Initialize fields in the constructor or immediately after `AllocateGeneric`. Reference-typed fields default to null if left untouched.
-  - **Callback receives the wrong generic type argument.** Read  `context.Frame->TypeArguments` in the same order as the  `AddTypeParameter` calls. The first added parameter is at index 0.
+- **The constructor callback runs but every field reads as zero.** The field writes went through a slot that no longer exists: the enum drifted from the `add_field` order. Re-derive the enum from the registration function.
+- **`state.field(slot)` reads a parameter instead of a field.** `FuncCallState::field` reads argument `0`. It is correct only for instance members and constructors; in a static method, address the receiver with `FieldView(instance, slot)` or `instance.get_field(slot)`.
+- **An object allocated in a callback is collected before it is used.** Every allocation can trigger reconciliation. Keep the new instance in a `ScopedPin` until it is stored into a rooted slot, returned through `set_return`, or handed to the caller.
+- **`new_object` produced an instance whose fields are uninitialised.** `new_object(type)` runs the parameterless constructor if one exists, and otherwise allocates without running anything. Register a parameterless constructor, or call `new_object(type, constructor, args)`.
+- **A store into a reference field does not keep the value alive.** `FieldView::write` stores the pointer without establishing a claim. Use `state.store_field(slot, value)` when the stored reference is what keeps the value reachable.
+- **The generic factory builds the raw type.** `new_object(baseType)` allocates the unconstructed generic, whose slots do not match the concrete layout. Build the instance from `find_or_create_generic_type(...)` instead.
+- **`get_concrete_shape()` returns the declared shape.** The slot was declared with exactly the allocated type, so there is nothing to widen; or the value is a stack-pinned instance, which carries its shape in the handle rather than in a heap header.
 
 ## See also
 
-  - `library-building/working-with-fields` — working with fields.
-  - `library-building/reading-arguments` — reading arguments.
-  - `library-building/returning-values` — returning values.
-  - `library-building/invoking-generic-methods` — calling methods that require generic type arguments from native callbacks.
-  - `library-building/garbage-collection-rules` — GC and lifetime rules.
+- [Working with fields](/library-building/how-to/working-with-fields) covers slot enums and the `FieldView` API.
+- [Working with arrays](/library-building/how-to/working-with-arrays) covers `ArrayView` and array allocation.
+- [Reading arguments](/library-building/how-to/reading-arguments) covers typed and nullable argument getters.
+- [Returning values](/library-building/how-to/returning-values) covers `set_return_*`, `new_object_into`, and the return slot.
+- [Generic types and type parameters](/library-building/how-to/generic-types-and-type-parameters) explains reading a concrete type argument from a shape.
+- [Generic rules for the collector](/library-building/concepts/garbage-collection-rules) explains why pins are required across allocations.
+- [Reference: FuncCallState](/library-building/reference/func-call-state) lists the full method set used above.

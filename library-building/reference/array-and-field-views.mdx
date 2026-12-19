@@ -1,0 +1,435 @@
+---
+title: ArrayView and FieldView
+description: Reference for the v0.7 libframework views over script storage — ArrayView for an array's length, elements, and byte storage, FieldView for one instance slot — together with ArrayAdapter and EnumerableAdapter for range-for traversal from native code.
+---
+
+## Summary
+
+`ArrayView` is a borrowed view of a script array: its length, its elements by index, and the storage of a byte array. `FieldView` is a borrowed view of one slot of an instance, so a native handler reads or writes a field without naming the slot twice. `ArrayAdapter` makes a script array usable as a C++ range-for source, and `EnumerableAdapter` does the same for a value that implements `IEnumerable<T>`, driving `GetEnumerator`, `MoveNext`, and `Current` through a call state.
+
+All four own nothing and pin nothing. A view stays valid only while the object it views is alive, and the object is alive only while something the collector can see holds it. Keep it pinned with [ScopedPin](/library-building/reference/scoped-pin) when a view or a value has to survive an allocating call.
+
+## Syntax
+
+| Header | Types | Included by `<ShardScript.hpp>` |
+| --- | --- | --- |
+| `<shard/libframework/ArrayView.hpp>` | `ArrayView` | Yes, transitively through `<shard/libframework/FuncCallState.hpp>` |
+| `<shard/libframework/FieldView.hpp>` | `FieldView` | Yes, transitively through `<shard/libframework/FuncCallState.hpp>` |
+| `<shard/libframework/adapters/ArrayAdapter.hpp>` | `ArrayAdapter` | No; include it explicitly |
+| `<shard/libframework/adapters/EnumerableAdapter.hpp>` | `EnumerableAdapter` | Yes |
+
+```cpp
+// <shard/libframework/ArrayView.hpp>
+namespace shard
+{
+    class ArrayView
+    {
+    public:
+        ArrayView(ObjectInstance array);
+
+        bool is_null() const;
+        ObjectInstance raw() const;
+        std::int64_t length() const;
+        ObjectInstance at(std::int64_t index) const;
+        void set_at(std::int64_t index, ObjectInstance value);
+        void clear_at(std::int64_t index);
+        std::uint8_t* bytes() const;
+
+        template <class T>
+        T at_as(std::int64_t index) const;
+
+        template <class T>
+        void set_at_as(std::int64_t index, T value);
+    };
+}
+```
+
+```cpp
+// <shard/libframework/FieldView.hpp>
+namespace shard
+{
+    class FieldView
+    {
+    public:
+        FieldView(ObjectInstance instance, std::uint32_t slot);
+
+        bool is_null() const;
+        ObjectInstance read() const;
+        void write(ObjectInstance value);
+        ArrayView elements() const;
+
+        template <class T>
+        T read_as() const;
+
+        template <class T>
+        void write_as(T value);
+    };
+}
+```
+
+```cpp
+// <shard/libframework/adapters/ArrayAdapter.hpp>
+namespace shard
+{
+    class SHARD_API ArrayAdapter
+    {
+    public:
+        class SHARD_API iterator
+        {
+        public:
+            iterator() = default;
+
+            ObjectInstance operator*() const;
+            iterator& operator++();
+
+            bool operator==(const iterator& other) const;
+            bool operator!=(const iterator& other) const;
+        };
+
+        ArrayAdapter(ObjectInstance array);
+
+        iterator begin() const;
+        iterator end() const;
+    };
+}
+```
+
+```cpp
+// <shard/libframework/adapters/EnumerableAdapter.hpp>
+namespace shard
+{
+    class SHARD_API EnumerableAdapter
+    {
+    public:
+        class SHARD_API iterator
+        {
+        public:
+            iterator() = default;
+
+            ObjectInstance operator*() const;
+            iterator& operator++();
+
+            bool operator==(const iterator& other) const;
+            bool operator!=(const iterator& other) const;
+        };
+
+        EnumerableAdapter(FuncCallState& context, ObjectInstance enumerable);
+
+        EnumerableAdapter(const EnumerableAdapter&) = delete;
+        EnumerableAdapter& operator=(const EnumerableAdapter&) = delete;
+
+        iterator begin();
+        iterator end() const;
+    };
+}
+```
+
+The usual route to a view is the call state rather than a constructor: `state.array(value)` returns an `ArrayView` over any array-valued argument, field, or fresh allocation, and `state.field(slot)` returns a `FieldView` over the receiver's slot.
+
+## Parameters / Arguments
+
+### Constructors
+
+| Type | Constructor | Meaning |
+| --- | --- | --- |
+| `ArrayView` | `ArrayView(ObjectInstance array)` | Wraps an array instance. The constructor is implicit, so a view can be initialized from a value directly. A null instance produces a view with length 0. |
+| `FieldView` | `FieldView(ObjectInstance instance, std::uint32_t slot)` | Names slot `slot` of `instance`. The slot is the ordinal the type shape reports, matching the declaration order registered through `StructSymbol`. |
+| `ArrayAdapter` | `ArrayAdapter(ObjectInstance array)` | Walks the array by index. A null array produces an empty walk. |
+| `EnumerableAdapter` | `EnumerableAdapter(FuncCallState& context, ObjectInstance enumerable)` | Drives the `IEnumerable<T>` protocol through `context`. A null enumerable produces an empty walk. |
+
+### Method parameters
+
+| Parameter | Type | Meaning |
+| --- | --- | --- |
+| `index` | `std::int64_t` | Element position. No method bounds-checks it. |
+| `value` in `set_at` / `write` | `ObjectInstance` | The element or field value to store. Reference values are counted by the store; packed inline values are copied byte for byte. |
+| `value` in `set_at_as<T>` / `write_as<T>` | `T` | A scalar written into an existing cell. |
+| `slot` | `std::uint32_t` | Field ordinal inside the instance's type shape. |
+
+### Scalar kinds accepted by the templates
+
+`at_as<T>`, `read_as<T>`, `set_at_as<T>`, and `write_as<T>` dispatch on `T` at compile time.
+
+| `T` | Reads | Writes | ShardScript cells |
+| --- | --- | --- | --- |
+| `bool` | Yes | Yes | `bool` cell only. |
+| `std::int64_t` | Yes | Yes | Reads any integral cell (`int`, `byte`, `char`, `nint`, enum), zero-extending a narrower one. Writes an `int`, `nint`, or enum cell; a `byte` or `char` cell is rejected by `write_integer`. |
+| `double` | Yes | Yes | `float` (the C++ carrier for ShardScript floating point). |
+| `wchar_t` | Yes | Yes | `char` cell; a read accepts any integral cell whose width fits `wchar_t`. |
+| `std::uintptr_t` | Yes | Yes | `nint` cell; the store writes a pointer-sized value. |
+| `std::wstring_view` | Yes | No | `string`; the view points into the string object. |
+
+<Warning>
+ShardScript has no `double` type. `double` appears in this API only because the runtime stores a ShardScript `float` in an IEEE-754 64-bit cell and hands it to C++ as `double`.
+</Warning>
+
+## Returns
+
+| Member | Returns |
+| --- | --- |
+| `ArrayView::is_null()` | `true` when the view wraps a null instance. |
+| `ArrayView::raw()` | The wrapped `ObjectInstance`, for APIs that take the instance itself, such as `ArrayAdapter`. |
+| `ArrayView::length()` | The array length as `std::int64_t`; `0` for a null array. |
+| `ArrayView::at(index)` | The element at `index` as an `ObjectInstance`, wrapped under the array's own element shape. A null array, or a null element in a nullable-element array, yields a null instance. |
+| `ArrayView::at_as<T>(index)` | The element read out as `T`. |
+| `ArrayView::bytes()` | The first byte of the array's packed storage, or `nullptr` when the array is null or empty. Meaningful only for `byte[]`. |
+| `FieldView::is_null()` | `true` when the view names a slot on a null instance. |
+| `FieldView::read()` | The slot's value as an `ObjectInstance`; null when the instance is null. A reference value is re-wrapped under its own concrete shape, because the slot may be declared wider than what it points at. |
+| `FieldView::read_as<T>()` | The slot read out as `T`. |
+| `FieldView::elements()` | An `ArrayView` over the value the slot holds. |
+| `ArrayAdapter::begin()` / `end()` | Iterators over the array; equal for a null or empty array. `operator*` yields an `ObjectInstance` element. |
+| `EnumerableAdapter::begin()` / `end()` | Iterators over the sequence; `begin()` is not `const` because the first `MoveNext` runs there. `operator*` yields the current `ObjectInstance`. |
+
+Every mutator (`set_at`, `set_at_as<T>`, `clear_at`, `write`, `write_as<T>`, `operator++`) returns `void`.
+
+## Exceptions / Errors
+
+- **No bounds checking.** `at`, `at_as<T>`, `set_at`, `set_at_as<T>`, and `clear_at` trust `index`, exactly as `values[index]` does in script code. An out-of-range index is undefined behaviour; compare against `length()` first.
+- **`ArrayView` does not verify that the instance is an array.** `length()` returns the length of any string or array; a value with no element shape fails only when an element is accessed, with `std::runtime_error("array element access without an element shape")`.
+- **Storing through a null array throws.** `set_at` on a null array raises `std::runtime_error("array element store on a null array")`. `clear_at` and `at` on a null array do nothing and return a null instance respectively.
+- **Reading a scalar out of a null or mismatched cell throws `std::logic_error`.** The message is `type error: <accessor>() on a null instance` when the cell is null, and `type error: <accessor>() on '<shape>'` when the cell holds another kind. `at_as<T>` on a null array reaches this path because `at` yields a null instance.
+- **Writing a scalar into an empty non-packed slot throws.** `set_at_as<T>` writes through the element the array already holds; when a non-packed value slot has no cell yet, the read inside `set_at_as` yields a null instance and the write raises `std::logic_error`. Use `set_at` with an `ObjectInstance` to fill such a slot.
+- **`FieldView::write` on a null instance is undefined behaviour.** `set_field` dereferences the instance's shape without a null guard. `FieldView::write_as<T>` on a null instance throws `std::runtime_error("field access has no type shape")` from `get_field` instead, and `read_as<T>` throws `std::logic_error` from the null cell.
+- **Unsupported `T` is a compile-time error.** Each template ends in `static_assert(sizeof(T) == 0, "no cell holds this kind")`, so `at_as<float>` or `write_as<std::wstring_view>` fails to compile rather than misreading a cell.
+- **A fault raised by `EnumerableAdapter` is raised on the enclosing frame.** `begin()` and `advance()` call `GetEnumerator`, `MoveNext`, and `Current` through `try_invoke_method`; a failed call is passed to `state.propagate` and the walk ends immediately. Check `state.get_frame()->get_interruption() == InterruptionReason::ExceptionRaised` after the loop and return without writing a result.
+- **`EnumerableAdapter` requires the enumerable protocol.** Arrays do not implement `IEnumerable<T>` in v0.7; passing one to `EnumerableAdapter` propagates a fault from the missing `GetEnumerator`. Use `ArrayAdapter` for arrays.
+
+## Remarks
+
+### Views are borrowed, not held
+
+`ArrayView` and `FieldView` store an `ObjectInstance` handle and a slot or index; they add no root, no count, and no pin. The value they wrap is exactly as alive as the last store that made it reachable. If a view or an element has to survive a call that can allocate, pin the underlying instance first and keep the guard alive around the whole use.
+
+### Element access behaves like `values[index]`
+
+`at` and `set_at` do exactly what `values[index]` does in script code. For a packed value array such as `int[]` or `byte[]` the elements live inline and a store copies bytes; for a reference-element array such as `string[]` a store is a counted pointer write; for a non-packed value slot such as `T[]` the first store into an element allocates that element's storage. That last case is why a fill loop over a generic `T[]` allocates once per element even though no code in the loop mentions allocation.
+
+### `FieldView` is the single-slot path
+
+`FieldView::read` returns a reference value under its concrete runtime type, so a field declared as a base interface still yields the concrete instance. `FieldView::write` goes through `ObjectInstance::set_field`, so a `weak` field stays uncounted and is cleared when its target dies, and a native-layout payload stores its pointer inline without reference counting.
+
+Four routes reach the same slot, and each answers a different question:
+
+| Route | Use it when |
+| --- | --- |
+| `state.field(slot)` | The instance is the receiver and no claim is needed. |
+| `state.store_field(slot, value)` | The store is what keeps the value alive; the result is a `Bounded<ObjectInstance>`. |
+| `ObjectInstance::get_field(slot)` / `set_field(slot, value)` | The instance is not the receiver, or a bare handle is all the helper has. |
+| `FieldView::write` | The instance is arbitrary and the caller only needs the store, without the claim. |
+
+`FieldView` does not establish a `Bounded` claim, because it does not know that its instance is the receiver. Only `FuncCallState::store_field` knows that. See [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts).
+
+### Arrays are not `IEnumerable<T>`
+
+An array gets only `Length` from the standard type resolution, and script code iterates it by index. `ArrayAdapter` does the same thing from native code: it reads the length and then each element by index, with no call state and no indirect call. `EnumerableAdapter` is the opposite tool: it costs a managed call per step because that is the only way to reach the `MoveNext` and `Current` members of a type that implements the protocol.
+
+### Adapter lifetime
+
+`ArrayAdapter` holds the array handle and owns nothing; iterating a null array is empty, so `begin() == end()` without a guard. `EnumerableAdapter` holds a `FuncCallState&` and the enumerable, owns neither, and is not copyable. Both yield borrowed `ObjectInstance` values: an element that has to outlive the next allocation needs a pin, exactly like any other native local.
+
+### Headers
+
+`<ShardScript.hpp>` must be the first include and must not be preceded by `<Windows.h>`. It pulls in `ArrayView`, `FieldView`, and `EnumerableAdapter`, but not `ArrayAdapter`, which has to be included explicitly.
+
+## Examples
+
+### Read a scalar array and check the length first
+
+```cpp
+#include <ShardScript.hpp>
+
+#include <cstdint>
+
+using namespace shard;
+
+namespace
+{
+    void sum(FuncCallState& state)
+    {
+        ArrayView values = state.array(state.get_argument(0));
+        std::int64_t total = 0;
+
+        // A null array reports length 0, so no separate null check is needed.
+        for (std::int64_t index = 0; index < values.length(); ++index)
+        {
+            total += values.at_as<std::int64_t>(index);
+        }
+
+        state.set_return_integer(total);
+    }
+}
+```
+
+### Copy a `string[]` while each copy allocates
+
+```cpp
+#include <ShardScript.hpp>
+#include <shard/libframework/ScopedPin.hpp>
+
+#include <cstdint>
+#include <string_view>
+
+using namespace shard;
+
+namespace
+{
+    void copy_strings(FuncCallState& state)
+    {
+        GarbageCollector& collector = state.get_vm().get_collector();
+        SymbolTable& table = state.get_vm().get_model().get_table();
+
+        ArrayView source = state.array(state.get_argument(0));
+        ObjectInstance result = state.allocate_array(table.get_string_primitive(), source.length());
+
+        // Every allocate_string below can collect, and until set_return the result
+        // array is reachable only from this C++ local.
+        ScopedPin pinned(collector, result);
+
+        ArrayView destination = state.array(result);
+
+        for (std::int64_t index = 0; index < source.length(); ++index)
+        {
+            std::wstring_view text = source.at_as<std::wstring_view>(index);
+            ObjectInstance copy = collector.allocate_string(text);
+            destination.set_at(index, copy);
+        }
+
+        state.set_return(result);
+    }
+}
+```
+
+### Grow an array held in a field
+
+```cpp
+#include <ShardScript.hpp>
+#include <shard/libframework/ScopedPin.hpp>
+#include <shard/libframework/adapters/ArrayAdapter.hpp>
+
+#include <cstdint>
+
+using namespace shard;
+
+namespace
+{
+    enum ListSlot : std::uint32_t
+    {
+        ItemsSlot = 0,
+        SizeSlot = 1
+    };
+
+    void push(FuncCallState& state)
+    {
+        ArrayView items = state.field(ItemsSlot).elements();
+        std::int64_t size = state.field(SizeSlot).read_as<std::int64_t>();
+        std::int64_t capacity = items.length();
+
+        if (size >= capacity)
+        {
+            SymbolTable& table = state.get_vm().get_model().get_table();
+            std::int64_t grown = (capacity == 0) ? 4 : capacity * 2;
+            ObjectInstance replacement = state.allocate_array(table.get_string_primitive(), grown);
+
+            // The receiver's field cannot hold the new array until the copy finishes,
+            // so the pin is what keeps it alive while the walk runs.
+            ScopedPin pinned(state.get_vm().get_collector(), replacement);
+
+            ArrayView destination = state.array(replacement);
+            std::int64_t index = 0;
+
+            for (ObjectInstance existing : ArrayAdapter(items.raw()))
+            {
+                destination.set_at(index, existing);
+                index = index + 1;
+            }
+
+            state.store_field(ItemsSlot, replacement);
+            items = destination;
+        }
+
+        items.set_at(size, state.get_argument(1));
+        state.field(SizeSlot).write_as<std::int64_t>(size + 1);
+    }
+}
+```
+
+### Walk an `IEnumerable<T>`
+
+```cpp
+#include <ShardScript.hpp>
+
+#include <cstdint>
+
+using namespace shard;
+
+namespace
+{
+    void sum_sequence(FuncCallState& state)
+    {
+        ObjectInstance sequence = state.get_argument(0);
+        std::int64_t total = 0;
+
+        for (ObjectInstance item : EnumerableAdapter(state, sequence))
+        {
+            total += item.as_integer();
+        }
+
+        // A failed MoveNext or Current was raised on this frame; the walk ended there.
+        if (state.get_frame()->get_interruption() == InterruptionReason::ExceptionRaised)
+        {
+            return;
+        }
+
+        state.set_return_integer(total);
+    }
+}
+```
+
+### Clear an element that holds a reference
+
+```cpp
+#include <ShardScript.hpp>
+
+#include <cstdint>
+
+using namespace shard;
+
+namespace
+{
+    void clear_slot(FuncCallState& state)
+    {
+        ArrayView values = state.array(state.get_argument(0));
+        std::int64_t index = state.get_integer_argument(1);
+
+        if (index < 0 || index >= values.length())
+        {
+            state.throw_argument_out_of_range(L"index is outside the array");
+            return;
+        }
+
+        // clear_at drops the reference the element held; a packed value element is
+        // zeroed instead.
+        values.clear_at(index);
+    }
+}
+```
+
+## See also
+
+- [FuncCallState](/library-building/reference/func-call-state): `state.array`, `state.field`, and `state.store_field`, the routes to every view.
+- [ScopedPin](/library-building/reference/scoped-pin): keeping a viewed instance alive across allocations.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `Borrowed`, `Bounded`, `Heaped`, and `EscapeContract`.
+- [Working with Arrays](/library-building/how-to/working-with-arrays): task-oriented allocation and traversal of arrays.
+- [Working with Fields](/library-building/how-to/working-with-fields): scalar and reference field access from a handler.
+- [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules): what keeps a value alive in v0.7.
+- [Arrays](/syntax/fundamentals/arrays): the language-level array semantics these views expose.
+
+## Source
+
+- [`ShardScript/include/shard/libframework/ArrayView.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/ArrayView.hpp): `ArrayView`, its length, element, byte-storage, and scalar template accessors.
+- [`ShardScript/include/shard/libframework/FieldView.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/FieldView.hpp): `FieldView`, its read/write paths, and `elements()`.
+- [`ShardScript/include/shard/libframework/adapters/ArrayAdapter.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/adapters/ArrayAdapter.hpp): `ArrayAdapter` and its iterator.
+- [`ShardScript/include/shard/libframework/adapters/EnumerableAdapter.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/adapters/EnumerableAdapter.hpp): `EnumerableAdapter` and its protocol-driving iterator.
+- [`ShardScript/src/libframework/adapters/ArrayAdapter.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/libframework/adapters/ArrayAdapter.cpp): index-based iteration over `array_length` and `array_element`.
+- [`ShardScript/src/libframework/adapters/EnumerableAdapter.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/libframework/adapters/EnumerableAdapter.cpp): `GetEnumerator`, `MoveNext`, and `Current` dispatch and fault propagation.
+- [`ShardScript/src/runtime/ObjectInstance.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/runtime/ObjectInstance.cpp): the array and field primitives the views call, including packed storage and counted stores.

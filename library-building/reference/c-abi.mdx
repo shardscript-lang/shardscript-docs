@@ -1,0 +1,402 @@
+---
+title: Flat C ABI
+description: "Reference for the generated flat C API in ShardScript v0.7.0: the ShardScriptLibrary.h library header, the complete ShardScriptExtern.h and ShardScriptExtern.hpp surfaces, their naming and lowering rules, and the capigen generator and capiparity gate that keep them in step with the C++ headers."
+---
+
+## Summary
+
+The flat C ABI is a generated, exception-shielded C surface over the entire public C++ API. A library written in C (or in Rust, Zig, or C3, through the same headers) includes `<ShardScriptLibrary.h>`, exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`, and registers its types with the same `SymbolBuilder` calls a C++ library makes. The headers are produced from the C++ declarations by `tools/capi` (`capigen`) and checked for coverage by `capiparity.toml`.
+
+## Syntax
+
+```c
+#include <ShardScriptLibrary.h>
+```
+
+```cpp
+#include <ShardScriptExtern.hpp>
+```
+
+Include exactly one of the C-dialect headers, `<ShardScriptLibrary.h>` or `<ShardScriptExtern.h>`, per translation unit. Both declare the same typedefs and enumerations, so including both redefines them.
+
+| Header | Dialect | Contents |
+| --- | --- | --- |
+| `<ShardScriptLibrary.h>` | C | The library-facing subset: status codes, projected enums, opaque handle typedefs, callback typedefs, `SymbolBuilder`, `FuncCallState` and `AsyncFuncCallState`, `shard_lib_metadata_t`, `shard_lib_dependency_info_t`, the `SHARDLIB_GETMETADATA` / `SHARDLIB_ENTRYPOINT` macros, and the value-cleanup functions. Includes only `<stdbool.h>`, `<stddef.h>`, `<stdint.h>`, `<wchar.h>`. |
+| `<ShardScriptExtern.h>` | C | The complete surface: one entry point per public C++ entity. Same declarations as the library header plus everything the library header filters out, and no entry-point macros. |
+| `<ShardScriptExtern.hpp>` | C++ | The C++-dialect spelling of the same surface. Includes `<ShardScript.hpp>` and types handle typedefs as real C++ pointers (for example `shard::ObjectInstance*`), so it is for C++ translation units only. |
+
+Link visibility comes from `SHARD_API`, defined by each header:
+
+```c
+#if defined(SHARDSCRIPT_STATIC)
+    #define SHARD_API
+#elif defined(_WIN32) || defined(__CYGWIN__)
+    #ifdef SHARD_API_EXPORT
+        #define SHARD_API __declspec(dllexport)
+    #else
+        #define SHARD_API __declspec(dllimport)
+    #endif
+#elif defined(__GNUC__)
+    #define SHARD_API __attribute__((visibility("default")))
+#else
+    #define SHARD_API
+#endif
+```
+
+The generator is built and run outside the ShardScript build; it needs an LLVM/Clang development install (Clang headers and static libraries), not just `libclang`:
+
+```bash
+cmake -B tools/capi/build -S tools/capi -G Ninja \
+  -DCMAKE_PREFIX_PATH="<llvm-dev-prefix>" \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build tools/capi/build
+```
+
+```bash
+capigen ShardScript/include/ShardScriptExtern.hpp -- \
+  -x c++ -std=c++20 \
+  -I ShardScript/include \
+  -DSHARD_API_EXPORT
+```
+
+| `capigen` option | Meaning |
+| --- | --- |
+| `<api-header> -- <compile flags>` | Header to scan, then the arguments Clang needs to parse it. |
+| `--emit=inventory` | Print the scan as a classification inventory. This is the default. |
+| `--emit=spec` | Print the same model as a JSON specification. |
+| `--api-header-prefix=<path>[,<path>]` | Header path prefixes treated as the target API rather than as dependencies. |
+
+## Parameters / Arguments
+
+The generator classifies every parameter and return by `QualType` and lowers it to one C spelling. A type it cannot classify stops the run instead of being silently typed `int`.
+
+| C++ shape | C spelling across the boundary |
+| --- | --- |
+| `void` | `void` |
+| `bool` | `int` (`0` / `1`) |
+| `int`, integer kinds | `int64_t`; narrower integers by their fixed-width type (`uint8_t`, `uint32_t`, ...) |
+| `float` | `double` |
+| `char` | `wchar_t` |
+| `nint` | `uintptr_t` |
+| `std::wstring`, `std::wstring_view`, `std::filesystem::path` | `const wchar_t*` |
+| `std::string`, `std::string_view` | `const char*` |
+| Enum | Its projected enum typedef, for example `shard_EscapeContract_t` |
+| API record passed by value or by pointer | Its opaque handle typedef, for example `shard_MethodSymbol_t` |
+| `void*` or a pointer to a known element | `void*` or the element pointer |
+| `std::span<T>`, `std::initializer_list<T>`, a container passed by value or const reference | `(const T* ptr, size_t count)` |
+| A container or string passed by non-const lvalue reference | An opaque handle the caller must obtain from the API |
+| `std::unique_ptr<T>` parameter | Ownership taken from the caller |
+| Callback | The matching C function pointer typedef |
+| Iterator | Unsupported; the run stops |
+
+Returns use the same mapping and add the out-parameter forms:
+
+| Returned shape | C form |
+| --- | --- |
+| Scalar, enum, `void` | Returned directly |
+| Record (`Handle`) | Returned as the handle typedef |
+| Boxed record (`OutHandle`) | `shard_status_t` plus `..., <Type>_t* out_value` |
+| `std::wstring`, narrow string, `path` | Buffer fill: `wchar_t* buffer, size_t buffer_len, size_t* out_len` |
+| Container (`std::vector`, `gmt::vector`, `gmt::FlatMap`, sets, maps) | Buffer fill: `<Elem>* buffer, size_t buffer_len, size_t* out_len` |
+| `std::optional<T>` | Boxed: `void** out_value`, released with the matching `shard_dispose_*` |
+| `std::unique_ptr<T>` | Released as a raw handle (`OwnedRelease`) |
+| `std::span<T>` of scalars, handles, or pointers | Buffer fill |
+| `std::span<T>` of value records | Boxed: `void** out_value` holding the span |
+
+Naming is derived mechanically from the C++ declaration:
+
+| C++ | C |
+| --- | --- |
+| `namespace shard { struct MethodSymbol; }` | `typedef struct shard_MethodSymbol* shard_MethodSymbol_t;` |
+| `enum class EscapeContract` | `typedef enum shard_EscapeContract { shard_EscapeContract_BORROWED_REFERENCE = 0, ... } shard_EscapeContract_t;` |
+| `MethodSymbol::get_return_type()` | `shard_MethodSymbol_get_return_type(...)` |
+| A free function `semver::parse_version` | `shard_semver_parse_version(...)` |
+| `SymbolBuilder<NamespaceSymbol>::SymbolBuilder(context, name, parent)` | `shard_SymbolBuilder_NamespaceSymbol_SymbolBuilder_create_from_context(...)` |
+| Overloaded `set_callback(FuncHandler)` / `set_callback(AsyncFuncHandler)` | `shard_SymbolBuilder_MethodSymbol_set_callback_sync` / `..._set_callback_async` |
+| Destructor | `<prefix>_<Type>_destroy` |
+
+The callback typedefs and the type-argument resolver belong to the library header:
+
+```c
+typedef void (*shard_func_handler_t)(shard_FuncCallState_t);
+typedef void (*shard_async_func_handler_t)(shard_AsyncFuncCallState_t);
+typedef shard_StructSymbol_t (*shard_TypeArgumentResolver_t)(shard_TypeParameterSymbol_t);
+```
+
+Library metadata and the entry points are declared as layout-identical C mirrors of `shard::ShardLibDependencyInfo` and `shard::ShardLibMetadata`:
+
+```c
+typedef struct shard_lib_dependency_info
+{
+    const wchar_t* Name;
+    const wchar_t* VersionExpression;
+} shard_lib_dependency_info_t;
+
+typedef struct shard_lib_metadata
+{
+    const wchar_t* Name;
+    const wchar_t* Description;
+    const wchar_t* Version;
+    const shard_lib_dependency_info_t* Dependencies;
+    size_t DependenciesLength;
+} shard_lib_metadata_t;
+```
+
+```c
+#ifdef __cplusplus
+    #define SHARDLIB_EXTERN_C extern "C"
+#else
+    #define SHARDLIB_EXTERN_C
+#endif
+
+#if defined(_WIN32) || defined(__CYGWIN__)
+    #define SHARDLIB_EXPORT __declspec(dllexport)
+#elif defined(__GNUC__) || defined(__clang__)
+    #define SHARDLIB_EXPORT __attribute__((visibility("default")))
+#else
+    #define SHARDLIB_EXPORT
+#endif
+
+#define SHARDLIB_GETMETADATA(lib) SHARDLIB_EXTERN_C SHARDLIB_EXPORT void \
+    ShardLib_GetMetadata(shard_lib_metadata_t* lib)
+
+#define SHARDLIB_ENTRYPOINT(context) SHARDLIB_EXTERN_C SHARDLIB_EXPORT void \
+    ShardLib_EntryPoint(shard_CompilationContext_t context)
+```
+
+`SHARDLIB_EXTERN_C` expands to `extern "C"` only under `__cplusplus` and to nothing in C. `SHARDLIB_EXPORT` is `__declspec(dllexport)` on Windows and `__attribute__((visibility("default")))` under GCC or Clang.
+
+The C macros take a pointer; the C++ macros in `<shard/LibraryMetadata.hpp>` take a reference (`shard::ShardLibMetadata&`, `shard::CompilationContext&`). A reference parameter and a pointer parameter are the same call once compiled, so the shipped symbol is identical either way.
+
+## Returns
+
+Every entry point that can fail returns `shard_status_t`; `SHARD_STATUS_OK` is `0`. Calls that produce a value write it through a trailing out parameter:
+
+| Form | Example | Meaning on return |
+| --- | --- | --- |
+| Direct value | `shard_StructSymbol_t shard_MethodSymbol_get_return_type(shard_MethodSymbol_t self)` | The handle, or `NULL` when the entity is absent or the call throws. |
+| Status plus out value | `shard_status_t shard_DiagnosticsContext_get_count(shard_DiagnosticsContext_t self, size_t* out_count)` | `out_count` receives the value; out pointers must not be `NULL`. |
+| Buffer fill | `shard_status_t shard_ArgumentsListSyntax_get_arguments(shard_ArgumentsListSyntax_t self, shard_ArgumentSyntax_t* buffer, size_t buffer_len, size_t* out_len)` | `*out_len` receives the total element count; up to `buffer_len` elements are written and the call still returns `SHARD_STATUS_OK`. |
+| String buffer fill | `shard_status_t gmt_SharedLibrary_get_path(gmt_SharedLibrary_t self, wchar_t* buffer, size_t buffer_len, size_t* out_len)` | `*out_len` receives the full length; the buffer receives at most `buffer_len - 1` wide characters plus a terminating `L'\0'`. |
+| Boxed value | `shard_status_t shard_FuncCallState_borrow_argument(shard_FuncCallState_t self, size_t index, void** out_value)` | `*out_value` is a boxed non-record value to release with the matching `shard_dispose_*` function. |
+
+The boxed and buffer forms exist because the C side cannot construct those C++ types by hand. Query the size first with `buffer = NULL, buffer_len = 0`, then call again with an allocated buffer.
+
+## Exceptions / Errors
+
+No C++ exception crosses the boundary: each entry point wraps its body in `try` / `catch` and maps the failure onto a status code.
+
+| Status | Value | Mapped from |
+| --- | --- | --- |
+| `SHARD_STATUS_OK` | 0 | Success. |
+| `SHARD_STATUS_ERROR_INVALID_ARGUMENT` | 1 | `std::invalid_argument`. |
+| `SHARD_STATUS_ERROR_NULL_POINTER` | 2 | A `NULL` handle, or a required out pointer, was passed. |
+| `SHARD_STATUS_ERROR_OUT_OF_MEMORY` | 3 | `std::bad_alloc`. |
+| `SHARD_STATUS_ERROR_INDEX_OUT_OF_BOUNDS` | 4 | `std::out_of_range`. |
+| `SHARD_STATUS_ERROR_TYPE_MISMATCH` | 5 | Reserved for callers; the generated code does not currently produce it. |
+| `SHARD_STATUS_ERROR_EXECUTION_FAILED` | 6 | `std::exception` other than the mapped types. |
+| `SHARD_STATUS_ERROR_UNHANDLED_EXCEPTION` | 7 | A non-`std::exception` throw. |
+| `SHARD_STATUS_ERROR_LENGTH_EXCEEDED` | 8 | `std::length_error`. |
+| `SHARD_STATUS_ERROR_SYMBOL_NOT_FOUND` | 9 | Reserved for callers; the generated code does not currently produce it. |
+| `SHARD_STATUS_ERROR_UNSUPPORTED` | 10 | An operation the flat surface cannot express, including a failed box allocation. |
+| `SHARD_STATUS_ERROR_DELETED_OPERATION` | 11 | A declared-but-deleted C++ member. |
+
+Entry points that return a handle directly have nowhere to put a status: a failure is reported as `NULL`. Treat a `NULL` handle as "the call failed" and prefer the status-returning overload where one exists.
+
+## Remarks
+
+**Generation pipeline.** `capigen` is a host-side Clang libTooling tool under `tools/capi`; it is not part of the ShardScript build and is not built by the normal preset. Its phases are:
+
+1. **scan**: recursively walk the API header, collect the public surface, and classify every parameter and return by `QualType` into a shape (`Void`, `Boolean`, `Integer`, `Unsigned`, `Floating`, `Character`, `WideString`, `WideStringView`, `NarrowString`, `NarrowStringView`, `Path`, `Enum`, `Handle`, `Pointer`, `OwningRecord`, `Span`, `InitializerList`, `Vector`, `FlatMap`, `Set`, `Map`, `Optional`, `Function`, `Iterator`, `Unknown`).
+2. **emit**: assign each classified type a lowering (`Direct`, `Pointer`, `Handle`, `CString`, `PointerCount`, `OpaqueHandle`, `BufferFill`, `Callback`, `OwnedRelease`, `OwnedTake`, `OutBox`, `OutHandle`) and print the flat surface from that single model.
+
+This replaced an earlier Python/libclang pair in which an unknown type silently became `int`. Now a shape that classifies as `Shape::Unknown`, or that lowers to `Lowering::Unsupported` (an iterator, a returned `std::initializer_list`, a parameter that is `std::optional<T>`) stops the run.
+
+**Parity gate.** `capiparity.toml` at the repository root configures the parity check that compares the C++ API against the flat header. Command-line arguments take priority over the file, and file values take priority over built-in defaults.
+
+| Key | Checked-in value | Meaning |
+| --- | --- | --- |
+| `threshold` | `100.0` | Required coverage percentage of the API surface. |
+| `format` | `"table"` | Report layout. |
+| `api_header_prefix` | `["D:/repos/Rikitav/ShardScript/ShardScript/include"]` | Header path prefixes that count as the target API. |
+| `flat_api_header` | `.../ShardScript/include/ShardScriptExtern.hpp` | The flat header being measured. |
+| `input` | `.../ShardScript/include/ShardScriptExtern.hpp` | The translation unit handed to the compiler. |
+| `compile_flags` | `-x c++ -std=c++20`, include paths for `libuv`, `mimalloc`, `string-intern`, `-DSHARD_API_EXPORT` | Arguments needed to parse the header. |
+
+**Generated files are checked in.** `ShardScript/include/ShardScriptLibrary.h`, `ShardScript/include/ShardScriptExtern.h`, and `ShardScript/include/ShardScriptExtern.hpp` sit next to the C++ headers, and the implementation (`ShardScript/src/ShardScriptExtern.cpp`) is an ordinary source file picked up by the `src/*.cpp` glob. Regenerating means rebuilding `capigen` and re-emitting; the build itself only compiles the result.
+
+**Hand-written exceptions.** A small block at the end of `ShardScriptExtern.hpp`, labelled "Embedder conveniences", holds entry points that wrap a C++ shape with no C spelling and are declared outside the generated region so they survive regeneration: `shard_DiagnosticsContext_get_diagnostic_at`, `shard_VirtualMachine_get_unhandled_message_w`, and `shard_CompilationContext_add_libraries_w`. The value-cleanup functions (`shard_free_string`, `shard_free_wstring`, `shard_dispose_*`) are likewise part of the stable surface.
+
+**What the C surface does not include.** The flat API projects types and functions, not the language. A C library still has to register every symbol with `SymbolBuilder`, declare its `EscapeContract`s, and implement handlers against `shard_FuncCallState_t`; the rules for those are the same as for C++ and are documented under the other Reference pages. Because the nested `SymbolBuilder<T>` handle typedefs are opaque, a C caller reaches a builder through `shard_SymbolBuilder_<Type>_SymbolBuilder_create_*`, chains the returned handle through further calls, takes the finished symbol with `_get_symbol`, and releases the wrapper with `shard_SymbolBuilder_<Type>_SymbolBuilder_destroy`. Destroying the wrapper does not destroy the symbol, which belongs to the symbol table.
+
+**Cleanup rules.**
+
+- A handle from a `_create*` call is released with the matching `_destroy`.
+- A boxed non-record value from a `void** out_value` is released with the matching `shard_dispose_*` (for example `shard_dispose_shard_heaped_shard_objectinstance` for a `Heaped<ObjectInstance>` claim).
+- A string returned by value is freed with `shard_free_string` (narrow) or `shard_free_wstring` (wide).
+- A buffer filled by a buffer-fill call belongs to the caller; a boxed value still needs its `shard_dispose_*` release.
+
+## Examples
+
+### A C library: metadata, entry point, registration
+
+```c
+#include <ShardScriptLibrary.h>
+
+enum CounterSlot
+{
+    COUNTER_TOTAL = 0
+};
+
+static void counter_ctor(shard_FuncCallState_t state)
+{
+    shard_ObjectInstance_t self = NULL;
+    shard_ObjectInstance_t initial = NULL;
+
+    if (shard_FuncCallState_get_argument(state, 0, &self) != SHARD_STATUS_OK)
+    {
+        shard_FuncCallState_throw_runtime(state, L"counter constructor has no receiver");
+        return;
+    }
+
+    if (shard_FuncCallState_get_argument(state, 1, &initial) != SHARD_STATUS_OK)
+    {
+        shard_FuncCallState_throw_runtime(state, L"counter constructor has no initial value");
+        return;
+    }
+
+    shard_ObjectInstance_set_field_by_slot(self, COUNTER_TOTAL, initial);
+}
+
+static shard_status_t register_counter(shard_CompilationContext_t context)
+{
+    shard_SemanticModel_t model = shard_CompilationContext_get_semantic_model(context);
+    shard_SymbolTable_t table = shard_SemanticModel_get_table(model);
+    shard_StructSymbol_t intType = shard_SymbolTable_get_integer_primitive(table);
+
+    shard_SymbolBuilder_NamespaceSymbol_t ns = NULL;
+    shard_status_t status = shard_SymbolBuilder_NamespaceSymbol_SymbolBuilder_create_from_context(
+        context, L"counter", NULL, &ns);
+
+    if (status != SHARD_STATUS_OK)
+    {
+        return status;
+    }
+
+    shard_SymbolBuilder_StructSymbol_t counter = NULL;
+    status = shard_SymbolBuilder_NamespaceSymbol_add_struct(
+        ns, L"Counter", shard_SymbolLinking_Instance, shard_SymbolAccesibility_Public, &counter);
+
+    if (status == SHARD_STATUS_OK)
+    {
+        shard_SymbolBuilder_FieldSymbol_t total = NULL;
+        status = shard_SymbolBuilder_StructSymbol_add_field(
+            counter, L"Total", intType, shard_SymbolLinking_Instance, shard_SymbolAccesibility_Private, &total);
+    }
+
+    if (status == SHARD_STATUS_OK)
+    {
+        shard_SymbolBuilder_ConstructorSymbol_t ctor = NULL;
+        status = shard_SymbolBuilder_StructSymbol_add_constructor(counter, shard_SymbolAccesibility_Public, &ctor);
+
+        if (status == SHARD_STATUS_OK)
+        {
+            shard_SymbolBuilder_ConstructorSymbol_add_parameter(
+                ctor, L"initial", intType, shard_EscapeContract_INSTANCE_BOUNDED);
+            shard_SymbolBuilder_ConstructorSymbol_set_instance_escape(
+                ctor, shard_EscapeContract_BORROWED_REFERENCE);
+            shard_SymbolBuilder_ConstructorSymbol_set_callback(ctor, counter_ctor);
+            shard_SymbolBuilder_ConstructorSymbol_SymbolBuilder_destroy(ctor);
+        }
+    }
+
+    shard_SymbolBuilder_StructSymbol_SymbolBuilder_destroy(counter);
+    shard_SymbolBuilder_NamespaceSymbol_SymbolBuilder_destroy(ns);
+
+    return status;
+}
+
+SHARDLIB_GETMETADATA(lib)
+{
+    lib->Name = L"shard.counter";
+    lib->Description = L"Counter type for ShardScript";
+    lib->Version = L"1.0.0";
+    lib->Dependencies = NULL;
+    lib->DependenciesLength = 0;
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    register_counter(context);
+}
+```
+
+`Counter` is created in the root namespace because the parent handle is `NULL`; the constructor parameter is `ESC_BOUNDED` because the handler stores it into the new instance, and the instance escape is `ESC_BORROW` because the constructor does not leak the new object.
+
+### Reading a buffer-filled result from C
+
+```c
+#include <stddef.h>
+#include <stdlib.h>
+
+wchar_t* read_path(gmt_SharedLibrary_t library)
+{
+    size_t length = 0;
+
+    if (gmt_SharedLibrary_get_path(library, NULL, 0, &length) != SHARD_STATUS_OK)
+    {
+        return NULL;
+    }
+
+    wchar_t* buffer = (wchar_t*)malloc((length + 1) * sizeof(wchar_t));
+
+    if (buffer == NULL)
+    {
+        return NULL;
+    }
+
+    if (gmt_SharedLibrary_get_path(library, buffer, length + 1, &length) != SHARD_STATUS_OK)
+    {
+        free(buffer);
+        return NULL;
+    }
+
+    return buffer;
+}
+```
+
+### Rebuilding the generated headers
+
+```bash
+# the generator is a separate Clang libTooling project
+cmake -B tools/capi/build -S tools/capi -G Ninja \
+  -DCMAKE_PREFIX_PATH="<llvm-dev-prefix>" \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build tools/capi/build
+
+# classify the API header and print the JSON model of the surface
+tools/capi/build/capigen --emit=spec \
+  ShardScript/include/ShardScriptExtern.hpp -- \
+  -x c++ -std=c++20 \
+  -I ShardScript/include \
+  -DSHARD_API_EXPORT
+```
+
+## See also
+
+- [Headers Quick Reference](/library-building/reference/headers-quick-reference)
+- [ShardLib Entry Point](/library-building/reference/shardlib-entrypoint)
+- [Accessibility and Linking](/library-building/reference/accessibility-and-linking)
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts)
+- [FuncCallState](/library-building/reference/func-call-state)
+- [Native Library Overview](/library-building/concepts/native-library-overview)
+
+## Source
+
+- [`ShardScript/include/ShardScriptLibrary.h`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/ShardScriptLibrary.h): C-dialect library surface and entry-point macros.
+- [`ShardScript/include/ShardScriptExtern.h`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.h): complete C-dialect flat API declarations.
+- [`ShardScript/include/ShardScriptExtern.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.hpp): C++-dialect flat API declarations.
+- [`ShardScript/src/ShardScriptExtern.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/ShardScriptExtern.cpp): generated entry-point implementations and value cleanup.
+- [`tools/capi/main.cpp`](https://github.com/Rikitav/ShardScript/blob/main/tools/capi/main.cpp) and [`tools/capi/CMakeLists.txt`](https://github.com/Rikitav/ShardScript/blob/main/tools/capi/CMakeLists.txt): the `capigen` generator.
+- [`capiparity.toml`](https://github.com/Rikitav/ShardScript/blob/main/capiparity.toml): parity-gate configuration.
+- [`ShardScript/include/shard/LibraryMetadata.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/LibraryMetadata.hpp): the C++ metadata and entry-point macros the C mirrors match.

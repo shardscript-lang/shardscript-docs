@@ -1,0 +1,513 @@
+---
+title: FuncCallState
+description: "Authoritative reference for the synchronous native callback state in v0.7 — argument getters, return setters, InvokeResult, InvokeScratch, DelegateRef, tiered try_invoke_* calls, placement construction, and fault helpers."
+---
+
+## Summary
+
+`FuncCallState` is the object handed to every synchronous native handler (`FuncHandler = void (*)(FuncCallState&)`). It describes the current invocation and exposes its arguments, receiver, fields, arrays, return destination, allocation helpers, nested invocation helpers, and fault-raising helpers.
+
+## Syntax
+
+```cpp
+// <shard/libframework/FuncCallState.hpp>
+class SHARD_API FuncCallState
+{
+public:
+    FuncCallState(VirtualMachine& vm, CallStackFrame* frame, MethodSymbol* method = nullptr);
+
+    // frame
+    VirtualMachine& get_vm() const;
+    CallStackFrame* get_frame() const;
+
+    // arguments
+    std::size_t get_argument_count() const;
+    ObjectInstance get_argument(std::size_t index) const;
+    Borrowed<ObjectInstance> borrow_argument(std::size_t index) const;
+    Heaped<ObjectInstance> heaped(ObjectInstance value) const;
+    Bounded<ObjectInstance> store_field(std::uint32_t slot, ObjectInstance value) const;
+    FieldView field(std::uint32_t slot) const;
+    ArrayView array(ObjectInstance value) const;
+
+    bool get_boolean_argument(std::size_t index) const;
+    std::int64_t get_integer_argument(std::size_t index) const;
+    double get_float_argument(std::size_t index) const;
+    std::uintptr_t get_nint_argument(std::size_t index) const;
+    wchar_t get_char_argument(std::size_t index) const;
+    std::wstring_view get_string_argument(std::size_t index) const;
+
+    bool is_nullable_argument(std::size_t index) const;
+    bool get_nullable_has_value(std::size_t index) const;
+    ObjectInstance get_nullable_argument(std::size_t index) const;
+
+    template<typename... TArgs>
+    std::tuple<TArgs...> get_arguments() const;
+
+    // returns
+    void set_return(ObjectInstance value);
+    void set_return_boolean(bool value);
+    void set_return_integer(std::int64_t value);
+    void set_return_nint(std::uintptr_t value);
+    void set_return_float(double value);
+    void set_return_char(wchar_t value);
+    void set_return_byte(std::uint8_t value);
+    void set_return_string(std::wstring_view value);
+
+    void set_return_empty_nullable();
+    void set_return_nullable_boolean(bool hasValue, bool value);
+    void set_return_nullable_integer(bool hasValue, std::int64_t value);
+    void set_return_nullable_nint(bool hasValue, std::uintptr_t value);
+    void set_return_nullable_float(bool hasValue, double value);
+    void set_return_nullable_char(bool hasValue, wchar_t value);
+    void set_return_nullable_byte(bool hasValue, std::uint8_t value);
+    void set_return_nullable_string(bool hasValue, std::wstring_view value);
+    void set_return_nullable_reference(bool hasValue, ObjectInstance value);
+
+    ObjectInstance get_return_value() const;
+    ObjectInstance get_return_destination() const;
+
+    // faults
+    void propagate(ObjectInstance exception);
+    void throw_runtime(std::wstring_view message);
+    void throw_argument_null(std::wstring_view message);
+    void throw_argument_out_of_range(std::wstring_view message);
+
+    // allocation
+    ObjectInstance allocate_array(StructSymbol* elementType, std::int64_t length);
+    ObjectInstance allocate_byte_array(std::int64_t length);
+
+    // invocation
+    InvokeResult try_invoke_method(MethodSymbol* method, std::span<const ObjectInstance> args);
+    InvokeResult try_invoke_method(MethodSymbol* method, std::initializer_list<ObjectInstance> args);
+    ObjectInstance invoke_native(FuncHandler handler, std::span<const ObjectInstance> args);
+    ObjectInstance invoke_native(FuncHandler handler, std::initializer_list<ObjectInstance> args);
+    InvokeResult try_invoke_into(MethodSymbol* method, std::span<const ObjectInstance> args, ObjectInstance destination);
+    std::optional<std::int64_t> try_invoke_integer(MethodSymbol* method, std::span<const ObjectInstance> args, ObjectInstance& outException);
+    std::optional<std::int64_t> try_invoke_integer(MethodSymbol* method, std::initializer_list<ObjectInstance> args, ObjectInstance& outException);
+    std::optional<bool> try_invoke_boolean(MethodSymbol* method, std::span<const ObjectInstance> args, ObjectInstance& outException);
+    std::optional<bool> try_invoke_boolean(MethodSymbol* method, std::initializer_list<ObjectInstance> args, ObjectInstance& outException);
+
+    InvokeResult new_object(StructSymbol* type);
+    InvokeResult new_object(StructSymbol* type, ConstructorSymbol* ctor, std::span<const ObjectInstance> args);
+    InvokeResult new_object(StructSymbol* type, ConstructorSymbol* ctor, std::initializer_list<ObjectInstance> args);
+    Borrowed<ObjectInstance> new_object_into(std::byte* destination, std::size_t bytes, StructSymbol* type, ConstructorSymbol* ctor, std::span<const ObjectInstance> args);
+    Borrowed<ObjectInstance> new_object_into(std::byte* destination, std::size_t bytes, StructSymbol* type, ConstructorSymbol* ctor, std::initializer_list<ObjectInstance> args);
+
+    InvokeResult get_property(ObjectInstance obj, PropertySymbol* property);
+    InvokeResult set_property(ObjectInstance obj, PropertySymbol* property, ObjectInstance value);
+
+    DelegateRef wrap_delegate(ObjectInstance delegate);
+
+    // async
+    ObjectInstance launch_async(MethodSymbol* method, std::span<const ObjectInstance> args);
+    ObjectInstance launch_async(MethodSymbol* method, std::initializer_list<ObjectInstance> args);
+    ObjectInstance await(ObjectInstance task);
+    bool is_task_completed(ObjectInstance task);
+    void complete(ObjectInstance task, ObjectInstance result);
+    void complete(ObjectInstance task);
+    void fail(ObjectInstance task, ObjectInstance exception);
+};
+```
+
+The inline comments in the declaration group the members by role.
+
+The result types used by the invocation helpers:
+
+```cpp
+// <shard/libframework/FuncCallState.hpp>
+class SHARD_API InvokeResult
+{
+public:
+    InvokeResult(ObjectInstance value, ObjectInstance exception);
+
+    explicit operator bool() const;
+    bool is_ok() const;
+    ObjectInstance get_value() const;
+    ObjectInstance get_exception() const;
+    Heaped<ObjectInstance> take_owned() const;
+};
+
+class SHARD_API InvokeScratch
+{
+public:
+    static constexpr std::size_t PayloadBytes = 16;
+
+    InvokeScratch();
+    std::byte* payload() const;
+};
+
+class SHARD_API DelegateRef
+{
+public:
+    DelegateRef();
+    DelegateRef(VirtualMachine& vm, ObjectInstance delegate);
+    ~DelegateRef();
+
+    ObjectInstance operator()(std::span<const ObjectInstance> args) const;
+    ObjectInstance operator()(std::initializer_list<ObjectInstance> args = {}) const;
+    ObjectInstance operator()(ObjectInstance destination, std::span<const ObjectInstance> args) const;
+    ObjectInstance operator()(ObjectInstance destination, std::initializer_list<ObjectInstance> args = {}) const;
+
+    bool is_valid() const;
+    ObjectInstance get_instance() const;
+    std::optional<std::int64_t> call_integer(std::span<const ObjectInstance> args) const;
+    std::optional<std::int64_t> call_integer(std::initializer_list<ObjectInstance> args = {}) const;
+    std::optional<bool> call_boolean(std::span<const ObjectInstance> args) const;
+    std::optional<bool> call_boolean(std::initializer_list<ObjectInstance> args = {}) const;
+};
+```
+
+## Parameters / Arguments
+
+The constructor is called by the VM, not by library code; a handler only ever receives a constructed `FuncCallState&`.
+
+| Constructor parameter | Meaning |
+| --- | --- |
+| `VirtualMachine& vm` | The running VM. Allocation and GC pinning go through it, as do exceptions and nested invocation. |
+| `CallStackFrame* frame` | The call frame whose argument slots and return slot this state exposes. |
+| `MethodSymbol* method` | The member being invoked. Used by the nullable getters to inspect the declared parameter types; may be `nullptr` when the state was constructed without one, in which case every slot reports as non-nullable. |
+
+Argument indices are zero-based over the invocation's argument slots:
+
+| Member kind | Slot `0` | First declared parameter |
+| --- | --- | --- |
+| Static method / function (`LINK_STATIC`) | first parameter | index `0` |
+| Instance method, getter, setter, constructor, operator (`LINK_INSTANCE`) | receiver (or constructed instance) | index `1` |
+| Indexator | receiver at `0`, parameters from `1` | index `1` |
+
+## Returns
+
+The typed getters return the C++ value each argument slot holds:
+
+| Getter | Result | ShardScript argument |
+| --- | --- | --- |
+| `get_boolean_argument(i)` | `bool` | `bool` |
+| `get_integer_argument(i)` | `std::int64_t` | `int` (and widening integer kinds) |
+| `get_float_argument(i)` | `double` | `float` |
+| `get_nint_argument(i)` | `std::uintptr_t` | `nint` |
+| `get_char_argument(i)` | `wchar_t` | `char` |
+| `get_string_argument(i)` | `std::wstring_view` | `string` |
+| `get_argument(i)` | `ObjectInstance` | any slot, by value handle |
+| `borrow_argument(i)` | `Borrowed<ObjectInstance>` | any slot, as a call-scoped claim |
+| `get_nullable_argument(i)` | `ObjectInstance` | the underlying value of a non-null `T?` |
+
+`get_arguments<T...>()` returns `std::tuple<T...>`. See [Native Callback Helpers](/library-building/reference/native-callback-helpers) for the accepted template types.
+
+`InvokeResult` reports either a value or an exception, not both:
+
+| Member | Result |
+| --- | --- |
+| `is_ok()` / `explicit operator bool()` | `true` when the callee returned normally (no exception). |
+| `get_value()` | The produced value, or a null `ObjectInstance` on failure. |
+| `get_exception()` | The raised exception, or a null `ObjectInstance` on success. |
+| `take_owned()` | `Heaped<ObjectInstance>` holding the value with a counted reference; an empty holder on failure. |
+
+The scalar invoke shortcuts `try_invoke_integer` and `try_invoke_boolean` return `std::optional<T>`: a value on success, `std::nullopt` when the callee raised (the exception is written to `outException`) or when the callee does not return that scalar kind.
+
+`new_object` returns `InvokeResult` holding the new instance or the constructor's exception. `new_object_into` returns `Borrowed<ObjectInstance>` for the placed object, or a null holder when the constructor raised (the raise is already recorded for this call).
+
+`allocate_array` and `allocate_byte_array` return `ObjectInstance` handles to freshly allocated arrays. `wrap_delegate` returns a move-only `DelegateRef`. `get_return_value` returns the current return slot; `get_return_destination` returns the caller-provided return destination, or null for an ordinary call.
+
+## Exceptions / Errors
+
+Two distinct error channels exist: C++ exceptions thrown by the call state for contract violations, and managed faults raised through the VM that unwind script code once the handler returns.
+
+C++ exceptions thrown by `FuncCallState` and its helpers:
+
+- `std::out_of_range("argument index out of range")`: `get_argument` (and therefore every getter that reads through it) when `index >= get_argument_count()`, or when the frame is null.
+- `std::invalid_argument("expected N arguments, got M")`: `get_arguments<T...>()` when the template arity does not match the argument count.
+- `std::invalid_argument("argument is not nullable")`: `get_nullable_has_value` and `get_nullable_argument` when the indexed slot is not a declared nullable parameter.
+- `std::invalid_argument("a store needs the receiver")`: `store_field` when slot `0` is null.
+- `std::invalid_argument("try_invoke_into: destination memory does not belong to the runtime")`: `try_invoke_into` when the destination is neither this call's return destination nor a heap-backed cell.
+- `std::invalid_argument("a placement needs a destination and a type")`: `new_object_into` with a null destination or null type.
+- `std::invalid_argument("the destination cannot hold the placed type")`: `new_object_into` when the destination byte count is smaller than the type's shape size.
+- `std::invalid_argument("a destination that is not the return slot may not hold references")`: `new_object_into` when the destination is not this call's return destination and the type has reference or nullable fields.
+- `std::invalid_argument("property has no getter")` / `std::invalid_argument("property has no setter")`: `get_property` / `set_property`.
+- `std::runtime_error("DelegateRef is not valid")`: any `DelegateRef` call on a default-constructed, moved-from, or null-delegate ref.
+- `std::runtime_error("delegate target is not callable")`: `DelegateRef` invocation when the value has no concrete shape or no method to call.
+
+Managed faults raised through the call state:
+
+- `throw_runtime(message)` raises a `RuntimeException` with the given message.
+- `throw_argument_null(message)` raises a `RuntimeException` whose message begins with `ArgumentNullException: `.
+- `throw_argument_out_of_range(message)` raises a `RuntimeException` whose message begins with `ArgumentOutOfRangeException: `.
+- `propagate(exception)` raises an already-constructed exception object.
+
+Managed exceptions raised by nested calls do not escape as C++ exceptions: `try_invoke_method`, `try_invoke_into`, `new_object`, `get_property`, and `set_property` return the exception inside an `InvokeResult`; `try_invoke_integer` and `try_invoke_boolean` write it to `outException`. `invoke_native` and the unguarded `DelegateRef` call paths raise through the VM. `new_object_into` calls `propagate` on a constructor exception, so the fault is already raised when the helper returns.
+
+## Remarks
+
+### Frame and argument model
+
+The arguments are valid for the duration of the call and no longer; the runtime keeps them alive while the call is active and releases them when the handler returns. `get_argument` returns a value handle to the argument's storage, not a copy of the underlying object. Pointers extracted through native handles or `as_pointer()` are likewise valid only while the underlying object stays reachable.
+
+A `Borrowed<ObjectInstance>` from `borrow_argument` expresses that call-scoped lifetime in the type system; a `Bounded<ObjectInstance>` from `store_field` expresses that the receiver's field now keeps the value alive; a `Heaped<ObjectInstance>` from `heaped` or `InvokeResult::take_owned` carries its own counted reference. See [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts).
+
+`heaped(value)` makes a counted copy of a value that may live only for this call, so the returned holder can outlive the call. `store_field(slot, value)` writes a reference into the receiver's field and returns it as `Bounded<ObjectInstance>`. `field(slot)` gives a `FieldView` over one receiver field; `array(value)` gives an `ArrayView` over an array value.
+
+### Argument getters and nullability
+
+`get_string_argument(i)` returns a `std::wstring_view` over the engine's string payload. A null or empty string yields an empty view. The view points into engine storage and is valid only for the call; copy it into a `std::wstring` to keep it longer.
+
+Nullable slots use the dedicated getters. `is_nullable_argument(i)` checks the method's declared parameter type (it returns `false` if the state was constructed without a method, if `index` addresses the receiver, or if the index is out of the declared parameter range). `get_nullable_has_value(i)` returns `true` when a value is present. `get_nullable_argument(i)` returns the underlying value as an `ObjectInstance`. Both `get_nullable_*` methods throw `std::invalid_argument` for a non-nullable slot.
+
+### Returns and return destinations
+
+The `set_return_*` setters write into the return slot, which may be the caller's own return destination when the caller supplied one. Call a setter once per handler. For nullable returns, `set_return_empty_nullable()` writes null; the `set_return_nullable_*(hasValue, value)` overloads write null when `hasValue` is `false` and the underlying value otherwise. `set_return_nullable_reference(hasValue, value)` also treats a null value as empty.
+
+`get_return_destination()` returns the caller-provided destination when there is one, and is the storage `try_invoke_into` and `new_object_into` accept as a fully tracked place to build a result. `get_return_value()` reads the current return slot.
+
+`get_arguments<T...>()` supports `bool`, `std::int64_t`, `double`, `wchar_t`, `std::uint8_t`, `std::wstring_view`, `gmt::wstring`, `gmt::string`, `ObjectInstance`, and any native pointer `T*`. It throws `std::invalid_argument` on an arity mismatch and returns a null `ObjectInstance` / `nullptr` for a null reference or pointer argument.
+
+### InvokeResult and InvokeScratch
+
+`InvokeResult` is the result type of the capture-style invocation helpers. It holds exactly one of a value or an exception; `is_ok()` (or `operator bool`) tests success, `get_value()` and `get_exception()` read the side that is present, and `take_owned()` turns a successful value into a counted `Heaped<ObjectInstance>` holder (an empty holder on failure). Use `take_owned()` when the value must outlive the call inside the handler.
+
+`InvokeScratch` is runtime-owned storage for an in-place invoke result. It is reused between calls, is not handed to script code, and is not reference-counted. Because it is not tracked as a root, it may only hold scalar results; a type that carries reference fields must not be stored there.
+
+### Tiered `try_invoke_*` helpers
+
+The call state offers four levels of nested managed invocation, each with a different allocation and error contract:
+
+1. **`try_invoke_method(method, args)`**: general capture-style call. Returns an `InvokeResult`; the callee's exception lands in the result and does not unwind this handler. The returned value may be a fresh cell or a reference result.
+2. **`try_invoke_into(method, args, destination)`**: the same, with the result written into caller storage instead of a fresh heap allocation. The destination must be this call's own return destination or a heap-backed cell; anything else throws `std::invalid_argument`. Use it when you already have a destination and want to avoid an extra allocation.
+3. **`try_invoke_integer(method, args, outException)` / `try_invoke_boolean(...)`**: scalar shortcuts for driving a value-returning method in a loop. When the method's declared return type is the matching primitive, the result is written into the state's `InvokeScratch` and read out by value, so nothing is allocated and nothing addressable escapes. Returns `std::nullopt` if the callee raised (the exception is stored in `outException`) or if the method did not return that scalar kind.
+4. **`invoke_native(handler, args)`**: calls another native `FuncHandler` with a synthesized argument list. The handler reads those arguments as its own arguments, and a raise lands on this call's interruption state, so the caller treats it like a nested managed call.
+
+All helpers accept either a `std::span<const ObjectInstance>` or a `std::initializer_list<ObjectInstance>`; the initializer-list overload forwards to the span overload.
+
+### Constructing objects
+
+`new_object(type)` allocates an instance of `type` and runs its parameterless constructor if the definition has one; if no parameterless constructor exists, it returns the allocated instance without invoking a constructor. `new_object(type, ctor, args)` allocates an instance and invokes `ctor` with the new instance prepended as the receiver. Both return an `InvokeResult`: an exception raised by the constructor is returned in the result, not raised on the frame.
+
+`new_object_into(destination, bytes, type, ctor, args)` builds the object in storage the caller owns instead of on the heap (typically the call's return destination, an alloca, or a caller buffer). The destination must be aligned for the type and at least as large as the type's shape size. The helper keeps the placed instance alive for the duration of the constructor, so a constructor that allocates cannot reclaim what it has already built. Only the return destination is tracked as a root, so a destination that is anything else may not hold references; the helper throws `std::invalid_argument` for a type with reference or nullable fields unless the destination is the return destination. If the constructor raises, the helper propagates the exception onto the call and returns a null `Borrowed<ObjectInstance>`. Passing `nullptr` for `ctor` returns the instance without invoking a constructor.
+
+### Properties
+
+`get_property(obj, property)` and `set_property(obj, property, value)` invoke the property's getter or setter through `try_invoke_method`, returning an `InvokeResult`. They throw `std::invalid_argument` when the property has no getter or no setter respectively.
+
+### Delegates and `DelegateRef`
+
+`wrap_delegate(delegate)` wraps a delegate value in a `DelegateRef`, a callable RAII handle that keeps the delegate and its captured state reachable for the duration of the ref. `DelegateRef` is move-only (copy construction and copy assignment are deleted); a default-constructed or moved-from ref reports `is_valid() == false` and throws `std::runtime_error("DelegateRef is not valid")` when called. `get_instance()` returns the wrapped delegate handle.
+
+Calling a `DelegateRef` has two shapes:
+
+- `ref(args)` invokes the delegate body and returns its result as an `ObjectInstance`. The delegate body is called with its captured state as the receiver, and the caller's arguments follow it.
+- `ref(destination, args)` writes the result into caller-supplied destination storage instead of a fresh allocation. The destination must be runtime-owned storage the caller may not keep afterwards.
+
+`call_integer(args)` and `call_boolean(args)` are scalar shortcuts for driving a delegate in a loop: the value is read out of the ref's `InvokeScratch` and returned by value, so nothing is allocated and nothing addressable escapes. They return `std::nullopt` when the body raised or returned another kind.
+
+`DelegateRef` values are wrapped from delegates the caller already holds. The wrapper does not keep the originating delegate alive on its own, so keep the delegate reachable (for example, in a field of a live object or in a pinned holder) for as long as the ref is used.
+
+### Faults: `throw_*` and `propagate`
+
+`throw_runtime(message)` builds a `RuntimeException` with the given message, keeps it alive while the message string is allocated, and raises it through the same path as `propagate`. `throw_argument_null(message)` and `throw_argument_out_of_range(message)` prefix the message with `ArgumentNullException: ` and `ArgumentOutOfRangeException: ` respectively and raise a `RuntimeException`. `propagate(exception)` re-raises an already-constructed exception for this call, so unwinding continues in script code once the handler returns.
+
+`throw_*` and `propagate` are for managed faults. Do not let C++ exceptions cross the handler boundary; they are not converted into script exceptions. A handler that calls `throw_*` should `return;` immediately.
+
+### Allocation
+
+`allocate_array(elementType, length)` allocates an array of `elementType` with both the array type and element shape resolved through the collector. `allocate_byte_array(length)` allocates a `byte[]`. Both return a fresh `ObjectInstance` handle; the allocation is a heap object and follows the normal GC lifetime rules. Pin it if you allocate again before storing it somewhere the collector can see.
+
+### Async surface
+
+`FuncCallState` also exposes the async primitives a synchronous native handler drives managed async work through: `launch_async(method, args)` starts managed async work and returns its task, `await(task)` blocks for it and returns its result, `is_task_completed(task)` polls it, and `complete` / `fail` settle an externally created task. These are the synchronous-facing half of the async API; the dedicated asynchronous handler state is documented in [AsyncFuncCallState](/library-building/reference/async-func-call-state).
+
+### Relationship to deleted v0.6 types
+
+`CallState`, `ObjectRef`, `shard::runtime_exception`, `NativeHelpers.hpp`, and `NativeAsync.hpp` no longer exist. Their replacements are `FuncCallState` / `AsyncFuncCallState`, `ObjectInstance` by value, `throw_runtime` / `propagate`, the `get_arguments` / typed-getter / `wrap_native` helpers, and the async methods above.
+
+## Examples
+
+### A handler using typed getters and a nested call
+
+```cpp
+#include <ShardScript.hpp>
+
+#include <cstdint>
+
+using namespace shard;
+
+namespace
+{
+    // Filled in during registration; handlers read symbols through these cached pointers.
+    MethodSymbol* s_combine = nullptr;
+
+    void combine(FuncCallState& state)
+    {
+        std::int64_t left = state.get_integer_argument(0);
+        std::int64_t right = state.get_integer_argument(1);
+        state.set_return_integer(left + right);
+    }
+
+    void add_via_combine(FuncCallState& state)
+    {
+        std::int64_t value = state.get_integer_argument(0);
+
+        ObjectInstance raised = ObjectInstance::null();
+        std::optional<std::int64_t> result =
+            state.try_invoke_integer(s_combine, { value, value }, raised);
+
+        if (!result.has_value())
+        {
+            state.propagate(raised);
+            return;
+        }
+
+        state.set_return_integer(result.value());
+    }
+}
+```
+
+### Driving a delegate in a loop
+
+```cpp
+void sum_over_delegate(FuncCallState& state)
+{
+    DelegateRef predicate = state.wrap_delegate(state.get_argument(0));
+    ObjectInstance values = state.get_argument(1);
+
+    if (!predicate.is_valid())
+    {
+        state.throw_argument_null(L"predicate");
+        return;
+    }
+
+    ArrayView view = state.array(values);
+    std::int64_t total = 0;
+
+    for (std::int64_t index = 0; index < view.length(); index += 1)
+    {
+        std::optional<bool> keep = predicate.call_boolean({ view.at(index) });
+
+        if (!keep.has_value())
+        {
+            state.throw_runtime(L"predicate raised or returned a non-boolean");
+            return;
+        }
+
+        if (keep.value())
+        {
+            total += 1;
+        }
+    }
+
+    state.set_return_integer(total);
+}
+```
+
+### Building an object into the call's return slot
+
+```cpp
+namespace
+{
+    // Resolved during registration.
+    StructSymbol* s_pointType = nullptr;
+    ConstructorSymbol* s_pointCtor = nullptr;
+}
+
+void make_point(FuncCallState& state)
+{
+    ObjectInstance destination = state.get_return_destination();
+
+    if (destination.is_null())
+    {
+        InvokeResult created = state.new_object(
+            s_pointType,
+            s_pointCtor,
+            { state.get_integer_argument(0), state.get_integer_argument(1) });
+
+        if (created.is_ok())
+        {
+            state.set_return(created.get_value());
+        }
+        else
+        {
+            state.propagate(created.get_exception());
+        }
+
+        return;
+    }
+
+    const TypeShape* shape = destination.get_shape();
+    Borrowed<ObjectInstance> placed = state.new_object_into(
+        destination.get_memory(),
+        shape != nullptr ? shape->get_size() : 0,
+        s_pointType,
+        s_pointCtor,
+        { state.get_integer_argument(0), state.get_integer_argument(1) });
+
+    if (placed.is_null())
+    {
+        // The constructor raised; new_object_into already propagated it for this call.
+        return;
+    }
+
+    state.set_return(placed.raw());
+}
+```
+
+### Raising and propagating faults
+
+```cpp
+void checked_divide(FuncCallState& state)
+{
+    std::int64_t left = state.get_integer_argument(0);
+    std::int64_t right = state.get_integer_argument(1);
+
+    if (right == 0)
+    {
+        state.throw_argument_out_of_range(L"right must be non-zero");
+        return;
+    }
+
+    state.set_return_integer(left / right);
+}
+```
+
+```cpp
+namespace
+{
+    MethodSymbol* s_validate = nullptr;
+}
+
+void forward_failure(FuncCallState& state)
+{
+    InvokeResult result = state.try_invoke_method(s_validate, { state.get_argument(0) });
+
+    if (!result.is_ok())
+    {
+        state.propagate(result.get_exception());
+        return;
+    }
+
+    state.set_return(result.get_value());
+}
+```
+
+<Info title="Async handlers">
+An `async func` member uses `AsyncFuncCallState`, not `FuncCallState`. See [AsyncFuncCallState](/library-building/reference/async-func-call-state) for `set_async_handler`, completion, and `AsyncToken`.
+</Info>
+
+## See also
+
+- [Native Callback Helpers](/library-building/reference/native-callback-helpers): `get_arguments<T...>()`, the typed and nullable getters, and `wrap_native<Func>`.
+- [AsyncFuncCallState](/library-building/reference/async-func-call-state): the asynchronous handler state and its async token API.
+- [Callback Contract Overview](/library-building/concepts/callback-contract-overview): how `FuncHandler` and `AsyncFuncHandler` are shaped and registered.
+- [Reading Arguments](/library-building/how-to/reading-arguments): task-oriented guide to the argument getters.
+- [Returning Values](/library-building/how-to/returning-values): `set_return_*` and return placement.
+- [Throwing Typed Exceptions](/library-building/how-to/throwing-typed-exceptions): `throw_runtime`, `throw_argument_null`, `throw_argument_out_of_range`, and `propagate`.
+- [Array and Field Views](/library-building/reference/array-and-field-views): `FieldView` and `ArrayView`.
+- [ScopedPin](/library-building/reference/scoped-pin): `ScopedPin` and `PinBatch` for pinning across native allocations.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `Borrowed`, `Bounded`, `Heaped`, and `EscapeContract`.
+- [Native Error Handling](/library-building/reference/native-error-handling): the managed exception model seen from native code.
+
+## Source
+
+- `ShardScript/include/shard/libframework/FuncCallState.hpp`: the declarations of `FuncCallState`, `InvokeResult`, `InvokeScratch`, and `DelegateRef`.
+- `ShardScript/include/shard/libframework/FuncCallState.impl.hpp`: `get_arguments<T...>()` and its unwrapping overloads.
+- `ShardScript/src/libframework/FuncCallState.cpp`: the implementations of argument reading, return writing, fault helpers, invocation helpers, placement construction, and delegate wrapping.
+- `ShardScript/include/shard/libframework/NativeHandlers.hpp`: the `FuncHandler` / `AsyncFuncHandler` typedefs.
+- `ShardScript/include/shard/libframework/Sink.hpp`: the `Borrowed`, `Bounded`, and `Heaped` claim types.
+
+View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/FuncCallState.hpp` and `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/libframework/FuncCallState.cpp`.

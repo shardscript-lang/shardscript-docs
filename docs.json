@@ -24,6 +24,7 @@
             "pages": [
               "getting-started/philosophy",
               "getting-started/installation",
+              "getting-started/cli-and-repl",
               "getting-started/hello-world",
               "getting-started/building-from-source",
               "getting-started/runtime-architecture"
@@ -39,6 +40,7 @@
             "group": "Fundamentals",
             "pages": [
               "syntax/fundamentals/variables-and-types",
+              "syntax/fundamentals/nullability",
               "syntax/fundamentals/type-inference",
               "syntax/fundamentals/primitive-types",
               "syntax/fundamentals/operators",
@@ -53,8 +55,6 @@
             "pages": [
               "syntax/control-flow/conditionals",
               "syntax/control-flow/loops",
-              "syntax/control-flow/switch-expressions",
-              "syntax/control-flow/switch-statements",
               "syntax/control-flow/exceptions",
               "syntax/control-flow/deferred-execution"
             ]
@@ -62,7 +62,7 @@
           {
             "group": "Object Oriented",
             "pages": [
-              "syntax/object-oriented/classes",
+              "syntax/object-oriented/structs",
               "syntax/object-oriented/fields-and-properties",
               "syntax/object-oriented/methods",
               "syntax/object-oriented/constructors",
@@ -88,122 +88,15 @@
               "syntax/async/cooperative-multitasking",
               "syntax/async/async-functions",
               "syntax/async/await-and-state-machines",
-              "syntax/async/task-and-valuetask",
-              "syntax/async/cancellation-tokens"
+              "syntax/async/tasks"
             ]
           },
           {
             "group": "Resource Management",
             "pages": [
               "syntax/resource-management/garbage-collection",
-              "syntax/resource-management/object-lifetime"
-            ]
-          }
-        ]
-      },
-      {
-        "tab": "Standard library",
-        "icon": "book-open",
-        "pages": [
-          {
-            "group": "Console I/O",
-            "pages": [
-              "stdlib/constream/console-io"
-            ]
-          },
-          {
-            "group": "Math",
-            "pages": [
-              "stdlib/math/basic-math",
-              "stdlib/math/random",
-              "stdlib/math/trigonometry-and-logarithms"
-            ]
-          },
-          {
-            "group": "Environment",
-            "pages": [
-              "stdlib/environment/environment"
-            ]
-          },
-          {
-            "group": "Collections",
-            "pages": [
-              "stdlib/collections/ienumerable-and-ienumerator",
-              "stdlib/collections/list",
-              "stdlib/collections/dictionary",
-              "stdlib/collections/queue-and-stack"
-            ]
-          },
-          {
-            "group": "Streams",
-            "pages": [
-              "stdlib/streams/stream-interfaces",
-              "stdlib/streams/memory-stream",
-              "stdlib/streams/stream-reader-writer",
-              "stdlib/streams/binary-reader-writer"
-            ]
-          },
-          {
-            "group": "Filesystem",
-            "pages": [
-              "stdlib/filesystem/file-and-path",
-              "stdlib/filesystem/directory-and-directoryinfo",
-              "stdlib/filesystem/path-concatenation",
-              "stdlib/filesystem/special-directories"
-            ]
-          },
-          {
-            "group": "JSON",
-            "pages": [
-              "stdlib/json/json-serializer",
-              "stdlib/json/json-node"
-            ]
-          },
-          {
-            "group": "Subprocess",
-            "pages": [
-              "stdlib/subprocess/process-and-processstartinfo",
-              "stdlib/subprocess/subprocess-io-and-lifecycle"
-            ]
-          },
-          {
-            "group": "Async",
-            "pages": [
-              "stdlib/async/task-completion-source",
-              "stdlib/async/cancellation-token-and-source"
-            ]
-          },
-          {
-            "group": "Networking",
-            "pages": [
-              "stdlib/http/http-client",
-              "stdlib/http/http-server",
-              "stdlib/socket/tcp-sockets"
-            ]
-          },
-          {
-            "group": "Interop",
-            "pages": [
-              "stdlib/interop/native-interop"
-            ]
-          },
-          {
-            "group": "Reflection",
-            "pages": [
-              "stdlib/reflection/type-introspection"
-            ]
-          },
-          {
-            "group": "Time",
-            "pages": [
-              "stdlib/time/date-and-time"
-            ]
-          },
-          {
-            "group": "Debug",
-            "pages": [
-              "stdlib/debug/developer-tools",
-              "stdlib/debug/vm-inspection"
+              "syntax/resource-management/object-lifetime",
+              "syntax/resource-management/drop-and-weak"
             ]
           }
         ]
@@ -244,7 +137,6 @@
               "library-building/how-to/working-with-arrays",
               "library-building/how-to/throwing-typed-exceptions",
               "library-building/how-to/generic-types-and-type-parameters",
-              "library-building/how-to/invoking-generic-methods",
               "library-building/how-to/inter-library-dependencies",
               "library-building/how-to/reflection-style-lookups",
               "library-building/how-to/async-await-native",
@@ -258,7 +150,6 @@
               "library-building/reference/headers-quick-reference",
               "library-building/reference/accessibility-and-linking",
               "library-building/reference/namespace-symbol-builder",
-              "library-building/reference/class-symbol-builder",
               "library-building/reference/struct-symbol-builder",
               "library-building/reference/interface-symbol-builder",
               "library-building/reference/enum-symbol-builder",
@@ -267,10 +158,14 @@
               "library-building/reference/property-symbol-builder",
               "library-building/reference/indexer-symbol-builder",
               "library-building/reference/operator-symbol-builder",
+              "library-building/reference/func-call-state",
               "library-building/reference/native-callback-helpers",
-              "library-building/reference/async-helpers-reference",
-              "library-building/reference/native-helpers-reference",
-              "library-building/reference/runtime-exception-reference"
+              "library-building/reference/async-func-call-state",
+              "library-building/reference/array-and-field-views",
+              "library-building/reference/scoped-pin",
+              "library-building/reference/sink-and-escape-contracts",
+              "library-building/reference/native-error-handling",
+              "library-building/reference/c-abi"
             ]
           }
         ]

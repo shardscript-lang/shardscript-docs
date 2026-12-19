@@ -1,357 +1,490 @@
 ---
-title: Returning Values
+title: Returning Values from a Native Handler
+description: Write scalars, strings, nullables, structs, and arrays out of a v0.7 native handler through FuncCallState.
 ---
 
-Every native C++ callback registered through `SHARDLIB_ENTRYPOINT` has the same
-  return type: `shard::ObjectInstance*`. The value you return is not the raw C++ value
-  you computed; it must be a GC-owned ShardScript object produced through the
-  `context.Collector` helpers. This guide shows how to return primitives, strings,
-  opaque native pointers, new class or struct instances, arrays, and void from a native library.
-
-  A ShardScript native library is any shared library (`.dll`,
-  `.so`, or `.dylib`) that exports the two C-linkage symbols
-  `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be
-  built from one source file or many, live inside `ShardScript.Framework` or in a
-  completely separate project, and use whatever build system you prefer. It only needs to link against the
-  ShardScript runtime shared library and include headers from `ShardScript/include`.
+In ShardScript v0.7 a native handler has no return type. `FuncHandler` and `AsyncFuncHandler` are `void` functions that receive a call-state object, and the result is written into the caller's frame with `set_return_*`, `set_return`, or `new_object_into`. This guide shows the write path for every common result category, plus the pinning rules that keep a result alive while it is being built.
 
 ## Prerequisites
 
-  - A built ShardScript runtime shared library and the headers in  `ShardScript/include`.
-  - A native library project that already exports `ShardLib_GetMetadata` and  `ShardLib_EntryPoint`.
-  - Basic familiarity with registering namespaces and methods through  `SymbolBuilder<T>`.
+- A built ShardScript runtime shared library and the headers in `ShardScript/include`.
+- A native library project that exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`, built as described in [Library Build Setup](/library-building/how-to/library-build-setup).
+- Familiarity with the `void(FuncCallState&)` callback contract from [Callback Contract Overview](/library-building/concepts/callback-contract-overview).
+- Basic familiarity with registering namespaces, structs, and methods through `SymbolBuilder<T>`.
 
 ## Goal
 
-  Implement native callbacks that return every common ShardScript value category: value types via
-  `Collector.FromValue`, opaque pointers via `Collector.FromNint`,
-  objects via `Collector.AllocateInstance`, arrays via
-  `Collector.AllocateArray`, and void by returning `nullptr`.
+Implement handlers that return an `int`, a `float`, a `string`, a nullable value, a struct instance, and an array, and one handler that returns nothing at all. Every handler writes into the call state and returns `void`.
 
 ## Step-by-Step Instructions
 
-  **1. Return primitives and strings with FromValue.**
+**1. Treat the handler signature as `void`.**
 
-  `Collector.FromValue` boxes C++ scalars into GC-managed ShardScript objects. The
-  overloads accept `std::int64_t`, `double`,
-  `bool`, `wchar_t`, `std::uint8_t`,
-  `const wchar_t*`, and `std::wstring`.
+The runtime calls your function, then reads whatever the call state recorded. A handler that writes no result leaves the caller with nothing recorded, so every non-`void` method must end on exactly one write path, including its failure paths.
 
-```cpp
-static ObjectInstance* DoubleValue(const CallState& context)
-{
-    std::int64_t value = context.Args[0]->AsInteger();
-    return context.Collector.FromValue(value * 2);
-}
-
-static ObjectInstance* Greet(const CallState& context)
-{
-    ObjectInstance* arg = context.Args[0];
-    if (arg == nullptr || arg == GarbageCollector::NullInstance)
-    {
-        // Defensive fallback so AsString is never called on a null reference.
-        return context.Collector.FromValue(std::wstring(L"nobody"));
-    }
-
-    std::wstring name = arg->AsString();
-    return context.Collector.FromValue(name + L" from native");
-}
-```
-
-  **2. Return opaque native pointers with FromNint.**
-
-  Use `Collector.FromNint(void* pointer, bool isTransient)` to store a native pointer
-  in a ShardScript `nint`. Set `isTransient` to
-  `true` when the memory is owned by external code (for example, an OS handle or a
-  static variable) and must never be freed by the GC.
-
-```cpp
-static int s_counter = 0;
-
-static ObjectInstance* GetNativeCounter(const CallState& context)
-{
-    void* pointer = reinterpret_cast<void*>(&s_counter);
-
-    // true because the static variable is not owned by the ShardScript GC.
-    return context.Collector.FromNint(pointer, true);
-}
-```
-
-<Info>
-Only pass `false` for `isTransient` when the pointer points to
-  memory the GC should eventually free. Most handles and borrowed references must be marked transient.
-</Info>
-
-  **3. Return new instances with AllocateInstance.**
-
-  Allocate a class or struct instance by passing its registered `ClassSymbol*` to
-  `Collector.AllocateInstance`. The returned object is already GC-owned; fill its
-  fields and return the same pointer.
-
-```cpp
-static ObjectInstance* MakeWidget(const CallState& context)
-{
-    ObjectInstance* widget = context.Collector.AllocateInstance(g_widgetClass);
-    widget->SetField(g_valueField->SlotIndex, context.Collector.FromValue(42));
-    return widget;
-}
-```
-
-  **4. Return arrays with AllocateArray.**
-
-  `Collector.AllocateArray(TYPE_INT, length)` creates a one-dimensional ShardScript
-  array. Use `SetElement` to populate it, passing `context.Frame`
-  so the runtime can resolve generic type information when needed.
-
-```cpp
-static ObjectInstance* MakeIntArray(const CallState& context)
-{
-    std::int64_t count = context.Args[0]->AsInteger();
-    if (count < 0)
-    {
-        throw std::runtime_error("count must be non-negative");
-    }
-
-    std::size_t length = static_cast<std::size_t>(count);
-    ObjectInstance* arr = context.Collector.AllocateArray(TYPE_INT, length);
-
-    for (std::size_t i = 0; i < length; i++)
-    {
-        arr->SetElement(
-            i,
-            context.Collector.FromValue(static_cast<std::int64_t>(i)),
-            context.Frame);
-    }
-
-    return arr;
-}
-```
-
-  **5. Return void with nullptr.**
-
-  A method registered with return type `TYPE_VOID` must return
-  `nullptr`. The runtime treats `nullptr` as the absence of a
-  value, not as a null reference.
-
-```cpp
-static ObjectInstance* LogMessage(const CallState& context)
-{
-    ObjectInstance* arg = context.Args[0];
-    if (arg != nullptr && arg != GarbageCollector::NullInstance)
-    {
-        const wchar_t* text = arg->AsString();
-        // Forward text to the host logger here.
-    }
-
-    return nullptr;
-}
-```
-
-  **6. Observe the GC ownership rules.**
-
-  - Arguments in `context.Args` are borrowed. Never call `delete` , `free`, or `Collector.Release` on them.
-  - Values produced by `FromValue`, `FromNint`,  `AllocateInstance`, and `AllocateArray` are owned by the GC and are safe to return.
-  - Do not return pointers to stack-local C++ variables. The GC will eventually access the object and crash or corrupt memory.
-
-## Verification
-
-  The following complete source file combines every return style shown above. Register the class, fields,
-  array type, and methods in `SHARDLIB_ENTRYPOINT`, then build the shared library
-  and load it with the `-l` interpreter flag.
-
-// returning-values.cpp
 ```cpp
 #include <ShardScript.hpp>
-#include <shard/semantic/SymbolBuilder.hpp>
-#include <shard/semantic/SymbolFactory.hpp>
-#include <shard/runtime/ObjectInstance.hpp>
-#include <shard/runtime/MethodCallState.hpp>
-#include <stdexcept>
+#include <shard/libframework/ScopedPin.hpp>
+
+#include <cstdint>
+#include <string>
 
 using namespace shard;
 
-static ClassSymbol* g_widgetClass = nullptr;
-static FieldSymbol* g_valueField = nullptr;
-static TypeSymbol* g_intArrayType = nullptr;
-static int s_counter = 0;
-
-static ObjectInstance* DoubleValue(const CallState& context)
+static void double_value(FuncCallState& state)
 {
-    std::int64_t value = context.Args[0]->AsInteger();
-    return context.Collector.FromValue(value * 2);
+    const std::int64_t value = state.get_integer_argument(0);
+    state.set_return_integer(value * 2);
 }
+```
 
-static ObjectInstance* Greet(const CallState& context)
+**2. Return scalars with the typed setters.**
+
+Use the setter that matches the declared return type. ShardScript's `float` is a 64-bit IEEE-754 value that C++ spells `double`, so float results go through `set_return_float(double)`. There is no `float` overload to prefer.
+
+| ShardScript type | Setter |
+| --- | --- |
+| `bool` | `set_return_boolean(bool)` |
+| `int` | `set_return_integer(std::int64_t)` |
+| `float` | `set_return_float(double)` |
+| `char` | `set_return_char(wchar_t)` |
+| `byte` | `set_return_byte(std::uint8_t)` |
+| `nint` | `set_return_nint(std::uintptr_t)` |
+| `string` | `set_return_string(std::wstring_view)` |
+
+```cpp
+static void scale(FuncCallState& state)
 {
-    ObjectInstance* arg = context.Args[0];
-    if (arg == nullptr || arg == GarbageCollector::NullInstance)
+    const double value = state.get_float_argument(0);
+    const double factor = state.get_float_argument(1);
+    state.set_return_float(value * factor);
+}
+```
+
+**3. Return a string with `set_return_string`.**
+
+`set_return_string` copies the characters into a freshly allocated ShardScript string, so a temporary `std::wstring` is safe to pass.
+
+```cpp
+static void greet(FuncCallState& state)
+{
+    const std::wstring name(state.get_string_argument(0));
+    state.set_return_string(name + L" from native");
+}
+```
+
+**4. Return a nullable with the nullable setters.**
+
+Register the method with `table.find_or_create_nullable_type(...)` as its return type, then use the matching pair. There is no null instance to hand back; emptiness is its own call.
+
+```cpp
+static void try_parse_digits(FuncCallState& state)
+{
+    const std::wstring_view text = state.get_string_argument(0);
+    if (text.empty())
     {
-        return context.Collector.FromValue(std::wstring(L"nobody"));
+        state.set_return_empty_nullable();
+        return;
     }
 
-    std::wstring name = arg->AsString();
-    return context.Collector.FromValue(name + L" from native");
-}
+    std::int64_t value = 0;
+    for (const wchar_t character : text)
+    {
+        if (character < L'0' || character > L'9')
+        {
+            state.set_return_empty_nullable();
+            return;
+        }
 
-static ObjectInstance* GetNativeCounter(const CallState& context)
-{
-    void* pointer = reinterpret_cast<void*>(&s_counter);
-    return context.Collector.FromNint(pointer, true);
-}
+        value = (value * 10) + static_cast<std::int64_t>(character - L'0');
+    }
 
-static ObjectInstance* MakeWidget(const CallState& context)
-{
-    ObjectInstance* widget = context.Collector.AllocateInstance(g_widgetClass);
-    widget->SetField(g_valueField->SlotIndex, context.Collector.FromValue(42));
-    return widget;
+    state.set_return_nullable_integer(true, value);
 }
+```
 
-static ObjectInstance* MakeIntArray(const CallState& context)
+The full nullable family mirrors the scalar table: `set_return_nullable_boolean`, `_integer`, `_float`, `_char`, `_byte`, `_nint`, `_string`, and `set_return_nullable_reference(hasValue, value)`.
+
+**5. Work with the return destination before allocating a struct.**
+
+`get_return_destination()` returns the caller-provided slot for this call, or a null instance for an ordinary call. When it is present, `new_object_into` builds the object in that slot and the runtime skips the heap entirely. Otherwise allocate with `new_object` and hand the instance back through `set_return`.
+
+```cpp
+static void make_widget(FuncCallState& state)
 {
-    std::int64_t count = context.Args[0]->AsInteger();
+    const std::int64_t value = state.get_integer_argument(0);
+
+    ObjectInstance destination = state.get_return_destination();
+    if (!destination.is_null() && destination.get_shape() != nullptr)
+    {
+        Borrowed<ObjectInstance> placed = state.new_object_into(
+            destination.get_memory(),
+            destination.get_shape()->get_size(),
+            s_widgetType,
+            nullptr,
+            {});
+
+        if (placed.is_null())
+        {
+            return;
+        }
+
+        FieldView(placed.raw(), ValueSlot).write_as<std::int64_t>(value);
+        state.set_return(placed.raw());
+        return;
+    }
+
+    InvokeResult created = state.new_object(s_widgetType);
+    if (!created.is_ok())
+    {
+        state.propagate(created.get_exception());
+        return;
+    }
+
+    ObjectInstance widget = created.get_value();
+    ScopedPin pin(state.get_vm().get_collector(), widget);
+    FieldView(widget, ValueSlot).write_as<std::int64_t>(value);
+    state.set_return(widget);
+}
+```
+
+`new_object_into` accepts a null constructor symbol, which is what the example passes: the object is laid out and zeroed, and its fields are written directly. Pass a `ConstructorSymbol*` instead when the type's managed constructor must run; its parameters then come from the argument list, where you must supply the already-materialized `ObjectInstance` values.
+
+**6. Allocate an array and fill it through an `ArrayView`.**
+
+`allocate_array(StructSymbol* elementType, std::int64_t length)` resolves the array type and both shapes for you. Wrap the result in `ScopedPin` before the fill: the array is not reachable from the frame until `set_return` runs, and any allocation in the fill loop may reconcile the collector.
+
+```cpp
+static void make_stepped_array(FuncCallState& state)
+{
+    const std::int64_t count = state.get_integer_argument(0);
     if (count < 0)
     {
-        throw std::runtime_error("count must be non-negative");
+        state.throw_argument_out_of_range(L"count must be non-negative");
+        return;
     }
 
-    std::size_t length = static_cast<std::size_t>(count);
-    ObjectInstance* arr = context.Collector.AllocateArray(TYPE_INT, length);
+    ObjectInstance array = state.allocate_array(s_intType, count);
+    ScopedPin pin(state.get_vm().get_collector(), array);
 
-    for (std::size_t i = 0; i < length; i++)
+    ArrayView view = state.array(array);
+    for (std::int64_t index = 0; index < count; index++)
     {
-        arr->SetElement(
-            i,
-            context.Collector.FromValue(static_cast<std::int64_t>(i)),
-            context.Frame);
+        view.set_at_as<std::int64_t>(index, index * 2);
     }
 
-    return arr;
-}
-
-static ObjectInstance* LogMessage(const CallState& context)
-{
-    ObjectInstance* arg = context.Args[0];
-    if (arg != nullptr && arg != GarbageCollector::NullInstance)
-    {
-        const wchar_t* text = arg->AsString();
-        // Forward text to the host logger here.
-    }
-
-    return nullptr;
-}
-
-SHARDLIB_GETMETADATA
-{
-    lib.Name        = L"shard.returning";
-    lib.Description = L"Demonstrates native callback return values.";
-    lib.Version     = L"1.0.0";
-}
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolFactory factory(context.GetSemanticModel().Table.get());
-    g_intArrayType = factory.Array(TYPE_INT);
-
-    SymbolBuilder<NamespaceSymbol> returning(context, L"returning");
-
-    g_widgetClass = returning.AddClass(L"Widget", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> cls)
-    {
-        g_valueField = cls.AddField(L"Value", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC);
-    }).Get();
-
-    returning.AddMethod(L"Double", TYPE_INT, LINK_STATIC, ACS_PUBLIC)
-        .AddParameter(L"value", TYPE_INT)
-        .SetCallback(&DoubleValue);
-
-    returning.AddMethod(L"Greet", TYPE_STRING, LINK_STATIC, ACS_PUBLIC)
-        .AddParameter(L"name", TYPE_STRING)
-        .SetCallback(&Greet);
-
-    returning.AddMethod(L"GetNativeCounter", TYPE_NINT, LINK_STATIC, ACS_PUBLIC)
-        .SetCallback(&GetNativeCounter);
-
-    returning.AddMethod(L"MakeWidget", g_widgetClass, LINK_STATIC, ACS_PUBLIC)
-        .SetCallback(&MakeWidget);
-
-    returning.AddMethod(L"MakeIntArray", g_intArrayType, LINK_STATIC, ACS_PUBLIC)
-        .AddParameter(L"count", TYPE_INT)
-        .SetCallback(&MakeIntArray);
-
-    returning.AddMethod(L"LogMessage", TYPE_VOID, LINK_STATIC, ACS_PUBLIC)
-        .AddParameter(L"message", TYPE_STRING)
-        .SetCallback(&LogMessage);
+    state.set_return(array);
 }
 ```
 
-  Consume the library from ShardScript:
+`set_at_as<T>` writes a scalar element in place; `set_at(index, value)` stores a reference element. Reference arrays need their elements pinned or heaped individually, because every element slot is a separately counted reference.
 
-// app.shard
+**7. Return nothing for a `void` method.**
+
+A method registered with the `void` primitive writes no result. Do not call a setter: the frame is already primed with an empty result. Use the same rule for a handler that ends by raising a fault.
+
+```cpp
+static void log_message(FuncCallState& state)
+{
+    s_lastMessage.assign(state.get_string_argument(0));
+}
+```
+
+**8. Raise faults through the call state.**
+
+Throw nothing across the ABI boundary. `state.throw_runtime(...)`, `throw_argument_null(...)`, and `throw_argument_out_of_range(...)` build a `RuntimeException` on the frame, and the `return;` that follows is what ends the handler.
+
+```cpp
+if (count < 0)
+{
+    state.throw_argument_out_of_range(L"count must be non-negative");
+    return;
+}
+```
+
+A method that can fault this way should be registered with `.set_may_throw()`. Without it the call-site throw analysis will not force script callers to wrap the call in `try <expr>`, and the fault surfaces only at runtime. For custom `IThrowable` structs, build the instance and pass it to `state.propagate(exception)`.
+
+## Verification
+
+The complete library below registers a `returns` namespace with one handler per result category, plus a `Widget` struct whose only field is written after allocation.
+
+```cpp
+#include <ShardScript.hpp>
+#include <shard/libframework/ScopedPin.hpp>
+
+#include <cstdint>
+#include <string>
+
+using namespace shard;
+
+namespace
+{
+    enum WidgetSlot : std::uint32_t
+    {
+        ValueSlot = 0
+    };
+
+    StructSymbol* s_intType = nullptr;
+    StructSymbol* s_widgetType = nullptr;
+    StructSymbol* s_intArrayType = nullptr;
+    std::wstring s_lastMessage;
+
+    void double_value(FuncCallState& state)
+    {
+        const std::int64_t value = state.get_integer_argument(0);
+        state.set_return_integer(value * 2);
+    }
+
+    void scale(FuncCallState& state)
+    {
+        const double value = state.get_float_argument(0);
+        const double factor = state.get_float_argument(1);
+        state.set_return_float(value * factor);
+    }
+
+    void greet(FuncCallState& state)
+    {
+        const std::wstring name(state.get_string_argument(0));
+        state.set_return_string(name + L" from native");
+    }
+
+    void try_parse_digits(FuncCallState& state)
+    {
+        const std::wstring_view text = state.get_string_argument(0);
+        if (text.empty())
+        {
+            state.set_return_empty_nullable();
+            return;
+        }
+
+        std::int64_t value = 0;
+        for (const wchar_t character : text)
+        {
+            if (character < L'0' || character > L'9')
+            {
+                state.set_return_empty_nullable();
+                return;
+            }
+
+            value = (value * 10) + static_cast<std::int64_t>(character - L'0');
+        }
+
+        state.set_return_nullable_integer(true, value);
+    }
+
+    void make_widget(FuncCallState& state)
+    {
+        const std::int64_t value = state.get_integer_argument(0);
+
+        ObjectInstance destination = state.get_return_destination();
+        if (!destination.is_null() && destination.get_shape() != nullptr)
+        {
+            Borrowed<ObjectInstance> placed = state.new_object_into(
+                destination.get_memory(),
+                destination.get_shape()->get_size(),
+                s_widgetType,
+                nullptr,
+                {});
+
+            if (placed.is_null())
+            {
+                return;
+            }
+
+            FieldView(placed.raw(), ValueSlot).write_as<std::int64_t>(value);
+            state.set_return(placed.raw());
+            return;
+        }
+
+        InvokeResult created = state.new_object(s_widgetType);
+        if (!created.is_ok())
+        {
+            state.propagate(created.get_exception());
+            return;
+        }
+
+        ObjectInstance widget = created.get_value();
+        ScopedPin pin(state.get_vm().get_collector(), widget);
+        FieldView(widget, ValueSlot).write_as<std::int64_t>(value);
+        state.set_return(widget);
+    }
+
+    void make_stepped_array(FuncCallState& state)
+    {
+        const std::int64_t count = state.get_integer_argument(0);
+        if (count < 0)
+        {
+            state.throw_argument_out_of_range(L"count must be non-negative");
+            return;
+        }
+
+        ObjectInstance array = state.allocate_array(s_intType, count);
+        ScopedPin pin(state.get_vm().get_collector(), array);
+
+        ArrayView view = state.array(array);
+        for (std::int64_t index = 0; index < count; index++)
+        {
+            view.set_at_as<std::int64_t>(index, index * 2);
+        }
+
+        state.set_return(array);
+    }
+
+    void log_message(FuncCallState& state)
+    {
+        s_lastMessage.assign(state.get_string_argument(0));
+    }
+
+    void last_message(FuncCallState& state)
+    {
+        state.set_return_string(s_lastMessage);
+    }
+}
+
+SHARDLIB_GETMETADATA(lib)
+{
+    lib.Name = L"shard.returns";
+    lib.Description = L"Demonstrates native return values.";
+    lib.Version = L"1.0.0";
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    s_intType = table.get_integer_primitive();
+    StructSymbol* floatType = table.get_float_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
+    StructSymbol* voidType = table.get_void_primitive();
+    StructSymbol* nullableIntType = table.find_or_create_nullable_type(s_intType);
+    s_intArrayType = table.find_or_create_array_type(s_intType);
+
+    SymbolBuilder<NamespaceSymbol> returns(context, L"returns");
+
+    SymbolBuilder<StructSymbol> widget = returns.add_struct(L"Widget", LINK_INSTANCE, ACS_PUBLIC);
+    s_widgetType = widget.get();
+    widget.add_field(L"value", s_intType, LINK_INSTANCE, ACS_PUBLIC);
+
+    returns.add_method(L"double_value", s_intType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"value", s_intType, ESC_BORROW)
+        .set_callback(&double_value);
+
+    returns.add_method(L"scale", floatType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"value", floatType, ESC_BORROW)
+        .add_parameter(L"factor", floatType, ESC_BORROW)
+        .set_callback(&scale);
+
+    returns.add_method(L"greet", stringType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"name", stringType, ESC_BORROW)
+        .set_callback(&greet);
+
+    returns.add_method(L"try_parse_digits", nullableIntType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"text", stringType, ESC_BORROW)
+        .set_callback(&try_parse_digits);
+
+    returns.add_method(L"make_widget", s_widgetType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"value", s_intType, ESC_BORROW)
+        .set_callback(&make_widget);
+
+    returns.add_method(L"make_stepped_array", s_intArrayType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"count", s_intType, ESC_BORROW)
+        .set_may_throw()
+        .set_callback(&make_stepped_array);
+
+    returns.add_method(L"log", voidType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"message", stringType, ESC_BORROW)
+        .set_callback(&log_message);
+
+    returns.add_method(L"last_message", stringType, LINK_STATIC, ACS_PUBLIC)
+        .set_callback(&last_message);
+}
+```
+
+Consume it from ShardScript. `make_stepped_array` is registered as a throwing method, so the call site uses the `try` prefix.
+
 ```csharp
 using stdio;
-using returning;
+using returns;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    println(returning.Double(21));
+    doubled: int = returns.double_value(21);
+    println(doubled);
 
-    string greeting = returning.Greet("shard");
+    scaled: float = returns.scale(2.5, 3.0);
+    println(scaled);
+
+    greeting: string = returns.greet("shard");
     println(greeting);
 
-    nint counter = returning.GetNativeCounter();
-    println(counter);
+    digits: int? = returns.try_parse_digits("2048");
+    println(digits);
 
-    returning.Widget widget = returning.MakeWidget();
-    println(widget.Value);
+    missing: int? = returns.try_parse_digits("shard");
+    println(missing);
 
-    int[] numbers = returning.MakeIntArray(5);
+    widget: returns.Widget = returns.make_widget(42);
+    println(widget.value);
+
+    numbers: int[] = try returns.make_stepped_array(5);
     println(numbers.Length);
+    println(numbers[3]);
 
-    returning.LogMessage("done");
+    returns.log("done");
+    println(returns.last_message());
 }
 ```
 
-  Build and run the library:
+Build the library and run the program with the `-l` flag:
 
 ```bash
-# Configure and build the shared library.
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target returning-values
+cmake --build build
 
-# Run the ShardScript program with the library.
-# On Windows:
-shard app.shard -l build/bin/returning-values.dll
+# Windows
+shard app.shard -l build/bin/returns.dll
 
-# On Linux:
-shard app.shard -l build/bin/libreturning-values.so
+# Linux
+shard app.shard -l build/bin/libreturns.so
 
-# On macOS:
-shard app.shard -l build/bin/libreturning-values.dylib
+# macOS
+shard app.shard -l build/bin/libreturns.dylib
 ```
 
-  Expected output:
+Expected output:
 
-// expected output
-```bash
+```text
 42
+7.5
 shard from native
-0x7ff...   // the actual pointer value of s_counter
+2048
+<NULL?>
 42
 5
+6
+done
 ```
+
+<Warning>
+Returning a pointer to a stack-local C++ object is no longer expressible through the API, which is deliberate: `new_object` and `new_object_into` are the only construction paths. Do not hand the runtime an `ObjectInstance` built from your own buffer; the collector has to own the storage it parses as an object header.
+</Warning>
 
 ## Troubleshooting
 
-  - **Crash after returning a local variable.** Never return a pointer to a stack-local C++ object. Always create ShardScript objects through the collector.
-  - **Native pointer is freed by the GC.** Pass  `true` for the `isTransient` argument of  `FromNint` unless the collector owns the underlying memory.
-  - **Array elements appear null.** Use  `SetElement(index, boxedValue, context.Frame)`; raw C++ values are not implicitly boxed when assigned to array slots.
-  - **Method return type mismatch.** The symbol registered with `AddMethod` must match the object you return. Returning `nullptr` is valid for methods declared with `TYPE_VOID`. For methods that return a reference type, `nullptr` is mapped to the managed `null` instance. Returning `nullptr` for a value-type return is an error.
-  - **Null reference in callback.** Always guard argument pointers against `nullptr` and `GarbageCollector::NullInstance` before calling `AsString()` or dereferencing them.
+- **Caller receives a garbage value.** One handler path ends without a setter. Walk every `return;`, including the fault paths, and confirm each one writes a result or raises.
+- **`make_widget` builds on the heap even though `new_object_into` exists.** The destination is null, so the caller did not provide a return slot. Building into the destination is an optimization the runtime asks for; the `new_object` fallback is required.
+- **Array elements come back zero, or the process crashes mid-fill.** The array was unpinned while the loop allocated. Construct `ScopedPin` right after `allocate_array` and let it live to the end of the handler.
+- **A nullable result reads as a value the script did not produce.** The method was registered with the primitive type instead of `table.find_or_create_nullable_type(...)`. The declared return type and the setter family must agree.
+- **`set_return_float` truncates.** The parameter is a `double`; pass the widest value you have and let the engine store it. `float` in ShardScript is 64-bit IEEE-754, so no narrowing is needed anywhere.
+- **A fault disappears instead of reaching script code.** `state.throw_*` records the exception on the frame, but the `return;` after it is mandatory and `.set_may_throw()` is what makes callers handle it.
+- **A struct result has the wrong field values.** The written slot does not match the registration order. See [Working with Fields](/library-building/how-to/working-with-fields) for the slot rules.
 
 ## See also
 
-  - `library-building/reading-arguments` — reading arguments from ShardScript.
-  - `library-building/working-with-objects` — allocating and returning objects.
-  - `library-building/native-callback-helpers` — helper functions for boxing values.
-  - `library-building/garbage-collection-rules` — object lifetime and GC rules.
+- [Reading Arguments](/library-building/how-to/reading-arguments) shows how to get typed values out of `FuncCallState`.
+- [Working with Objects](/library-building/how-to/working-with-objects) covers allocation, field access, and object lifetime.
+- [Working with Arrays](/library-building/how-to/working-with-arrays) covers `ArrayView`, `ArrayAdapter`, and element pinning.
+- [FuncCallState Reference](/library-building/reference/func-call-state) lists the full return and allocation surface.
+- [Array and Field Views](/library-building/reference/array-and-field-views) documents `ArrayView` and `FieldView`.
+- [ScopedPin](/library-building/reference/scoped-pin) explains pinning across allocations.
+- [Native Error Handling](/library-building/reference/native-error-handling) covers `throw_*` and `propagate`.
+- [Exceptions](/syntax/control-flow/exceptions) explains `try <expr>` and `catch` in script code.

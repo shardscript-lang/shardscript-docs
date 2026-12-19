@@ -4,9 +4,9 @@ description: Build a native ShardScript library that registers a generic growabl
 ---
 
 Generic types are registered once, as *open* declarations with type parameters. A native callback is
-never a generic instantiation, so it never receives type arguments from the engine: it reads the
+not a generic instantiation, so it does not receive type arguments from the engine: it reads the
 concrete element type from the values the caller passed. This tutorial builds a small native library
-that registers `GrowList<T>` — a growable array-backed list — and shows the two mistakes that break
+that registers `GrowList<T>`, a growable array-backed list, and shows the two mistakes that break
 generic natives in v0.7: assuming a per-instantiation frame, and allocating into an unpinned array.
 
 ## Prerequisites
@@ -45,7 +45,7 @@ func Main() -> void
 One registration must serve `GrowList<int>`, `GrowList<string>` and every other instantiation. The
 library therefore registers a single generic struct with one type parameter `T`, a private backing
 array, a private size field, a `Count` property, an indexer, and methods that operate on elements of
-whatever type the caller's receiver actually is.
+whatever type the caller's receiver is.
 
 | Member | Signature | Purpose |
 | --- | --- | --- |
@@ -85,7 +85,7 @@ mkdir -p growlist/src growlist/include/growlist growlist/cmake
 ### 2. Declare the library and its entry point
 
 `src/GrowListLib.cpp` holds the two `extern "C"` exports and nothing else. Registration is delegated
-to a function in its own translation unit, which keeps one type per file — the layout the rest of the
+to a function in its own translation unit, which keeps one type per file, the layout the rest of the
 framework libraries follow.
 
 ```cpp
@@ -96,14 +96,14 @@ framework libraries follow.
 
 using namespace shard;
 
-SHARDLIB_GETMETADATA
+SHARDLIB_GETMETADATA(lib)
 {
 	lib.Name = L"shard.growlist";
 	lib.Description = L"Growable generic list example for ShardScript";
 	lib.Version = L"1.0.0";
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
 	shard::growlist::register_growlist(context);
 }
@@ -111,7 +111,7 @@ SHARDLIB_ENTRYPOINT
 
 Two things about the metadata: the name is the library's identity (what dependency expressions are
 matched against), and the version has all three components. A two-part spelling such as `1.0` does
-not parse, and a module whose metadata cannot be read is skipped with a warning — the first symptom
+not parse, and a module whose metadata cannot be read is skipped with a warning; the first symptom
 of that is a "namespace not found" error in the script.
 
 `include/growlist/GrowList.hpp` is a single declaration:
@@ -129,7 +129,7 @@ namespace shard::growlist
 
 ### 3. Register the generic struct
 
-Create `src/GrowList.cpp`. Slot numbers are a local `enum` so callbacks never repeat magic indices,
+Create `src/GrowList.cpp`. Slot numbers are a local `enum` so callbacks do not repeat magic indices,
 and the struct pointer is cached in a file static for the callbacks that need to name the type again.
 
 ```cpp
@@ -188,8 +188,8 @@ Points worth keeping in mind before the members are added:
 ### 4. Read the concrete element type from the receiver
 
 This is the part that has no v0.6 equivalent. The engine resolves a call to a native generic member to
-the **open declaration**, so `state.get_frame()->get_method()` inside a callback carries *type
-parameters*, never type arguments. The concrete type is a property of the value, not of the frame.
+the open declaration, so `state.get_frame()->get_method()` inside a callback carries *type
+parameters*, not type arguments. The concrete type is a property of the value, not of the frame.
 
 Ask the receiver for its concrete shape and take the generic arguments from it:
 
@@ -230,13 +230,13 @@ void list_set_size(ObjectInstance self, std::int64_t value)
 
 `get_concrete_shape()` works for stack-placed and heap instances alike, which is why it is preferred
 over the older helper that walked the interface type. The one case it cannot answer is a receiver that
-was never specialized at all; the guard turns that into an exception later rather than into a null
+was not specialized at all; the guard turns that into an exception later rather than into a null
 dereference now.
 
 <Warning>
 Do not try to recover `T` from `state.get_frame()->get_method()` and do not look for a per-instantiation
 callback. A native handler is registered once, for the open declaration. Everything concrete comes from
-the arguments — here, `state.get_argument(0)`. For elements reached through a field or a parameter
+the arguments (here, `state.get_argument(0)`). For elements reached through a field or a parameter
 declared as `T[]`, the array's element shape is the other source of truth.
 </Warning>
 
@@ -244,14 +244,14 @@ declared as `T[]`, the array's element shape is the other source of truth.
 
 `add` is where a generic collection is most likely to be wrong. Growing allocates a new array, and
 filling a value-element array allocates one cell per element, so the new array is reachable only from
-a local until the receiver's field takes it. Pin it first — **before** the next allocation, not after
+a local until the receiver's field takes it. Pin it first, before the next allocation, not after
 filling.
 
 <Info>
 The collector is a deferred reference counter over a non-moving slab; it does not scan C++ locals.
 The only things that keep an object alive across an allocation are a stack pin, a frame slot, a counted
 field, or a `Heaped` holder. Without a pin, a stress run reconciles the array away while the loop is
-still filling it — and AddressSanitizer will not report it, because the reclaimed block stays mapped
+still filling it, and AddressSanitizer will not report it, because the reclaimed block stays mapped
 inside the slab.
 </Info>
 
@@ -315,7 +315,7 @@ Four rules are folded into those three functions:
   returns a `Bounded<ObjectInstance>` claim; a raw field write would leave the reference uncounted.
 - **`ScopedPin` is strictly LIFO and lasts one scope.** For a loop that builds several objects, use
   `PinBatch` and add each one as it is created.
-- **`state.throw_runtime(...)` is always followed by `return;`.** Raising a fault does not stop the
+- **`state.throw_runtime(...)` must be followed by `return;`.** Raising a fault does not stop the
   C++ function.
 
 ### 6. Register the members with their escape contracts
@@ -554,7 +554,7 @@ target_link_libraries(growlist PRIVATE "${SHARDSCRIPT_LIBRARIES}")
 ```
 
 The two vendored include directories are not optional: the engine headers pull in mimalloc and the
-string interner. Do not vendor a second copy of either library — the DLL must import the ones the
+string interner. Do not vendor a second copy of either library: the DLL must import the ones the
 engine exports.
 
 ```bash
@@ -661,10 +661,10 @@ write. The next three are the structural `for` loop over the live elements, then
 
 Two failures are worth recognising:
 
-- **`Namespace 'growlist' was not found`** — the library was not loaded. An explicit `-l` path that
+- **`Namespace 'growlist' was not found`**: the library was not loaded. An explicit `-l` path that
   does not exist is a hard error; a file that is not a ShardScript library is only a warning, so a
   mistyped path can look silent.
-- **Wrong elements at run time, right elements without `--gc-stress`** — a missing `ScopedPin`, or a
+- **Wrong elements at run time, right elements without `--gc-stress`**: a missing `ScopedPin`, or a
   field written without a counted store.
 
 ## What's next?
@@ -683,7 +683,7 @@ Two failures are worth recognising:
   [Array and field views](/library-building/reference/array-and-field-views) for the full `ArrayView`
   and `FieldView` surface.
 - The framework's own `shard.collections` library registers `List<T>` plus the delegates
-  `Predicate<T>`, `Action<T>` and `Comparison<T>`, and nothing else — there is no `Dictionary`,
+  `Predicate<T>`, `Action<T>` and `Comparison<T>`, and nothing else: there is no `Dictionary`,
   `Queue` or `Stack` in the language. Its members still use the older PascalCase spelling (`Add`,
   `Count`) and leading-underscore fields. Like the rest of `ShardScript.Framework`, it is not
   documented yet.

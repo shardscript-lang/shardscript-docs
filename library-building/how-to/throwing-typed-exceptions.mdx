@@ -1,157 +1,200 @@
 ---
 title: Throwing Typed Exceptions from Native Libraries
+description: Report failures from native callbacks with the built-in fault helpers, and register custom IThrowable structs that ShardScript code can catch by type.
 ---
 
 ## Prerequisites
 
-  - A C++20 toolchain and a built ShardScript runtime shared library.
-  - The ShardScript headers in `ShardScript/include` on your include path.
-  - Familiarity with `SHARDLIB_ENTRYPOINT`,  `SymbolBuilder`, and the native callback contract.
-  - Understanding of the `IThrowable` interface and ShardScript  `try`/`catch` semantics.
+- A C++20 toolchain and a built ShardScript runtime shared library.
+- The ShardScript headers in `ShardScript/include` on your include path, and `#include <ShardScript.hpp>` first in every translation unit. It must not follow `<Windows.h>`.
+- A native library that already registers at least one namespace and one struct through `SymbolBuilder<T>`. See [Your First C++ Native Library](/library-building/tutorials/your-first-shard-cpp-library) if you need a starting point.
+- Familiarity with the callback shape `void (*)(FuncCallState&)`, described in [FuncCallState](/library-building/reference/func-call-state).
+- Familiarity with ShardScript `try` / `catch` and the `IThrowable` interface, described in [Exceptions](/syntax/control-flow/exceptions).
 
 ## Goal
 
-  Register a custom exception class inside a native library and throw it from C++ so that ShardScript code
-  can catch a specific type instead of the generic `RuntimeException`.
+Make a native member fail in a way ShardScript code can handle precisely: the built-in `RuntimeException` helpers for ordinary faults, and a library-defined struct that implements `IThrowable` so callers can write `catch error: MyException { }`.
 
 ## Step-by-Step Instructions
 
-  **1. Include the runtime exception header.**
+### 1. Understand the failure model
 
-  Add `<shard/runtime/RuntimeException.hpp>` alongside the usual ShardScript
-  umbrella header.
+A native handler returns `void`. It does not throw a C++ exception to signal a ShardScript fault, and it does not return an error code. It reports faults through the call state and then returns immediately:
 
-// mylib.shard.cpp
+- `state.throw_runtime(message)` raises the built-in `RuntimeException`.
+- `state.throw_argument_null(message)` and `state.throw_argument_out_of_range(message)` raise a `RuntimeException` whose message is prefixed with the standard argument-fault name.
+- `state.propagate(exception)` raises an object you built yourself, which is what a custom `IThrowable` struct needs.
+
+All three mark the frame as interrupted. Nothing after the call runs, so pair each one with `return;` so the handler does not keep writing results on top of a fault.
+
+### 2. Use the built-in helpers first
+
+Most libraries do not need a custom exception type. Reject bad input with the narrowest built-in helper and return:
+
 ```cpp
 #include <ShardScript.hpp>
-#include <shard/runtime/RuntimeException.hpp>
-
-#include <string>
+#include <shard/libframework/ScopedPin.hpp>
 
 using namespace shard;
+
+static void divide_integer(FuncCallState& state)
+{
+    ObjectInstance divisor = state.get_argument(1);
+
+    if (divisor.is_null())
+    {
+        state.throw_argument_null(L"divisor");
+        return;
+    }
+
+    std::int64_t right = state.get_integer_argument(1);
+
+    if (right == 0)
+    {
+        state.throw_argument_out_of_range(L"divisor must be non-zero");
+        return;
+    }
+
+    state.set_return_integer(state.get_integer_argument(0) / right);
+}
 ```
 
-  **2. Declare globals for the symbol table and backing fields.**
+<Info>
+`FuncCallState` is the whole surface here. A handler reads its arguments from it, writes its return value to it, allocates through it, and reports faults on it. There is no collector argument, no `ObjectInstance*` return value, and no `runtime_exception` C++ type to throw.
+</Info>
 
-  The accessor callbacks need to read the backing fields at runtime. Store them as file-scoped globals.
+### 3. Register a struct that implements `IThrowable`
 
-// mylib.shard.cpp
+Only reach for a custom type when callers must distinguish the failure by type. A ShardScript exception is an ordinary struct that implements `IThrowable`, and `IThrowable` declares exactly two properties:
+
+| Property | Accessors | Type |
+| --- | --- | --- |
+| `message` | get | `string` |
+| `stack_trace` | get and set | `string` |
+
+<Warning title="The stack trace needs a setter">
+`stack_trace` is not read-only. The virtual machine writes the managed call stack into it when the exception is raised, so a struct that declares only a getter fails to satisfy `IThrowable`, and the virtual machine has nowhere to write the trace.
+</Warning>
+
+Register the struct, its backing fields, and its accessors in `ShardLib_EntryPoint`, keeping the symbols in file-scoped globals for the callbacks to use:
+
 ```cpp
-static SymbolTable* g_symbolTable = nullptr;
+static StructSymbol* g_myExceptionType = nullptr;
 static FieldSymbol* g_messageField = nullptr;
 static FieldSymbol* g_stackTraceField = nullptr;
-static TypeSymbol* g_myExceptionType = nullptr;
-```
 
-  **3. Implement the exception class in the library entry point.**
-
-  Register a class that implements `IThrowable`, exposes `message`
-  and `stack_trace` properties, and caches their backing fields.
-
-// mylib.shard.cpp
-```cpp
-static ObjectInstance* my_exception_get_message(const CallState& context)
+static void my_exception_message_get(FuncCallState& state)
 {
-    return context.Args[0]->GetField(g_messageField);
+    state.set_return(state.get_argument(0).get_field(g_messageField));
 }
 
-static ObjectInstance* my_exception_get_stack_trace(const CallState& context)
+static void my_exception_stack_trace_get(FuncCallState& state)
 {
-    return context.Args[0]->GetField(g_stackTraceField);
+    state.set_return(state.get_argument(0).get_field(g_stackTraceField));
 }
 
-SHARDLIB_ENTRYPOINT
+static void my_exception_stack_trace_set(FuncCallState& state)
 {
-    g_symbolTable = context.GetSemanticModel().Table.get();
+    state.get_argument(0).set_field(g_stackTraceField, state.get_argument(1));
+}
 
-    SymbolBuilder<NamespaceSymbol> ns(context, L"mylib");
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    NamespaceSymbol* mylib = table.get_root_namespace()->lookup_or_create(L"mylib", table);
 
-    ns.AddClass(L"MyException", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> exceptionClass)
-    {
-        exceptionClass
-            .Implements(TRAIT_THROWABLE)
-            .AddInit();
+    StructSymbol* throwable = static_cast<StructSymbol*>(table.get_standard_type(StandardTypes::IThrowable));
+    StructSymbol* stringType = table.get_string_primitive();
 
-        SymbolBuilder<PropertySymbol> messageProp = exceptionClass.AddProperty(
-            L"message", TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC);
-        g_messageField = messageProp.AddBackingField().Get();
-        messageProp.AddGetter()
-            .IsImplementationOf(TRAIT_THROWABLE_getMessage)
-            .SetCallback(&my_exception_get_message);
+    SymbolBuilder<StructSymbol> exception(table, L"MyException", mylib);
+    exception.declare_global();
+    exception.implements(throwable);
+    g_myExceptionType = exception.get();
 
-        SymbolBuilder<PropertySymbol> stackTraceProp = exceptionClass.AddProperty(
-            L"stack_trace", TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC);
-        g_stackTraceField = stackTraceProp.AddBackingField().Get();
-        stackTraceProp.AddGetter()
-            .IsImplementationOf(TRAIT_THROWABLE_getStackTrace)
-            .SetCallback(&my_exception_get_stack_trace);
+    SymbolBuilder<PropertySymbol> message = exception.add_property(L"message", stringType, LINK_INSTANCE, ACS_PUBLIC);
+    g_messageField = message.add_backing_field().get();
+    message.add_getter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&my_exception_message_get);
 
-        g_myExceptionType = exceptionClass.Get();
-    });
-
-    // Register the rest of the library here.
+    SymbolBuilder<PropertySymbol> stackTrace = exception.add_property(L"stack_trace", stringType, LINK_INSTANCE, ACS_PUBLIC);
+    g_stackTraceField = stackTrace.add_backing_field().get();
+    stackTrace.add_getter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&my_exception_stack_trace_get);
+    stackTrace.add_setter(ACS_PUBLIC)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&my_exception_stack_trace_set);
 }
 ```
 
-  **4. Add a helper that throws the typed exception.**
+`declare_global()` publishes the type in the root namespace, so script code can name it as `MyException` without a `using` directive for the library's namespace.
 
-  A small helper keeps throw sites readable and consistent.
+### 4. Build the instance and propagate it
 
-// mylib.shard.cpp
+`state.new_object(type)` allocates the struct and runs its parameterless constructor when one exists; otherwise it allocates the shape directly. Pin the new instance across the message allocation, then hand it to `propagate`:
+
 ```cpp
-static void ThrowMyException(const std::wstring& message)
+static void throw_my_exception(FuncCallState& state, std::wstring_view message)
 {
-    if (g_myExceptionType == nullptr)
+    InvokeResult created = state.new_object(g_myExceptionType);
+
+    if (!created.is_ok())
     {
-        throw std::runtime_error("MyException type was not registered");
+        state.propagate(created.get_exception());
+        return;
     }
 
-    throw shard::runtime_exception(message, g_myExceptionType);
+    ObjectInstance exception = created.get_value();
+    ScopedPin pinned(state.get_vm().get_collector(), exception);
+
+    exception.set_field(g_messageField, state.get_vm().create_string(message));
+
+    state.propagate(exception);
 }
 ```
 
-  **5. Throw from a native callback.**
+<Note>
+`ScopedPin` comes from `<shard/libframework/ScopedPin.hpp>`, which the umbrella header does not pull in. The pin is required because `create_string` allocates: without it the exception is reachable only from a native local, which the collector does not scan.
+</Note>
 
-// mylib.shard.cpp
+### 5. Call it from a handler
+
 ```cpp
-static ObjectInstance* mylib_DoWork(const CallState& context)
+static void do_work(FuncCallState& state)
 {
-    auto [value] = GetArgs<std::int64_t>(context);
+    std::int64_t value = state.get_integer_argument(0);
+
     if (value < 0)
     {
-        ThrowMyException(L"DoWork does not accept negative values");
+        throw_my_exception(state, L"DoWork does not accept negative values");
+        return;
     }
 
-    return context.Collector.FromValue(value * 2);
+    state.set_return_integer(value * 2);
 }
 ```
 
-  **6. Declare the exception type on the native method.**
+### 6. Declare the throws contract on every throwing member
 
-  Registering the type is not enough for the compiler's flow analyzer to warn ShardScript callers.
-  Attach `SetThrowsType` to every method or accessor that can raise the managed exception
-  so the analyzer can emit precise call-site diagnostics such as
-  `Call to 'DoWork' may throw 'MyException'`.
+`set_throws_type` is what makes the ShardScript compiler treat the call as one that can raise `MyException`. Without it the call site is not checked, and a caller can silently drop the failure:
 
-// mylib.shard.cpp
 ```cpp
-SHARDLIB_ENTRYPOINT
-{
-    // ... register MyException and its properties ...
+SymbolBuilder<StructSymbol> worker(table, L"MyWorker", mylib);
+worker.declare_global();
 
-    ns.AddClass(L"MyWorker", ACS_PUBLIC, LINK_STATIC, [](SymbolBuilder<ClassSymbol> workerClass)
-    {
-        workerClass.AddMethod(L"DoWork", TYPE_INT, LINK_STATIC, ACS_PUBLIC)
-            .AddParameter(L"value", TYPE_INT)
-            .SetThrowsType(g_myExceptionType)
-            .SetCallback(&mylib_DoWork);
-    });
-}
+worker.add_method(L"DoWork", table.get_integer_primitive(), LINK_STATIC, ACS_PUBLIC)
+    .add_parameter(L"value", table.get_integer_primitive(), ESC_BORROW)
+    .set_throws_type(g_myExceptionType)
+    .set_callback(&do_work);
 ```
 
-  **7. Catch the specific type in ShardScript.**
+`set_throws_type` takes a `StructSymbol*` rather than a trait identifier. Repeat it for each method, constructor, operator, or accessor that can fail with the type; accessors and constructors expose the same method.
 
-// demo.shard
+### 7. Catch the type in ShardScript
+
+A throwing call is a compile error unless it is either inside a `try` block that catches the type, or explicitly propagated with the `try <expr>` prefix. `catch` takes no parentheses:
+
 ```csharp
 using stdio;
 using mylib;
@@ -162,47 +205,69 @@ public static func Main() -> void
 {
     try
     {
-        MyWorker.DoWork(-5);
+        value: int = MyWorker.DoWork(-5);
+        println(value);
     }
-    catch (ex: MyException)
+    catch error: MyException
     {
-        println("caught MyException: " + ex.message);
-        println("stack trace:");
-        println(ex.stack_trace);
+        println("caught MyException: " + error.message);
+        println(error.stack_trace);
     }
-    catch (ex: RuntimeException)
+    catch error: RuntimeException
     {
-        println("caught generic RuntimeException");
+        println("caught a runtime fault: " + error.message);
     }
 }
 ```
 
-## Verification
+Catch clauses are checked most-derived first, so `MyException` must precede any handler for `RuntimeException` or `IThrowable`. A bare `catch { }` and a binding-free `catch RuntimeException { }` are also valid forms.
 
-  Build the library and run the ShardScript program. You should see the typed catch clause execute and the
-  `stack_trace` property should contain the managed call stack at the throw site.
+To let the exception escape your own function instead of handling it, prefix the call:
 
-// expected-output.txt
-```plaintext
-caught MyException: DoWork does not accept negative values
-stack trace:
-demo.Main
-demo.Program.Main
+```csharp
+func TryWork(value: int) -> int
+{
+    return try MyWorker.DoWork(value);
+}
 ```
 
-  If you comment out the `catch (ex: MyException)` clause, the fallback
-  `RuntimeException` handler should run, proving that the custom type still satisfies
-  the `IThrowable` contract.
+`throw` is statement-only, so `throw new MyException();` is valid but `value ?? throw new MyException();` is not.
+
+## Verification
+
+Build the library and load it with the program:
+
+```bash
+shard app.shard -l path/to/mylib.dll
+```
+
+Because the source file has a single `try { }` block that catches `MyException` first, the program compiles and prints the message the native handler supplied, followed by a stack trace that the virtual machine injected after the raise:
+
+```text
+caught MyException: DoWork does not accept negative values
+demo.Main
+```
+
+Two checks confirm the wiring:
+
+1. Remove `set_throws_type` and the program still runs, but the compiler no longer reports an unhandled throwing call when you delete the `try` block. That shows call-site checking follows the declared contract.
+2. Delete the `catch error: MyException` clause. The `RuntimeException` handler stays unreachable for this fault until you either catch `IThrowable` or let the call propagate, because `MyException` is not a subtype of `RuntimeException`.
 
 ## Troubleshooting
 
-  - **Custom type is not caught.** Verify that the class implements `IThrowable` and that both property getters are marked with  `.IsImplementationOf(TRAIT_THROWABLE_getMessage)` and  `.IsImplementationOf(TRAIT_THROWABLE_getStackTrace)` respectively.
-  - **Null backing field.** Make sure  `.AddBackingField()` is called before the getter is registered. The field pointer is needed by the VM when it writes the message and stack trace.
-  - **VM error during mapping.** The exception class must have a parameterless constructor. In native registration, add `.AddInit()` to the class builder.
-  - **Stack trace is empty.** The VM populates  `stack_trace` only for `IThrowable` instances. Ensure the type implements the interface and that the `stack_trace` property is backed by a field.
+- **`Call to 'DoWork' may throw 'MyException'` is reported as an error.** That diagnostic is emitted by `ControlFlowAnalyzer` at the call site, not at the declaration. Wrap the call in a `try` block that catches the type, or prefix it with `try`.
+- **The custom type does not match the catch clause.** A struct satisfies `IThrowable` only if it declares both `message` (get) and `stack_trace` (get and set). A missing setter leaves the interface unimplemented, and the raise surfaces as a generic fault.
+- **`stack_trace` is empty.** The trace is injected into the property's setter when the exception is raised. If the setter is registered but writes to a field you do not capture, or if the struct was allocated without a shape that includes that field, the write is lost.
+- **The message is null after catching.** The getter callback in step 3 reads the backing field returned by `add_backing_field()`; store that exact `FieldSymbol*` in a global. Re-resolving the field by name at callback time is fragile because backing fields use generated names.
+- **Access violation inside the native handler.** `throw_runtime` and `propagate` interrupt the frame but do not unwind the C++ stack. Every code path after them must `return;`, or the handler keeps writing into an interrupted call.
+- **A message built with `create_string` gets collected.** Pin the object that holds it (or the message itself) with `ScopedPin` across any subsequent allocation.
+- **The type cannot be named from script.** `add_struct` registers into the namespace you pass; call `declare_global()` on the builder if the type should live in the root namespace.
 
 ## See also
 
-  - `library-building/runtime-exception-reference` — API reference for  `shard::runtime_exception`.
-  - `syntax/exceptions` — Language reference for exception handling in ShardScript.
-  - `library-working-with-objects` — How to read and write managed object fields from native callbacks.
+- [Native Error Handling](/library-building/reference/native-error-handling): the fault API in reference form.
+- [FuncCallState](/library-building/reference/func-call-state): reads and writes arguments and returns, allocates, and reports faults.
+- [Struct Symbol Builder](/library-building/reference/struct-symbol-builder): `implements`, `declare_global`, and member registration.
+- [Method Symbol Builder](/library-building/reference/method-symbol-builder): `set_throws_type` and the effect declarations.
+- [Exceptions](/syntax/control-flow/exceptions): `try` / `catch` forms and the `IThrowable` contract in ShardScript.
+- [Interfaces](/syntax/object-oriented/interfaces): how a struct implements an interface and how dispatch resolves.

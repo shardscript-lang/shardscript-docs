@@ -5,18 +5,18 @@ description: How native handlers receive arguments, read fields and arrays, retu
 
 ## Summary
 
-Every native handler registered through `SHARDLIB_ENTRYPOINT` has one of exactly two signatures: `void (*)(FuncCallState&)` for synchronous members and `void (*)(AsyncFuncCallState&)` for `async func` members. A handler returns nothing; it writes its result into the call-state object it was given. The call state is a safe view over the single call frame the VM pushed for this invocation, and it is the only sanctioned way to touch arguments, receiver fields, arrays, return slots, and faults.
+Every native handler registered through `SHARDLIB_ENTRYPOINT` has one of exactly two signatures: `void (*)(FuncCallState&)` for synchronous members and `void (*)(AsyncFuncCallState&)` for `async func` members. A handler returns nothing; it writes its result into the call-state object it was given. The call state describes the current invocation, and it is the only sanctioned way to touch arguments, receiver fields, arrays, return slots, and faults.
 
 ## What problem it solves
 
-A native library is C++ code sitting behind the script VM. The VM needs a uniform, type-erased way to hand arguments to a handler, to let the handler talk to the receiver object, and to receive a result — without exposing frame layout, GC internals, or refcount rules to every library author.
+A native library is C++ code sitting behind the script VM. The VM needs a uniform, type-erased way to hand arguments to a handler, to let the handler talk to the receiver object, and to receive a result, without exposing frame layout, GC internals, or refcount rules to every library author.
 
 The call-state contract solves four problems at once:
 
 - **Uniform dispatch.** Methods, properties, indexators, operators, constructors, and extension methods all use the same handler type. The only structural difference is whether argument 0 is the receiver.
-- **Argument passing.** Arguments live in the caller's frame slots. The state exposes them by index and, when you want the type system to enforce call-local lifetime, as `Borrowed<ObjectInstance>` claims.
-- **Ownership.** Returns go through explicit setters that write into the caller's return destination, or through helpers that hand back a move-only `Heaped<ObjectInstance>` refcount holder. A handler never allocates a return value and forgets who owns it.
-- **Faults.** Failures are raised with the state's fault API, which allocates, roots, and unwinds a managed exception correctly. A handler never constructs `RuntimeException` by hand and never relies on C++ exceptions for ordinary script errors.
+- **Argument passing.** The state exposes arguments by index and, when you want the type system to enforce call-local lifetime, as `Borrowed<ObjectInstance>` claims.
+- **Ownership.** Returns go through explicit setters that write into the caller's return destination, or through helpers that hand back a move-only `Heaped<ObjectInstance>` refcount holder. A handler does not allocate a return value and then forget who owns it.
+- **Faults.** Failures are raised with the state's fault API, which allocates, roots, and unwinds a managed exception correctly. A handler does not construct `RuntimeException` by hand, and it does not rely on C++ exceptions for ordinary script errors.
 
 ## How it works
 
@@ -29,7 +29,7 @@ using AsyncFuncHandler = void (*)(AsyncFuncCallState& state);
 
 Both typedefs live in `<shard/libframework/NativeHandlers.hpp>`. Registration binds a handler with `set_callback` or `set_handler` for the synchronous form and `set_async_handler` for the asynchronous form; `set_callback` also accepts an `AsyncFuncHandler` overload and forwards to `set_async_handler`.
 
-Handlers must be **plain function pointers**. A capturing lambda cannot be a `FuncHandler` — an anonymous-namespace free function is the idiomatic shape. Any symbol the handler needs at call time should be cached during registration in a namespace-scope static, a slot enum, or a registry object, not looked up by name.
+Handlers must be plain function pointers. A capturing lambda cannot be a `FuncHandler`, so the idiomatic shape is an anonymous-namespace free function. Any symbol the handler needs at call time should be cached during registration in a namespace-scope static, a slot enum, or a registry object, not looked up by name.
 
 The shape to aim for:
 
@@ -63,31 +63,31 @@ func Main() -> void
 }
 ```
 
-### The call state is a view over one frame
+### The call state is a per-call view
 
-The VM pushes a `CallStackFrame` for every call, natives included, fills its argument slots, runs the handler, and tears the frame down when the handler returns. Everything the state hands out is owned by that frame or by the collector:
+A `FuncCallState` is valid only for the duration of the handler call it describes. Everything the state hands out is owned by that call or by the collector:
 
-- `get_argument(i)` reads argument slot `i` under the concrete runtime shape the caller passed.
-- `borrow_argument(i)` returns a `Borrowed<ObjectInstance>` claim instead — prefer it when passing a value into helpers that accept `Borrowed`, because the sink analysis then enforces call-local lifetime.
+- `get_argument(i)` reads argument `i` under the concrete runtime shape the caller passed.
+- `borrow_argument(i)` returns a `Borrowed<ObjectInstance>` claim instead. Prefer it when passing a value into helpers that accept `Borrowed`; the compiler then enforces call-local lifetime.
 - **Argument 0 is the receiver** for instance methods, constructors, accessors, and indexators. Static members have no receiver slot, so argument 0 is the first declared parameter.
 - `state.field(slot)` and `state.store_field(slot, value)` access receiver fields; `state.array(value)` returns an `ArrayView` over a script array.
 
 <Warning>
-Never retain `state`, its frame, a `Borrowed<T>`, a `std::wstring_view` from `get_string_argument`, or any raw pointer into a frame slot after the handler returns. `AsyncToken` is the single object designed to outlive the call.
+Do not retain `state`, a `Borrowed<T>`, a `std::wstring_view` from `get_string_argument`, or any raw pointer into call-owned storage after the handler returns. `AsyncToken` is the single object designed to outlive the call.
 </Warning>
 
 ### Reading arguments
 
-Typed getters cover the scalar primitives:
+Each scalar primitive has its own typed getter:
 
 | Getter | Returns |
 | --- | --- |
 | `get_boolean_argument(i)` | `bool` |
 | `get_integer_argument(i)` | `std::int64_t` |
-| `get_float_argument(i)` | `double` — script `float` is carried as a 64-bit value |
+| `get_float_argument(i)` | `double` (script `float` is carried as a 64-bit value) |
 | `get_nint_argument(i)` | `std::uintptr_t` |
 | `get_char_argument(i)` | `wchar_t` |
-| `get_string_argument(i)` | `std::wstring_view` — zero-copy, valid for the duration of the call only |
+| `get_string_argument(i)` | `std::wstring_view` (zero-copy, valid for the duration of the call only) |
 
 There is no `get_byte_argument`. Read a `byte` with `get_arguments<std::uint8_t>()` or `static_cast<std::uint8_t>(state.get_integer_argument(i))`.
 
@@ -113,7 +113,7 @@ double right = std::get<1>(args);
 state.set_return_float(left + right);
 ```
 
-`get_arguments<T...>()` accepts `bool`, `std::int64_t`, `double`, `wchar_t`, `std::uint8_t`, `std::wstring_view`, `gmt::wstring`, `gmt::string` (UTF-8), `ObjectInstance`, and `T*`. It is not the place for `nint` — use `get_nint_argument` for `std::uintptr_t`. A wrong arity or an unwrappable element raises `std::invalid_argument`, which the VM converts into a managed `RuntimeException`, so only reach for bulk extraction when every argument is a plain scalar in declaration order.
+`get_arguments<T...>()` accepts `bool`, `std::int64_t`, `double`, `wchar_t`, `std::uint8_t`, `std::wstring_view`, `gmt::wstring`, `gmt::string` (UTF-8), `ObjectInstance`, and `T*`. It is not the place for `nint`; use `get_nint_argument` for `std::uintptr_t`. A wrong arity or an unwrappable element raises `std::invalid_argument`, which the VM converts into a managed `RuntimeException`, so only reach for bulk extraction when every argument is a plain scalar in declaration order.
 
 ### Views instead of raw field and array access
 
@@ -129,7 +129,7 @@ Bounded<ObjectInstance> stored = state.store_field(ItemsSlot, newArray);
 
 `FieldView` offers `read()`, `write()`, `read_as<T>()`, `write_as<T>()`, and `elements()`; `ArrayView` offers `is_null()`, `length()`, `at()`, `set_at()`, `clear_at()`, `at_as<T>()`, `set_at_as<T>()`, and `bytes()`. Slots are 0-based `std::uint32_t` values you define in a local enum next to the registration code.
 
-Script arrays are **not** `IEnumerable<T>`. Iterate them with `ArrayAdapter` and `IEnumerable<T>` sequences with `EnumerableAdapter`, both of which propagate exceptions automatically:
+Script arrays are not `IEnumerable<T>`. Iterate them with `ArrayAdapter` and `IEnumerable<T>` sequences with `EnumerableAdapter`, both of which propagate exceptions automatically:
 
 ```cpp
 for (ObjectInstance element : ArrayAdapter(state.field(ItemsSlot).read()))
@@ -158,7 +158,7 @@ state.set_return_string(L"hello");
 state.set_return(someObjectInstance);
 ```
 
-Nullable results use the `set_return_nullable_*` family (`set_return_nullable_integer(hasValue, value)` and friends) or `set_return_empty_nullable()` for the nil case. A handler that returns nothing at all is a `void` native: leave the return slot untouched by simply not calling a setter.
+Nullable results use the `set_return_nullable_*` family (`set_return_nullable_integer(hasValue, value)` and friends) or `set_return_empty_nullable()` for the nil case. A handler that returns nothing at all is a `void` native: leave the return slot untouched by not calling a setter.
 
 Scalar setters write straight into the caller's return destination when one exists, so there is no staging copy. When a handler constructs a new object, build it directly into the caller's slot if one was supplied:
 
@@ -178,9 +178,9 @@ if (!destination.is_null() && destination.get_shape() != nullptr)
 }
 ```
 
-`new_object_into` writes a stack-pinned header at the destination and pins for the duration of the constructor call. Any destination that is not the return slot must have 16 bytes (`OBJECT_HEADER_BYTES`) reserved immediately before it and **may not hold reference fields**.
+`new_object_into` constructs the object in place at the destination and keeps it alive for the duration of the constructor call, so a constructor that allocates cannot reclaim the object it is still building. The destination must be aligned and large enough for the type; a destination that is not the return slot may not hold reference fields.
 
-When there is no return slot to fill, allocate normally and check the result:
+If there is no return slot to fill, allocate normally and check the result.
 
 ```cpp
 InvokeResult created = state.new_object(vec3Type, vec3Ctor, { x, y, z });
@@ -193,11 +193,11 @@ if (!created.is_ok())
 state.set_return(created.get_value());
 ```
 
-`InvokeResult` carries `is_ok()`, `get_value()`, `get_exception()`, and `take_owned()` — the last one hands back a `Heaped<ObjectInstance>` when the value must survive past the call.
+`InvokeResult` carries `is_ok()`, `get_value()`, `get_exception()`, and `take_owned()`. The last one hands back a `Heaped<ObjectInstance>` when the value must survive past the call.
 
 ### Signalling faults
 
-Use the state's fault API and always return immediately afterwards:
+Use the state's fault API and return immediately afterwards:
 
 ```cpp
 if (index < 0 || index >= size)
@@ -207,23 +207,23 @@ if (index < 0 || index >= size)
 }
 ```
 
-- `state.throw_runtime(message)` — a managed `RuntimeException`.
-- `state.throw_argument_null(message)` — a null-argument fault.
-- `state.throw_argument_out_of_range(message)` — an index fault.
-- `state.propagate(exception)` — re-raise an `ObjectInstance` that is already an exception, typically one returned by `try_invoke_*` or `new_object`.
+- `state.throw_runtime(message)`: a managed `RuntimeException`.
+- `state.throw_argument_null(message)`: a null-argument fault.
+- `state.throw_argument_out_of_range(message)`: an index fault.
+- `state.propagate(exception)`: re-raise an `ObjectInstance` that is already an exception, typically one returned by `try_invoke_*` or `new_object`.
 
 <Warning>
-At the VM boundary `invoke_native_callback` catches `const std::exception&` but has **no `catch (...)`**. A non-`std::exception` C++ throw therefore skips `pop_frame()` and corrupts the call stack. Never use C++ exceptions for ordinary script errors — validate and call `state.throw_*` or `state.propagate` explicitly.
+The runtime converts a thrown `std::exception` into a script error, but it does not catch any other C++ exception. A throw that is not a `std::exception` therefore unwinds out of the handler and corrupts the call stack. Do not use C++ exceptions for ordinary script errors. Validate and call `state.throw_*` or `state.propagate` explicitly.
 </Warning>
 
 ### Invoking managed code
 
-A native that needs to call back into script code goes through the state, never through the VM directly. Three tiers, cheapest first:
+A native that needs to call back into script code goes through the state, not through the VM directly. Three tiers, cheapest first:
 
 | Tier | Entry point | Use when |
 | --- | --- | --- |
-| Forward | `state.try_invoke_into(method, args, state.get_return_destination())` | passing the callee's result straight to your own caller — no allocation |
-| Consume | `state.try_invoke_integer(...)`, `state.try_invoke_boolean(...)`, `DelegateRef::call_integer` / `call_boolean` | you only need a scalar, for example a predicate inside a loop — no allocation |
+| Forward | `state.try_invoke_into(method, args, state.get_return_destination())` | passing the callee's result straight to your own caller (no allocation) |
+| Consume | `state.try_invoke_integer(...)`, `state.try_invoke_boolean(...)`, `DelegateRef::call_integer` / `call_boolean` | you only need a scalar, for example a predicate inside a loop (no allocation) |
 | General | `state.try_invoke_method(...)`, `state.get_property(...)`, `state.set_property(...)` | anything else, or when you keep the newly allocated object |
 
 Delegates are wrapped rather than inspected: `DelegateRef fn = state.wrap_delegate(state.get_argument(1));` then `fn.call_boolean({ item })`.
@@ -238,7 +238,7 @@ if (!result.is_ok())
 }
 ```
 
-Pass only runtime-owned storage to `try_invoke_into` — the return destination or a heap cell. Passing another frame's stack-pinned slot raises `std::invalid_argument`, and passing raw C++ memory with no preceding header is undefined behaviour.
+Pass only runtime-owned storage to `try_invoke_into`: the return destination or a heap cell. Passing storage that belongs to another call raises `std::invalid_argument`, and passing raw C++ memory is undefined behaviour.
 
 One native handler calling another needs no method symbol and no boxed argument array:
 
@@ -254,7 +254,7 @@ if (state.get_frame()->get_interruption() == InterruptionReason::ExceptionRaised
 state.set_return_integer(forwarded.as_integer());
 ```
 
-`invoke_native(handler, args)` pushes a real frame for the callee and propagates any raise onto your frame's interruption, so check it before using the result. Never fabricate a `FuncCallState` over your own frame.
+`invoke_native(handler, args)` runs the other handler as a nested native call and propagates any exception it raises onto your call's interruption state, so check it before using the result. Do not construct a `FuncCallState` yourself.
 
 For plain C/cdecl functions over scalars, strings, `ObjectInstance`, or opaque pointers, `wrap_native<&Func>` generates the marshalling and the arity check at compile time:
 
@@ -264,15 +264,15 @@ builder.add_method(L"sin", floatType, LINK_STATIC, ACS_PUBLIC)
 	.set_callback(wrap_native<&std::sin>);
 ```
 
-`wrap_native` does not unpack C structs by value, writes pointer returns through `set_return_integer` (a script `int`, not `nint`), and copies every string argument even when the wrapped function takes a `std::wstring_view`. Use it for thin bindings, not for hot string paths.
+`wrap_native` does not marshal C structs passed by value, writes pointer returns through `set_return_integer` (a script `int`, not `nint`), and copies every string argument even when the wrapped function takes a `std::wstring_view`. Use it for thin bindings, not for hot string paths.
 
 ### Async handlers
 
 An `async func` native receives `AsyncFuncCallState&` and returns a `Task` (or `Task<T>`) to the script. It has three completion shapes:
 
-1. **Immediate** — call `state.complete(...)` or `state.fail(...)` and return. No token, no heap allocation.
-2. **Bridged** — `state.complete_sync(&syncHandler)` runs an existing `FuncHandler` and completes or fails the task with its outcome.
-3. **Deferred** — `AsyncToken token = state.defer();` and hand the token to a libuv callback or a worker.
+1. **Immediate**: call `state.complete(...)` or `state.fail(...)` and return. No token, no heap allocation.
+2. **Bridged**: `state.complete_sync(&syncHandler)` runs an existing `FuncHandler` and completes or fails the task with its outcome.
+3. **Deferred**: `AsyncToken token = state.defer();` and hand the token to a libuv callback or a worker.
 
 ```cpp
 void socket_connect_async(AsyncFuncCallState& state)
@@ -310,21 +310,21 @@ void on_connect_done(uv_connect_t* request, int status)
 
 `AsyncToken` is move-only and settles at most once, with `complete()`, `complete(std::int64_t)`, `complete(bool)`, `complete(std::wstring_view)`, `complete(ObjectInstance)`, `fail(std::wstring_view)`, or `fail(ObjectInstance)`. There are no `double`, `std::uint8_t`, or `wchar_t` overloads: box those into an `ObjectInstance` first.
 
-After `state.defer()` the state must not be touched again — no argument reads, no second `defer()` (which throws `std::logic_error`), no `complete`/`fail`. Destroying a live token fails the task with `Asynchronous operation was abandoned`, and so does returning from a handler without settling or deferring. Only leaking a token in a forgotten pending table actually hangs the script, so fail every pending token when a resource closes.
+After `state.defer()` the state must not be touched again: no argument reads, no second `defer()` (which throws `std::logic_error`), no `complete`/`fail`. Destroying a live token fails the task with `Asynchronous operation was abandoned`, and so does returning from a handler without settling or deferring. Only leaking a token in a forgotten pending table hangs the script, so fail every pending token when a resource closes.
 
-Native work must never block the event loop thread. For state shared across concurrent tasks, use `AsyncMutex` or `RecursiveAsyncMutex`: both throw rather than deadlock when a lock is held across an `await` on the same thread.
+Native work must not block the event loop thread. For state shared across concurrent tasks, use `AsyncMutex` or `RecursiveAsyncMutex`: both throw rather than deadlock when a lock is held across an `await` on the same thread.
 
 ## Key ideas
 
-**Handlers return `void` and write through the state.** There is no returned handle, no collector factory call, and no `nullptr`-for-void convention. A `void` native is a handler that never calls a return setter.
+**Handlers return `void` and write through the state.** There is no returned handle, no collector factory call, and no `nullptr`-for-void convention. A `void` native is a handler that does not call a return setter.
 
 **`ObjectInstance` is a value handle.** It is a non-owning `(shape, payload, collector)` view passed and returned by value, with `is_null()` for nullness, `ObjectInstance::null()` for the nil literal, `get_shape()` and `get_concrete_shape()` for type inspection, and `get_memory()` for direct payload access. There is no sentinel instance to compare against.
 
-**Arguments are borrowed; returns are owned by the runtime.** Read arguments freely — never `delete`, `free`, or destroy one. Anything you keep past the call must go through `ScopedPin`, `PinBatch`, `state.heaped(...)`, `InvokeResult::take_owned()`, or a counted `store_field`.
+**Arguments are borrowed; returns are owned by the runtime.** Read arguments freely; do not `delete`, `free`, or destroy one. Anything you keep past the call must go through `ScopedPin`, `PinBatch`, `state.heaped(...)`, `InvokeResult::take_owned()`, or a counted `store_field`.
 
 **Read a string, copy the string.** `get_string_argument` and `ObjectInstance::as_string()` return views into a GC-managed instance that can be reclaimed once the frame goes away; copy into a `std::wstring` if you need it later.
 
-**Pin before the next allocation.** Any multi-step build that allocates between producing a value and storing it must pin first, because allocation can trigger `reconcile()`:
+**Pin before the next allocation.** Any multi-step build that allocates between producing a value and storing it must pin first, because allocation can reclaim an unrooted value:
 
 ```cpp
 ObjectInstance items = state.allocate_array(elementType, capacity);
@@ -332,11 +332,11 @@ ScopedPin pinned(state.get_vm().get_collector(), items);
 state.store_field(ItemsSlot, items);
 ```
 
-**Custom interfaces must be marked virtual.** `add_method`, `add_property`, and `add_indexator` on an interface builder do not call `set_is_virtual(true)` themselves; without it the vtable slot stays null and the call fails at run time.
+**Custom interfaces must be marked virtual.** `add_method`, `add_property`, and `add_indexator` on an interface builder do not call `set_is_virtual(true)` themselves; without it the member has no implementation to dispatch to and the call fails at run time.
 
 **Accessor parameters need the contract re-applied.** `add_indexator` snapshots its parameters when `add_getter`/`add_setter` is called and copies them with the default `ESC_GLOBAL` contract. Call `set_escape_contract` on the accessor's parameters as well until the builder preserves it.
 
-**Callbacks are named like script methods.** `<type>_<verb>[_<overload>]` in `snake_case`, in an anonymous namespace, never a capturing lambda — the registration API takes a function pointer.
+**Callbacks are named like script methods.** `<type>_<verb>[_<overload>]` in `snake_case`, in an anonymous namespace, and not a capturing lambda, because the registration API takes a function pointer.
 
 ## When to use
 
@@ -350,8 +350,8 @@ state.store_field(ItemsSlot, items);
 
 - The logic is ordinary application code. A script function already has correct argument, return, and nullability semantics.
 - You only want to expose a thin wrapper over a plain C function. `wrap_native<&Func>` generates the whole handler for you.
-- You need to hold an argument past the call without pinning it. Use `ScopedPin`, `PinBatch`, or `Heaped<ObjectInstance>` — a `Borrowed` claim cannot be widened.
-- You need scoped cleanup of a native resource. Implement `Dispose()` or register a `drop` finalizer so the engine's placement analysis can release it deterministically.
+- You need to hold an argument past the call without pinning it. Use `ScopedPin`, `PinBatch`, or `Heaped<ObjectInstance>`; a `Borrowed` claim cannot be widened.
+- You need scoped cleanup of a native resource. Implement `Dispose()` or register a `drop` finalizer so the runtime can release it deterministically.
 
 <Note>
 The libraries shipped in the ShardScript source tree (`ShardScript.Framework/`) are not documented on this site yet. Their source is useful as a worked example of this contract, but not as a documented API.
@@ -359,13 +359,13 @@ The libraries shipped in the ShardScript source tree (`ShardScript.Framework/`) 
 
 ## Related articles
 
-- [Native Libraries Overview](/library-building/concepts/native-library-overview) — what a library is, how it loads, and how registration differs from callbacks.
-- [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules) — pinning, stack placement, and the deferred-RC rules that govern every value a handler touches.
-- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime) — the idiomatic shape for a native type that owns an OS resource.
-- [Reading Arguments](/library-building/how-to/reading-arguments) — the getter family in task-oriented form.
-- [Returning Values](/library-building/how-to/returning-values) — return slots, in-place construction, and pinning.
-- [Throwing Typed Exceptions](/library-building/how-to/throwing-typed-exceptions) — `throw_*`, `propagate`, and custom `IThrowable` types.
-- [Async/Await for Natives](/library-building/how-to/async-await-native) — completion shapes, tokens, and resources.
-- [Func Call State Reference](/library-building/reference/func-call-state) — the full member list with signatures.
-- [Async Func Call State Reference](/library-building/reference/async-func-call-state) — the async handler surface and `AsyncToken`.
-- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts) — `Borrowed`, `Bounded`, `Heaped`, and `ESC_BORROW`/`ESC_BOUNDED`/`ESC_GLOBAL`.
+- [Native Libraries Overview](/library-building/concepts/native-library-overview): what a library is, how it loads, and how registration differs from callbacks.
+- [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules): pinning, value lifetime, and the deferred reference-counting rules that govern every value a handler touches.
+- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime): the idiomatic shape for a native type that owns an OS resource.
+- [Reading Arguments](/library-building/how-to/reading-arguments): the getter family in task-oriented form.
+- [Returning Values](/library-building/how-to/returning-values): return slots, in-place construction, and pinning.
+- [Throwing Typed Exceptions](/library-building/how-to/throwing-typed-exceptions): `throw_*`, `propagate`, and custom `IThrowable` types.
+- [Async/Await for Natives](/library-building/how-to/async-await-native): completion shapes, tokens, and resources.
+- [Func Call State Reference](/library-building/reference/func-call-state): the full member list with signatures.
+- [Async Func Call State Reference](/library-building/reference/async-func-call-state): the async handler surface and `AsyncToken`.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `Borrowed`, `Bounded`, `Heaped`, and `ESC_BORROW`/`ESC_BOUNDED`/`ESC_GLOBAL`.

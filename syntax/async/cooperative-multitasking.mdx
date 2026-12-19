@@ -1,77 +1,78 @@
 ---
 title: Cooperative Multitasking
-description: ShardScript v0.7.0's asynchronous model — live call frames suspended on one libuv event loop by the virtual machine, and the structured-concurrency rules that bind child tasks to the frame that started them.
+description: ShardScript v0.7.0's asynchronous model - one thread, suspension only at await, fair interleaving of async work, and the structured-concurrency rules that bind child tasks to the function that started them.
 ---
 
 ## Summary
 
-All asynchronous work in ShardScript runs on **one thread**, driven by a single libuv `EventLoop` owned by the virtual machine. There is no compiler-generated state machine. When a frame reaches an `await` on a task that has not settled, the virtual machine **suspends the live `CallStackFrame`** at that instruction and returns control to whoever can make progress. The loop later resumes the very same frame, exactly where it stopped, once the awaited task settles.
+All asynchronous work in ShardScript runs on one thread. When a function reaches an `await` on a task that has not settled, it suspends there and yields so other asynchronous work can run; it resumes at the same place once the awaited task settles. Only one function runs at any instant.
 
-Concurrency is therefore *cooperative*: only one piece of managed code runs at a time, and it can yield only at an `await`. It is also *structured*: an async call made from a frame becomes a **child of that frame**, the frame does not finish until its children settle, and a fault in a child reaches its parent rather than disappearing.
+Concurrency is therefore *cooperative*: only one piece of managed code runs at a time, and it yields only at an `await`. It is also *structured*: an async call made from a function creates a child of that function, the function does not finish until its children settle, and a fault in a child reaches its parent rather than disappearing.
 
 ## What problem it solves
 
-- **No locks and no data races.** Because frames interleave only at explicit `await` points, two functions never mutate the same object at the same instant. There is no preemption to reason about, and no thread-safety rules for data.
-- **Cheap concurrency.** A pending timer or I/O operation is bookkeeping inside the loop, not an OS thread. One program can keep hundreds of operations in flight at once.
-- **Readable sequencing.** Async code reads top to bottom. The `await` keywords mark exactly the places where some other frame may run.
-- **No orphaned work.** Structured concurrency removes the classic fire-and-forget hazard: a task cannot silently outlive the frame that started it, and a fault in an unawaited child is not swallowed.
+- **No locks and no data races.** Because functions interleave only at explicit `await` points, no two functions mutate the same object at the same instant. There is no preemption to reason about, and no thread-safety rules for data.
+- **Cheap concurrency.** A pending timer or I/O operation is bookkeeping in the program's event loop, not an OS thread. One program can keep hundreds of operations in flight at once.
+- **Readable sequencing.** Async code reads top to bottom. The `await` keywords mark exactly the places where some other function may run.
+- **No orphaned work.** Structured concurrency removes the classic fire-and-forget hazard: a task cannot silently outlive the function that started it, and a fault in an unawaited child is not swallowed.
 
 ## How it works
 
-### One loop per virtual machine
+### One loop, driven by whoever waits
 
-Each `VirtualMachine` owns an `AsyncRuntime` (`ShardScript/include/shard/runtime/AsyncRuntime.hpp`), which owns the machine's single `EventLoop` (`ShardScript/include/shard/runtime/EventLoop.hpp`). The loop wraps a `uv_loop_t`, but the header deliberately stays free of `uv.h`: libuv never appears on the public surface of the runtime.
+Every program has a single event loop. Nothing runs concurrently; the loop hands control from one function to another.
 
-The loop is pumped by whoever is blocked. `pump_async_once` drains work in this order:
+Work moves forward only while some part of the program is waiting. When every function has finished and the entry point returns, the program ends, even if timers are still pending. Calling `Task.Delay(50)` as a bare statement in `Main` and then returning lets the program exit immediately; the timer does not fire, because no function is left waiting for it.
 
-1. runnable frames — frames that were suspended and have just been woken;
-2. queued continuations — `ContinueWith` jobs whose source task has settled;
-3. one iteration of the libuv loop, optionally blocking for the next event.
+### Interleaving order
 
-Because pumping happens only from a frame that is waiting, an operation that nothing waits for is simply dropped when the entry point returns. Calling `Task.Delay(50)` as a bare statement in `Main` and then returning lets the program exit immediately — the timer never fires, because no frame is left to pump the loop.
+While a function waits, other work is taken up in a fixed order:
 
-### Suspension is frame-level, not a state machine
+1. asynchronous functions whose awaited task has settled, which resume first;
+2. queued `ContinueWith` continuations whose source task has settled;
+3. timers and I/O events, waiting for the next one if nothing above is ready.
 
-`await` compiles to `OpCode::AWAIT`, which the VM executes against the current frame:
+Two consequences are worth remembering:
 
-- **The task already settled.** The VM pushes its result, or raises its exception, and execution continues in the same instruction stream. No suspension happened at all.
-- **The task is still pending.** The VM appends the current frame to the task's waiter list, saves the instruction pointer, marks the frame as awaiting, and returns from the frame. The C++ call stack unwinds; the managed frame stays alive on the VM's frame heap.
-- **The task settles.** Settling completes the task state and wakes every waiter in turn. A woken frame restarts right after its `AWAIT` instruction with the result on the evaluation stack.
+- A function resumes in the order its awaited task settled, not in the order it started waiting.
+- Work that has just been woken runs before newly due timer callbacks, so a chain of `await`s that is already unblocked drains before unrelated timers are serviced.
 
-Because the frame itself survives the suspension, locals, parameters and the operation stack all keep their values. A suspended frame is also a GC root: stack slots and evaluation slots are pinned and never reference-counted, so anything a suspended local points at stays alive for as long as the frame is parked.
+### Suspension at await
+
+`await` behaves as follows:
+
+- **The task already settled.** `await` produces its result, or raises its exception, and the function continues without suspending.
+- **The task is still pending, inside an `async func`.** The function suspends. Control leaves the function, other asynchronous work keeps running, and the function resumes immediately after the `await` with the result once the task settles.
+- **The task is still pending, inside a synchronous `func`.** The function cannot suspend; it waits, letting other asynchronous work run on the same thread, until the task settles, then continues with the result.
+
+Because a suspended function keeps its state, locals, parameters and intermediate values all hold their contents across the suspension. Objects still referenced by a suspended function stay alive until it resumes and finishes.
 
 <Info>
-The script-facing `Task` / `Task<T>` values are thin wrappers around a private `__TaskState` instance. The wrapper carries a reference to the state; the state holds the status, the result or exception, the waiter list and the continuations. `Task`, `Task<T>`, `Task.Delay`, `ContinueWith`, `TaskCompletionSource<T>` and `Action` live in the **root namespace** — there is no `using async;` directive to write.
+The script-facing `Task` / `Task<T>` values are ordinary values you can store, pass and copy. `Task`, `Task<T>`, `Task.Delay`, `ContinueWith`, `TaskCompletionSource<T>` and `Action` live in the root namespace. There is no `using async;` directive to write.
 </Info>
 
-### `await` in an async frame versus a synchronous frame
+### Await in an async function versus a synchronous function
 
-`await` is legal in ordinary synchronous functions, including `Main`; what differs is whether the frame can be parked.
+`await` is legal in ordinary synchronous functions, including `Main`; what differs is whether the function suspends.
 
-| Current frame | What `await` does | Effect on the rest of the program |
+| Current function | What `await` does | Effect on the rest of the program |
 | --- | --- | --- |
-| An `async func` | Suspends the frame and returns control to the loop. | Other frames and timers keep running; this frame is resumed later. |
-| A plain `func` (including `Main`) | Cannot suspend; the VM pumps the loop reentrantly until the task settles, then continues inline. | Other frames still make progress — they are resumed on this thread inside the pump. |
+| An `async func` | Suspends the function and lets other asynchronous work run. | Other functions and timers keep running; this function resumes after the `await` later. |
+| A plain `func` (including `Main`) | Waits until the task settles, then continues at the next statement. | Other asynchronous work still makes progress in the meantime. |
 
-A synchronous frame's wait ends only when the task settles or when nothing can advance it, in which case the VM raises `deadlock: awaited task never completed`. Note also that the entry point itself must not be async: marking `func Main()` as `async` is a compile error.
+A synchronous function's wait ends only when the task settles or when nothing can advance it, in which case the runtime raises `deadlock: awaited task never completed`. The entry point itself must not be async: marking `func Main()` as `async` is a compile error.
 
 ### Structured concurrency
 
-Calling an `async func` is not a detached start. When a frame invokes one, the runtime:
-
-1. allocates the task state and wraps it in the `Task` / `Task<T>` value the caller receives;
-2. creates the child's `CallStackFrame` and runs it **immediately**, until it either suspends at its first `await` or completes outright;
-3. registers the calling frame as the child's parent and increments the caller's pending-children count.
-
-Three rules then govern the relationship, all enforced by the VM at `RETURN` / `RETURN_PLACED` and during unwinding:
+Calling an `async func` is not a detached start. Three rules bind the child to the caller:
 
 | Event | Rule |
 | --- | --- |
-| The spawning frame returns while children are pending | An async frame **suspends at return**, keeping its return value, and finishes once the last child settles. A synchronous frame **waits in place**, draining the loop until the count reaches zero. |
-| A child faulted and nobody ever observed its task | The parent **rethrows that fault at frame exit** instead of returning normally. |
-| A frame unwinds with live children | The children are **abandoned**: their frames are detached and destroyed, and their unfinished tasks are faulted with `async operation was abandoned`. |
+| The calling function returns while children are pending | The function waits for its pending children to settle before it finishes: an async function suspends at its own return and finishes once the last child settles, while a synchronous function waits in place. |
+| A child faulted and its task went unobserved | The caller rethrows that fault when it returns instead of returning normally. |
+| A function exits because of an exception | Its still-pending children are abandoned: their tasks are faulted with `async operation was abandoned` and they do not resume. |
 
-**Unawaited children are awaited anyway.** This is the rule that surprises people coming from fire-and-forget APIs: ignoring a returned task does not detach it. The child runs to completion before the parent's frame finishes, and only the *result* is discarded.
+**Unawaited children are awaited anyway.** This is the rule that surprises people coming from fire-and-forget APIs: ignoring a returned task does not detach it. The child runs to completion before the caller finishes, and only the *result* is discarded.
 
 ```csharp
 using stdio;
@@ -89,9 +90,9 @@ func Main() -> void
 }
 ```
 
-`Main` runs `Delayed` up to its first `await` — the child is created and immediately suspends — then continues and prints `parent body finished`. When `Main` reaches its own `return`, the pending child holds it back until the timer fires, so `child finished` is printed before the program ends. The two lines are interleaved, not lost.
+`Main` runs `Delayed` up to its first `await`, where the child suspends, then continues and prints `parent body finished`. When `Main` reaches its own `return`, the pending child holds it back until the timer fires, so `child finished` is printed before the program ends. The two lines are interleaved, not lost.
 
-**An unobserved fault resurfaces.** If a child throws and the parent never awaits or otherwise inspects its task, the exception is raised in the parent when the parent returns, where an ordinary `try` / `catch` can handle it.
+**An unobserved fault resurfaces.** If a child throws and the parent does not await or otherwise inspect its task, the exception is raised in the parent when the parent returns, where an ordinary `try` / `catch` can handle it.
 
 ```csharp
 using stdio;
@@ -121,9 +122,9 @@ func Main() -> void
 }
 ```
 
-The catch on `Main` runs: `Failing()` faulted after `StartsChild` had already computed its `1`, and because nobody observed the task, the fault replaces the return value on the way out of `StartsChild`'s frame.
+The catch on `Main` runs: `Failing()` faulted after `StartsChild` had already computed its `1`, and because the task went unobserved, the fault replaces the return value when `StartsChild` returns.
 
-**Unwinding abandons children.** When a frame raises an exception, its children do not continue on their own.
+**Exiting on an exception abandons children.** When a function raises an exception, its children do not continue on their own.
 
 ```csharp
 using stdio;
@@ -156,14 +157,14 @@ func Main() -> void
 }
 ```
 
-`Slow` is suspended when `StartThenFail` throws. Unwinding the frame abandons it: its frame is destroyed and its task faulted, so `never printed` never runs even though the loop continues to run for another 60 ms.
+`Slow` is suspended when `StartThenFail` throws. Because `StartThenFail` exits on an exception, `Slow` is abandoned and its task faults, so the `never printed` line does not run even though the loop continues for another 60 ms.
 
 ## Key ideas
 
-- **One thread, cooperative scheduling.** Managed code never runs in parallel with managed code. Every interleaving point is an `await` you wrote yourself.
-- **Frames are the unit of suspension.** Nothing is rewritten by the compiler; the live VM frame is parked and woken. `wait_for_children`, `take_unobserved_fault` and `abandon_children` are the frame-exit rules in `ShardScript/src/runtime/VirtualMachine_Async.cpp`.
-- **Tasks are values.** A task can be stored in a field, passed to a function and awaited by several frames at once; every waiter is woken when the state settles. Awaiting a task marks it observed, which is what suppresses the unobserved-fault rule.
-- **`ContinueWith` chains without blocking.** `Task.ContinueWith(continuation)` takes an `Action` and returns a `Task`; `Task<T>.ContinueWith(continuation)` returns a `Task<T>` that carries the **source's** result once the continuation has run. The continuation is a pipe lambda, since named function-to-delegate conversion does not currently emit bytecode.
+- **One thread, cooperative scheduling.** Managed code does not run in parallel with other managed code. Every interleaving point is an `await` you wrote yourself.
+- **Functions are the unit of suspension.** A function that waits at `await` is set aside and resumed later at the same place, with its locals and `defer` entries intact.
+- **Tasks are values.** A task can be stored in a field, passed to a function and awaited by several functions at once; every waiter is resumed when the task settles. Awaiting a task marks it observed, which is what suppresses the unobserved-fault rule.
+- **`ContinueWith` chains without blocking.** `Task.ContinueWith(continuation)` takes an `Action` and returns a `Task`; `Task<T>.ContinueWith(continuation)` returns a `Task<T>` that carries the source task's result once the continuation has run. Pass a pipe lambda: naming an existing function for the continuation is not supported yet.
 
 ```csharp
 using stdio;
@@ -181,38 +182,39 @@ func Main() -> void
 }
 ```
 
-- **Nothing is preempted.** A CPU-bound loop inside a frame blocks every other frame in the program until it finishes; the runtime offers no thread pool and no way to run managed code off the loop thread.
-- **Cooperation is the contract for native libraries too.** A native async method registered as an `AsyncFuncHandler` receives an `AsyncFuncCallState`. It either settles the call inline with `complete(...)` / `fail(...)`, or calls `defer()` to take an `AsyncToken` for its own I/O or worker, completing or failing that token when it is done. A deferred method that neither completes nor defers is failed with `Native async method returned without completing or deferring its task`. The woken frame is always resumed by whichever thread drives the loop, never on the library's own worker.
+- **Nothing is preempted.** A CPU-bound loop inside a function blocks every other function in the program until it finishes; there is no thread pool and no way to run managed code on another thread.
+- **The same contract applies to native libraries.** A native async method registered as an `AsyncFuncHandler` receives an `AsyncFuncCallState`. It either settles the call inline with `complete(...)` / `fail(...)`, or calls `defer()` to take an `AsyncToken` for its own I/O or worker, completing or failing that token when it is done. A deferred method that neither completes nor defers is failed with `Native async method returned without completing or deferring its task`. Whatever thread the library uses internally, the resumed ShardScript code runs on the program's own async thread.
 
 <Note>
-The framework libraries — collections, streams, `linq`, `mathlib`, filesystem and HTTP — are not documented yet, and the `stdlib/` pages have been unpublished. Examples here use only language-level async plus the host-embedded `stdio` namespace (`print`, `println`, `parse_int`, `sum`).
+The framework libraries (collections, streams, `linq`, `mathlib`, filesystem and HTTP) are not documented yet, and the `stdlib/` pages have been unpublished. Examples here use only language-level async plus the host-embedded `stdio` namespace (`print`, `println`, `parse_int`, `sum`).
 </Note>
 
 ## When to use / When not to use
 
 Use the async model when:
 
-- the work is **I/O-bound** — sockets, files, HTTP requests, timers — and spends its time waiting;
-- you need **many operations in flight at once** on one thread rather than a thread per operation;
-- the program reads best as a **sequence of steps** that each wait on the previous one;
-- you want child work to be **tied to a frame**: auto-awaiting on return, fault propagation to the caller, and abandonment on unwind are the default, not an opt-in.
+- the work is I/O-bound (sockets, files, HTTP requests, timers) and spends its time waiting;
+- you need many operations in flight at once on one thread rather than a thread per operation;
+- the program reads best as a sequence of steps that each wait on the previous one;
+- you want child work to be tied to a function: waiting on return, fault propagation to the caller, and abandonment on exception are the default, not an opt-in.
 
 Do not use it when:
 
-- the work is **CPU-bound**. A long computation inside a frame starves the loop, and there is no script-level thread pool, no `RunOnThreadPool`, and no parallel execution of managed code;
-- you expect **cancellation**. There is no `CancellationToken` and no cancellation source anywhere in the runtime; a task either settles, is abandoned when its frame unwinds, or blocks its parent forever;
-- you want **detached background work**. There is no `Task.Wait` and no `Task.Shoot`; an ignored task is still awaited when its spawning frame returns;
-- you need a **custom awaitable**. The awaiting protocol is built into the runtime's task states — `IAwaitable` / `IAwaiter` no longer exist, so only `Task` and `Task<T>` can be awaited;
+- the work is **CPU-bound**. A long computation inside a function starves everything else, and there is no script-level thread pool, no `RunOnThreadPool`, and no parallel execution of managed code;
+- you expect **cancellation**. There is no `CancellationToken` and no cancellation source anywhere in the runtime; a task either settles, is abandoned when its parent exits on an exception, or blocks its parent forever;
+- you want **detached background work**. There is no `Task.Wait` and no `Task.Shoot`; an ignored task is still awaited when its caller returns;
+- you need a **custom awaitable**. Only `Task` and `Task<T>` can be awaited; there is no protocol for user-defined awaitables;
 - you want an **async `Main`**. The entry point must be synchronous; use `await` inside it instead.
 
 ## Related articles
 
-- [Async Functions](/syntax/async/async-functions) — the `async` modifier, unwrapped return types, and what callers receive.
-- [Tasks](/syntax/async/tasks) — `Task`, `Task<T>`, `Task.Delay`, `ContinueWith` and `TaskCompletionSource<T>`.
-- [Event Loop](/implementation-details/event-loop) — how the libuv loop is driven from the VM.
-- [Virtual Machine](/implementation-details/virtual-machine) — frames, the operation stack and the `AWAIT` instruction.
-- [Exceptions](/syntax/control-flow/exceptions) — `catch` forms, `IThrowable`, and `try` propagation for faults that travel through tasks.
-- [Lambda Expressions](/syntax/functional/lambda-expressions) — pipe lambdas, the shape `ContinueWith` expects.
-- [Garbage Collection](/syntax/resource-management/garbage-collection) — why a suspended frame keeps its references alive, and why pinned stack slots are not reference-counted.
-- [Async Await in Native Libraries](/library-building/how-to/async-await-native) — driving an `AsyncToken` from C++.
-- [AsyncFuncCallState](/library-building/reference/async-func-call-state) — the native call state and token used by `AsyncFuncHandler`.
+- [Async Functions](/syntax/async/async-functions): the `async` modifier, unwrapped return types, and what callers receive.
+- [Await and Suspension](/syntax/async/await-and-state-machines): what `await` does, what survives a suspension, and how results and faults return.
+- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.Delay`, `ContinueWith` and `TaskCompletionSource<T>`.
+- [Event Loop](/implementation-details/event-loop): how timers, I/O events and woken functions are scheduled internally.
+- [Virtual Machine](/implementation-details/virtual-machine): how suspended functions are stored and resumed internally.
+- [Exceptions](/syntax/control-flow/exceptions): `catch` forms, `IThrowable`, and `try` propagation for faults that travel through tasks.
+- [Lambda Expressions](/syntax/functional/lambda-expressions): pipe lambdas, the shape `ContinueWith` expects.
+- [Garbage Collection](/syntax/resource-management/garbage-collection): why objects referenced by a suspended function stay alive.
+- [Async Await in Native Libraries](/library-building/how-to/async-await-native): driving an `AsyncToken` from C++.
+- [AsyncFuncCallState](/library-building/reference/async-func-call-state): the native call state and token used by `AsyncFuncHandler`.

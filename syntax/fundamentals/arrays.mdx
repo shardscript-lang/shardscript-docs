@@ -5,7 +5,7 @@ description: Fixed-size T[] arrays in ShardScript v0.7.0 — literals, sized cre
 
 ## Summary
 
-An array is a fixed-size, homogeneous sequence of `T` addressed by a zero-based `int` index. An array has exactly one member, the `Length` property, and `for item in array { }` iterates its elements. Arrays do **not** implement `IEnumerable<T>`. A range such as `1..5` is a separate lazy sequence, not an array.
+An array is a fixed-size, homogeneous sequence of `T` addressed by a zero-based `int` index. An array has exactly one member, the `Length` property, and `for item in array { }` iterates its elements. Arrays do not implement `IEnumerable<T>`. A range such as `1..5` is a separate lazy sequence, not an array.
 
 ## Syntax
 
@@ -20,7 +20,7 @@ An array is a fixed-size, homogeneous sequence of `T` addressed by a zero-based 
 | Length | `a.Length` | Property of type `int`; PascalCase, not a method. |
 | Iteration | `for item in a { }` | There is no `foreach` and no C-style `for`. |
 | Nested arrays | `T[][]` | Jagged: each element is itself an array. |
-| Range | `lower..upper`, `lower..&upper` | Lazy `RangeEnumerable` of `int`; not an array. |
+| Range | `lower..upper`, `lower..&upper` | Lazy sequence of `int`; not an array. |
 
 ```csharp
 using stdio;
@@ -43,7 +43,7 @@ func Main() -> void
 
 ### Sized creation
 
-`new T[size]` allocates an array whose length is decided at run time. The payload is zeroed: primitive elements read as their zero value (`0`, `0.0`, `false`, or `'\0'`), and reference-shaped elements read as `nil`. Fill them before use.
+`new T[size]` allocates an array whose length is decided at run time. The elements start zeroed: primitive elements read as their zero value (`0`, `0.0`, `false`, or `'\0'`), and reference-shaped elements read as `nil`. Fill them before use.
 
 ```csharp
 using stdio;
@@ -61,11 +61,11 @@ func Main() -> void
 }
 ```
 
-A non-escaping struct can be placed directly in a frame, but an array is always materialized as a GC heap object regardless of the placement verdict.
+An array is a reference to a separately allocated object; its elements are not stored inline in the variable.
 
 ### Struct and nested elements
 
-A user-defined `struct` has reference semantics, so an array of structs stores references. `new Item[2]` starts with two `nil` slots; assigning `new Item()` to each slot makes them usable.
+A user-defined `struct` has reference semantics, so an array of structs stores references. Each slot of `new Item[2]` starts as `nil`; assigning `new Item()` to a slot makes it usable.
 
 ```csharp
 using stdio;
@@ -95,7 +95,7 @@ func Main() -> void
 
 ### Empty arrays
 
-An empty literal needs a target type so the compiler knows the element type. A zero-length sized creation is the other way to obtain an empty array.
+An empty literal needs a target type so the compiler knows the element type. A zero-length sized creation also yields an empty array.
 
 ```csharp
 using stdio;
@@ -119,12 +119,12 @@ func Main() -> void
 ```
 
 <Warning>
-`x := [];` does not compile because no target type is available: the code generator reports `collection expression without a bound element type is not yet supported by the code generator`.
+`x := [];` does not compile because no target type is available: it fails with `collection expression without a bound element type is not yet supported by the code generator`.
 </Warning>
 
 ### Ranges are not arrays
 
-`1..5` and `1..&5` create a lazy `RangeEnumerable` of `int`. It has no `Length`, it is not an `int[]`, and it is meant to be consumed by `for`. The exclusive form stops below the upper bound; the inclusive form (`..&`) includes it. A descending range such as `3..0` is empty because the cursor only advances while it is below the upper bound.
+`1..5` and `1..&5` create a lazy sequence of `int`. It has no `Length`, it is not an `int[]`, and it is meant to be consumed by `for`. The exclusive form stops below the upper bound; the inclusive form (`..&`) includes it. A descending range such as `3..0` is empty because the sequence only advances while it is below the upper bound.
 
 ```csharp
 using stdio;
@@ -174,19 +174,19 @@ func Main() -> void
 
 ## Parameters / Arguments
 
-- `T` — the element type: a primitive, a `string`, a user-defined `struct`, or another array type.
-- `e1`, `e2`, ... — the elements of a literal. If a target type is present, each element must be assignable to it; otherwise the compiler infers `T` from the elements.
-- `index` — the zero-based position for a read or write. It must be `int`; any other type is a compile error.
-- `size` — the length for `new T[size]`. It must be `int` and is evaluated once, when the array is created.
-- `lower`, `upper` — the bounds of a range. Both must be `int`.
-- `item` — the loop variable of `for item in a { }`; its type is the array's element type.
+- `T`: the element type: a primitive, a `string`, a user-defined `struct`, or another array type.
+- `e1`, `e2`, ...: the elements of a literal. If a target type is present, each element must be assignable to it; otherwise the compiler infers `T` from the elements.
+- `index`: the zero-based position for a read or write. It must be `int`; any other type is a compile error.
+- `size`: the length for `new T[size]`. It must be `int` and is evaluated once, when the array is created.
+- `lower`, `upper`: the bounds of a range. Both must be `int`.
+- `item`: the loop variable of `for item in a { }`; its type is the array's element type.
 
 ## Returns
 
 - An array literal or `new T[size]` evaluates to `T[]`; an empty literal evaluates to `T[]` once the target type fixes `T`.
 - `a[index]` evaluates to `T`; `a[index] = value` is a statement and has no value.
 - `a.Length` evaluates to `int`.
-- `lower..upper` and `lower..&upper` evaluate to a `RangeEnumerable`, not to `int[]`.
+- `lower..upper` and `lower..&upper` evaluate to a lazy range, not to `int[]`.
 
 ## Exceptions / Errors
 
@@ -203,16 +203,16 @@ func Main() -> void
 | `cannot prove that this nullable value is non-null; check for null or use ??` | using `.Length` or an index on a `T[]?` without a null check |
 | `IndexOutOfRangeException` | runtime: an index below `0` or at least `Length` |
 | `NullReferenceException` | runtime: an index or member access through a null array reference |
-| `critical error: allocation size overflow` | runtime: the requested element storage overflows the address space; the interpreter aborts with exit code 3 |
-| `critical error: allocation payload exceeds the 4 GiB object limit` | runtime: the payload would exceed the 4 GiB object limit; the interpreter aborts with exit code 3 |
+| `critical error: allocation size overflow` | runtime: the requested element storage overflows the address space; the program aborts with exit code 3 |
+| `critical error: allocation payload exceeds the 4 GiB object limit` | runtime: the payload would exceed the 4 GiB object limit; the program aborts with exit code 3 |
 
-The last two are reported by the interpreter's top-level handler, not as script exceptions, so they cannot be caught.
+The last two are reported as fatal runtime errors, not as script exceptions, so they cannot be caught.
 
 ## Remarks
 
 **Reference semantics.** `T[]` is a reference-shaped type. Assigning one array variable to another copies the reference, so a write through either name is visible through both. Passing an array to a function passes the same object.
 
-**Fixed size.** The length is chosen at creation and never changes; there is no `Add`, `Remove`, or resize operation. For a growable sequence, the framework `collections` library provides `List<T>`; [Lists and Dictionaries](/syntax/fundamentals/lists-and-dictionaries) covers the language-level surface, and the framework libraries are not documented yet.
+**Fixed size.** The length is chosen at creation and does not change; there is no `Add`, `Remove`, or resize operation. For a growable sequence, the framework `collections` library provides `List<T>`; [Lists and Dictionaries](/syntax/fundamentals/lists-and-dictionaries) covers the language-level surface, and the framework libraries are not documented yet.
 
 **Bounds checking.** Every read and write checks `0 <= index < Length` against the `int` index, so a negative index is rejected as out of range rather than reinterpreted. A failed check raises a runtime exception whose message is `IndexOutOfRangeException`.
 
@@ -220,7 +220,7 @@ The last two are reported by the interpreter's top-level handler, not as script 
 
 **No `IEnumerable<T>`.** Arrays are not assignable to `IEnumerable<T>`, and `foreach` does not exist. The `for ... in` statement recognizes arrays directly; to feed an array to an API that takes `IEnumerable<T>`, the `linq` framework library exposes `as_enumerable`, which is not documented yet.
 
-**Memory layout.** An array object stores its length followed by one slot per element. Primitive elements occupy inline cells in a shared block; reference-shaped elements — `string`, arrays, user structs, interfaces, delegates — are pointers, which is why sized creation leaves them `nil`. Allocation goes through the `SlabAllocator`-backed collector, so an array that remains reachable is reclaimed only when no roots reference it; strong reference cycles leak.
+**Element storage.** An array holds its length and one element per position. Primitive elements are stored inline; reference elements (`string`, arrays, user structs, interfaces, delegates) are references, which is why `new T[size]` leaves them `nil`. An array stays alive while a variable, field, or parameter still refers to it. A strong reference cycle between objects is not reclaimed and leaks; see [Garbage Collection](/syntax/resource-management/garbage-collection).
 
 **`Length` is a property, not a method.** `a.Length()` fails with `No method named 'Length' exists in the current context`; write `a.Length`.
 
@@ -256,11 +256,11 @@ func Main() -> void
 
 ## See also
 
-- [Lists and Dictionaries](/syntax/fundamentals/lists-and-dictionaries) — growable collections.
-- [Loops](/syntax/control-flow/loops) — the `for ... in` statement and the `while` forms.
-- [Primitive Types](/syntax/fundamentals/primitive-types) — what may be stored inline in an array.
-- [Type Inference](/syntax/fundamentals/type-inference) — how `:=` types an array literal.
-- [Nullability](/syntax/fundamentals/nullability) — `T[]?`, `nil`, and the null checks the analyzer requires.
+- [Lists and Dictionaries](/syntax/fundamentals/lists-and-dictionaries): growable collections.
+- [Loops](/syntax/control-flow/loops): the `for ... in` statement and the `while` forms.
+- [Primitive Types](/syntax/fundamentals/primitive-types): what may be stored inline in an array.
+- [Type Inference](/syntax/fundamentals/type-inference): how `:=` types an array literal.
+- [Nullability](/syntax/fundamentals/nullability): `T[]?`, `nil`, and the null checks the compiler requires.
 
 ## Source
 
@@ -272,4 +272,4 @@ func Main() -> void
 - `for ... in` source selection: [`ShardScript/src/semantic/ExpressionBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder.cpp)
 - Array opcodes, bounds checks, and range cursors: [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)
 - Array allocation, zeroing, and size limits: [`ShardScript/src/runtime/GarbageCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/GarbageCollector.cpp)
-- Arrays always materialized by the collector: [`ShardScript/src/pragmatic/PlacementAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PlacementAnalyzer.cpp)
+- Arrays are materialized by the collector: [`ShardScript/src/pragmatic/PlacementAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PlacementAnalyzer.cpp)

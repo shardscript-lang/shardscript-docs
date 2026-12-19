@@ -1,0 +1,292 @@
+---
+title: Sink and Escape Contracts
+description: "Reference for the two compile-time lifetime systems in ShardScript v0.7.0: EscapeContract (ESC_BORROW, ESC_BOUNDED, ESC_GLOBAL) declared on native symbols, and the Sink wrappers (Borrowed, Bounded, Heaped, sink_upcast) that mirror them in handler code."
+---
+
+## Summary
+
+ShardScript tracks how far a reference can travel in two complementary places. On the registration side, every native parameter and receiver carries an `EscapeContract` (`ESC_BORROW`, `ESC_BOUNDED`, or `ESC_GLOBAL`) that says whether the callee may keep the value after the call returns, so the compiler can decide whether the argument may stay in the caller's frame or must be allocated on the heap. In handler code, the `Sink` wrappers (`Borrowed<T>`, `Bounded<T>`, `Heaped<T>`) state the same fact as a type, so moving a value to storage that outlives its source fails to compile.
+
+## Syntax
+
+The two halves live in separate headers: `EscapeContract` on the registration side, and the `Sink` templates in handler code.
+
+```cpp
+// <shard/ReferenceContract.hpp>
+enum class EscapeContract
+{
+    BORROWED_REFERENCE,
+    INSTANCE_BOUNDED,
+    GLOBAL,
+};
+
+inline constexpr EscapeContract ESC_BORROW  = EscapeContract::BORROWED_REFERENCE;
+inline constexpr EscapeContract ESC_BOUNDED = EscapeContract::INSTANCE_BOUNDED;
+inline constexpr EscapeContract ESC_GLOBAL  = EscapeContract::GLOBAL;
+```
+
+```cpp
+// <shard/libframework/Sink.hpp>
+enum class SinkRank
+{
+    Borrowed = 0,
+    Bounded  = 1,
+    Heaped   = 2,
+};
+
+template <class T> class Borrowed;
+template <class T> class Bounded;
+template <class T> class Heaped;
+
+template <class T> using BorrowedValue = Borrowed<T>;
+template <class T> using BoundedValue  = Bounded<T>;
+template <class T> using HeapedValue   = Heaped<T>;
+
+template <class Target, class T>
+Target sink_upcast(const Borrowed<T>& value);
+```
+
+Registration-side setters that take an `EscapeContract`:
+
+```cpp
+// <shard/semantic/SymbolBuilder.hpp>
+SymbolBuilder<MethodSymbol>&      add_parameter(std::wstring_view name, StructSymbol* type, EscapeContract escapeContract = EscapeContract::GLOBAL);
+SymbolBuilder<ConstructorSymbol>& add_parameter(std::wstring_view name, StructSymbol* type, EscapeContract escapeContract = EscapeContract::GLOBAL);
+SymbolBuilder<OperatorSymbol>&    add_parameter(std::wstring_view name, StructSymbol* type, EscapeContract escapeContract = EscapeContract::GLOBAL);
+SymbolBuilder<IndexatorSymbol>&   add_parameter(std::wstring_view name, StructSymbol* type, EscapeContract escapeContract = EscapeContract::GLOBAL);
+SymbolBuilder<AccessorSymbol>&    add_parameter(std::wstring_view name, StructSymbol* type, EscapeContract escapeContract = EscapeContract::GLOBAL);
+
+SymbolBuilder<MethodSymbol>&      set_instance_escape(EscapeContract escapeContract);
+SymbolBuilder<ConstructorSymbol>& set_instance_escape(EscapeContract escapeContract);
+SymbolBuilder<OperatorSymbol>&    set_instance_escape(EscapeContract escapeContract);
+SymbolBuilder<AccessorSymbol>&    set_instance_escape(EscapeContract escapeContract);
+```
+
+## Parameters / Arguments
+
+### Escape contracts
+
+| Constant | Underlying enumerator | Guarantee | What the caller pays |
+| --- | --- | --- | --- |
+| `ESC_BORROW` | `BORROWED_REFERENCE` | The callee reads or mutates the value only while the call runs. Nothing retains it. | The argument and the receiver may stay in the caller's frame. |
+| `ESC_BOUNDED` | `INSTANCE_BOUNDED` | The callee stores the value into its own instance: the receiver, or the object a static factory builds. The value lives exactly as long as that instance does. | On a method, the argument stays in the caller's frame while the receiver is frame-resident, and is heap allocated when the receiver escapes. On a constructor, the argument is heap allocated. |
+| `ESC_GLOBAL` | `GLOBAL` | The value may become reachable from anywhere: static state, an async continuation, a returned opaque reference. | The argument is heap allocated on every call. |
+
+The default for every parameter, and for the receiver, is `ESC_GLOBAL`. Every `add_parameter` overload defaults its third argument to `EscapeContract::GLOBAL`, a receiver with no `set_instance_escape` call is `ESC_GLOBAL`, and a native call whose parameter index has no declared parameter is treated as `ESC_GLOBAL` too.
+
+### Sink ranks
+
+| Type | `Rank` | Claim | Counting |
+| --- | --- | --- | --- |
+| `Borrowed<T>` | `SinkRank::Borrowed` (`0`) | Valid for the duration of the call only. | Carries no count and releases nothing. |
+| `Bounded<T>` | `SinkRank::Bounded` (`1`) | Outlives the call because the receiver's field holds it. | Still not counted by the holder; the receiver's field is the reference that keeps it alive. |
+| `Heaped<T>` | `SinkRank::Heaped` (`2`) | Lives until the collector reclaims it, and its holder keeps it alive with a reference count. | Counted; constructing one acquires the count. |
+
+| Member | `Borrowed<T>` | `Bounded<T>` | `Heaped<T>` |
+| --- | --- | --- | --- |
+| `ValueType` | `T` | `T` | `T` |
+| `Rank` | `SinkRank::Borrowed` | `SinkRank::Bounded` | `SinkRank::Heaped` |
+| Construct from raw `T` | Implicit (`Borrowed(T)`) | Explicit (`explicit Bounded(T)`) | Explicit (`explicit Heaped(T)`), `T` must be `ObjectInstance` |
+| Construct from a stronger rank | Implicit template constructor | Implicit template constructor (from `Heaped`) | None |
+| Copy | Allowed | Allowed | Deleted; move-only |
+| `raw()` | `T` | `T` | `T` |
+| `is_null()` | `bool` | `bool` | `bool` |
+| `release_ownership()` | — | — | Gives the count away and leaves an empty holder |
+
+## Returns
+
+`Borrowed`, `Bounded`, and `Heaped` claims are produced by the `FuncCallState` helpers that establish them; the wrapper cannot invent a claim:
+
+| Producer | Result | Claim it establishes |
+| --- | --- | --- |
+| `FuncCallState::borrow_argument(index)` | `Borrowed<ObjectInstance>` | The argument as the call sees it: valid for this call and no longer. |
+| `FuncCallState::store_field(slot, value)` | `Bounded<ObjectInstance>` | The value just stored into a receiver field. |
+| `FuncCallState::heaped(value)` | `Heaped<ObjectInstance>` | A retained value, copied to the heap first when its storage is the frame. |
+| `FuncCallState::new_object_into(destination, bytes, type, ctor, args)` | `Borrowed<ObjectInstance>` | An instance built in the caller's storage. |
+| `InvokeResult::take_owned()` | `Heaped<ObjectInstance>` | The result of a managed call, owned by the native. |
+| `sink_upcast<Target>(Borrowed<T>)` | `Target` | A stronger claim the caller is prepared to back; acquires the count for `Heaped`. |
+
+Conversion direction is one-way: a stronger rank implicitly converts to a weaker one (`Heaped` to `Bounded`, `Bounded` to `Borrowed`, `Heaped` to `Borrowed`), and a weaker rank reaches a stronger one only through `sink_upcast` or an explicit constructor that either performs the acquisition (`Heaped`) or states the store (`Bounded`).
+
+## Exceptions / Errors
+
+| Condition | Result |
+| --- | --- |
+| `sink_upcast<Target>` with a `Target` whose `Rank` is not greater than `SinkRank::Borrowed` | Compile error from `static_assert`: `"sink_upcast only strengthens a claim"`. |
+| `Heaped<T>` with a `T` other than `ObjectInstance` | Compile error from `static_assert`: `"only an ObjectInstance is counted so far"`. |
+| `Heaped<ObjectInstance>` around a value with no collector (only reachable by bypassing `libframework`) | The claim is emptied to `ObjectInstance::null()`; a debug build asserts `"a heaped claim needs the collector that counts it"`. |
+| `FuncCallState::store_field` when slot `0` is not a receiver | Throws `std::invalid_argument` (`"a store needs the receiver"`). |
+| `Heaped<ObjectInstance>` holding `ObjectInstance::null()` | Legal; `is_null()` is true, nothing is retained or released. |
+
+## Remarks
+
+**Who declares what.** `EscapeContract` is a registration-time fact declared on native symbols, because a native handler has no body the compiler can read. Managed ShardScript methods declare nothing: the compiler works out how far each value travels from the method body itself. A native's declarations are taken at face value, so a parameter without a contract is treated as `ESC_GLOBAL`.
+
+**What each contract costs the caller.** The declaration is a promise the compiler relies on, and declaring a wider contract than the handler needs costs every call an allocation:
+
+- A native parameter declared wider than `ESC_BORROW` forces that argument to be heap allocated before the call. `ESC_BOUNDED` is narrower than `ESC_GLOBAL`: the argument still stays in the caller's frame while the receiver does, and is heap allocated only when the receiver escapes or the object the call builds cannot stay in that frame.
+- For a native method, any parameter wider than `ESC_BORROW` also forces the receiver to the heap for that call, because the receiver must outlive the value it stores.
+- For a native constructor, any parameter wider than `ESC_BORROW`, including `ESC_BOUNDED`, forces that argument to the heap, and `set_instance_escape` wider than `ESC_BORROW` forces the constructed instance to the heap.
+- On `set_instance_escape`, only `ESC_BORROW` versus anything wider is meaningful: a wider value says the receiver may outlive the call.
+- A native's return value is treated as reachable from anywhere, so where the caller keeps an argument is controlled entirely by parameter and receiver contracts.
+
+For the compiler's side of those decisions, see [Compiler Pipeline](/implementation-details/compiler-pipeline).
+
+**Choosing a contract.** State the narrowest contract that is true. Primitives, scalars, and read-only views belong on `ESC_BORROW`; leaving `add_parameter(L"step", intType, ESC_GLOBAL)` is a bug that forces a heap allocation on every call. Use `ESC_BOUNDED` when a method or lazy factory stores a reference argument (a source, predicate, selector, or item) into the receiver or a newly built object. Reserve `ESC_GLOBAL` for genuine global or unbounded escapes: storing into static state, capturing into an async continuation, or returning an opaque generic or reference argument directly. An under-broad contract is a use-after-free; an over-broad `ESC_GLOBAL` is a wasted heap allocation.
+
+**What the Sink wrappers guarantee.** The `Sink` types are a compile-time discipline, not a runtime mechanism. A `Borrowed<T>` cannot be passed where a `Bounded<T>` or `Heaped<T>` is required, so the "promotion" has to be explicit:
+
+- `Bounded<ObjectInstance>` is built explicitly from a raw handle because only a store into the receiver establishes the claim; `FuncCallState::store_field` is the path that both writes the field and returns the claim.
+- `Heaped<ObjectInstance>` is move-only because one count has one holder. Its constructor checks whether the value already lives on the heap. A heap-backed value is retained; a frame-resident value is first copied onto the heap, because a frame-resident value carries no count to retain and the claim would otherwise be false. The destructor releases the count, and `release_ownership()` hands the count to someone else without releasing it.
+- `sink_upcast<Target>` is the single deliberate exception to the direction rule: it is the only way to turn a `Borrowed` value into a stronger claim, and it constructs the target normally so a `Heaped` target still acquires its count.
+
+**Static versus instance claims.** `Borrowed` is what every ordinary argument and every result built in the caller's storage is. `Bounded` is what a store into the receiver's own field produces. `Heaped` is what leaves the frame alive on its own. When you read a value out of an argument purely to answer the call, keep the `Borrowed` claim and let it die at the end of the handler; when the receiver must remember it, store it through `store_field` and keep the returned `Bounded` claim.
+
+## Examples
+
+### Declare contracts on a registered type
+
+```cpp
+#include <ShardScript.hpp>
+
+using namespace shard;
+
+namespace
+{
+    void pair_ctor(FuncCallState& state);
+    void pair_set_label(FuncCallState& state);
+}
+
+void register_pair(SymbolTable& table, NamespaceSymbol* ns)
+{
+    StructSymbol* boolType = table.get_boolean_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
+
+    SymbolBuilder<StructSymbol> builder(table, L"Pair", ns);
+    builder.add_field(L"first", boolType, LINK_INSTANCE, ACS_PRIVATE);
+    builder.add_field(L"second", boolType, LINK_INSTANCE, ACS_PRIVATE);
+    builder.add_field(L"label", stringType, LINK_INSTANCE, ACS_PRIVATE);
+
+    builder.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"first", boolType, ESC_BORROW)
+        .add_parameter(L"second", boolType, ESC_BORROW)
+        .set_instance_escape(ESC_BORROW)
+        .set_callback(&pair_ctor);
+
+    builder.add_method(L"set_label", stringType, LINK_INSTANCE, ACS_PUBLIC)
+        .add_parameter(L"text", stringType, ESC_BOUNDED)
+        .set_instance_escape(ESC_BORROW)
+        .set_mutates_instance(true)
+        .set_callback(&pair_set_label);
+}
+```
+
+A constructor taking scalars borrows them. `set_label` stores a reference into the receiver, so its parameter is `ESC_BOUNDED`: narrow enough that the argument may stay in the caller's frame when the receiver is frame-resident. Any non-`ESC_BORROW` parameter on a native method also raises the receiver to the heap for that call, which is the honest price of storing a reference; the instance escape stays `ESC_BORROW` because the callee does not leak the receiver.
+
+### Keep the claim a store establishes
+
+```cpp
+namespace
+{
+    enum PairSlot : std::uint32_t
+    {
+        FirstSlot = 0,
+        SecondSlot = 1,
+        LabelSlot = 2
+    };
+
+    void pair_ctor(FuncCallState& state)
+    {
+        Bounded<ObjectInstance> first = state.store_field(FirstSlot, state.get_argument(1));
+        Bounded<ObjectInstance> second = state.store_field(SecondSlot, state.get_argument(2));
+    }
+
+    void pair_set_label(FuncCallState& state)
+    {
+        Bounded<ObjectInstance> stored = state.store_field(LabelSlot, state.get_argument(1));
+    }
+}
+```
+
+### Read a borrowed argument and answer from it
+
+```cpp
+void sum_arguments(FuncCallState& state)
+{
+    std::size_t count = state.get_argument_count();
+    std::int64_t total = 0;
+
+    for (std::size_t index = 0; index < count; index = index + 1)
+    {
+        total = total + state.get_integer_argument(index);
+    }
+
+    state.set_return_integer(total);
+}
+```
+
+`borrow_argument` exists for reference arguments; scalar getters copy the value, so no claim is issued. Using `Borrowed<ObjectInstance>` makes it explicit that the handle must not be stored anywhere:
+
+```cpp
+void observe(FuncCallState& state)
+{
+    Borrowed<ObjectInstance> argument = state.borrow_argument(1);
+
+    if (!argument.is_null())
+    {
+        state.set_return_boolean(true);
+    }
+}
+```
+
+### Promote deliberately
+
+```cpp
+void retain_into_cache(FuncCallState& state)
+{
+    Heaped<ObjectInstance> kept = state.heaped(state.get_argument(1));
+    Bounded<ObjectInstance> stored = state.store_field(LabelSlot, kept.raw());
+}
+```
+
+```cpp
+void promote_borrowed(FuncCallState& state)
+{
+    Borrowed<ObjectInstance> borrowed = state.borrow_argument(1);
+    Heaped<ObjectInstance> held = sink_upcast<Heaped<ObjectInstance>>(borrowed);
+    state.store_field(LabelSlot, held.raw());
+}
+```
+
+`sink_upcast` compiles only when the target rank is strictly stronger than `Borrowed`. Promoting to `Heaped<ObjectInstance>` runs the same acquisition as `state.heaped(...)`: a frame-resident value is copied onto the heap and then counted, so the resulting holder can outlive the call.
+
+### Call site in ShardScript
+
+```csharp
+using mylib;
+
+func Place() -> void
+{
+    pair: Pair = new Pair(true, false);
+    pair.set_label("left");
+}
+```
+
+`set_label` declares `ESC_BOUNDED` on `text` and `ESC_BORROW` on the instance escape, so the argument may be placed in this frame while the callee does not leak the receiver. Had `text` been left at the default `ESC_GLOBAL`, the argument would be forced onto the heap before every call.
+
+## See also
+
+- [Namespace Symbol Builder](/library-building/reference/namespace-symbol-builder)
+- [Struct Symbol Builder](/library-building/reference/struct-symbol-builder)
+- [Method Symbol Builder](/library-building/reference/method-symbol-builder)
+- [Constructor Symbol Builder](/library-building/reference/constructor-symbol-builder)
+- [FuncCallState](/library-building/reference/func-call-state)
+- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime)
+- [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules)
+
+## Source
+
+- [`ShardScript/include/shard/ReferenceContract.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/ReferenceContract.hpp): `EscapeContract` and `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`.
+- [`ShardScript/include/shard/libframework/Sink.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/Sink.hpp) and [`Sink.impl.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/Sink.impl.hpp): `SinkRank`, `Borrowed`, `Bounded`, `Heaped`, `sink_upcast`.
+- [`ShardScript/include/shard/libframework/FuncCallState.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/FuncCallState.hpp): `borrow_argument`, `store_field`, `heaped`, `new_object_into`.
+- [`ShardScript/include/shard/semantic/SymbolBuilder.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp): `add_parameter` and `set_instance_escape`.

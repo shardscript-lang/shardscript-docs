@@ -5,7 +5,7 @@ description: Reference for free function declarations and for delegate types, th
 
 ## Summary
 
-A free function is declared with `func` and called by name. A `delegate` declares a named type that describes the signature of a callable value, so lambdas can be stored in variables, passed as arguments, returned from functions, and invoked later. Because a delegate value is built from a lambda, every delegate also participates in capture and effect analysis.
+A free function is declared with `func` and called by name. A `delegate` declares a named type that describes the signature of a callable value, so lambdas can be stored in variables, passed as arguments, returned from functions, and invoked later. A delegate value carries whatever its lambda captured, and calling one requires handling exceptions with `try`.
 
 ## Syntax
 
@@ -54,11 +54,11 @@ public delegate Name[T, ...](parameter_list) -> ReturnType;
 | `[T, ...]` | No | Generic type parameters, for example `delegate Transform<T, U>(value: T) -> U;`. |
 | `(parameter_list)` | Yes | Comma-separated, typed parameters in the same form used by functions. |
 | `-> ReturnType` | Yes | The type produced when the delegate is invoked. Use `void` for a fire-and-forget callable. |
-| Modifiers | No | `public` and `private` are applied. Other modifiers lex but have no effect on access. |
+| Modifiers | No | `public` and `private` are applied. Other modifiers are accepted but have no effect on access. |
 
-A delegate declaration is only allowed at namespace scope: at the top level of a file, or inside a `namespace` declaration. Declaring one inside a `struct` or `interface` is rejected with the diagnostic `Delegates can only be declared inside Namespace`.
+A delegate declaration is only allowed at namespace scope: at the top level of a file, or inside a `namespace` declaration. Declaring one inside a `struct` or `interface` is rejected with the diagnostic `Delegates can only be declared inside a namespace`.
 
-There is no inline or "fabricated" delegate type. A delegate type always has a name, so the signature of a callable value is written by declaring a delegate such as `IntFunc` and using that name. There is no `delegate int(int)` form, and no `Func`-style generic callable type in the language itself.
+There is no inline or "fabricated" delegate type. A delegate type has a name, so the signature of a callable value is written by declaring a delegate such as `IntFunc` and using that name. There is no `delegate int(int)` form, and no `Func`-style generic callable type in the language itself.
 
 ## Parameters / Arguments
 
@@ -85,31 +85,33 @@ A parameter whose type is a delegate accepts any lambda whose parameter types an
 
 | Condition | Result |
 | --- | --- |
-| A delegate declaration appears inside a `struct` or `interface` | Compile error: `Delegates can only be declared inside Namespace`. |
+| A delegate declaration appears inside a `struct` or `interface` | Compile error: `Delegates can only be declared inside a namespace`. |
 | A delegate declaration has no `-> ReturnType` | Compile error: `Delegate must have a return type`. |
 | A lambda or delegate is assigned to a delegate type with a different parameter list or return type | Compile error at the assignment site. |
-| A delegate is invoked without `try` and without an enclosing `try` / `catch` | Compile error. A delegate invocation is an unknown call site for the effect checker, so it must be wrapped in the `try` prefix operator just like any other potentially throwing call. |
+| A delegate is invoked without `try` and without an enclosing `try` / `catch` | Compile error: `Delegate call may throw an exception; handle it with 'try/catch' or propagate with 'try'`. |
 | A lambda cannot be given a parameter type because neither the target delegate nor the enclosing call supplies one | Compile error: `Cannot infer lambda parameter types: specify parameter types explicitly or provide a target delegate type`. |
-| A function name is assigned to a delegate variable (method-group conversion) | Compile error at code generation: the compiler cannot yet emit a delegate for a named function. Wrap the call in a lambda instead. |
+| A function name is assigned to a delegate variable (method-group conversion) | Compile error: assigning a named function directly to a delegate is not supported yet. Wrap the call in a lambda instead. |
 | A delegate variable that holds `nil` is invoked | Runtime `NullReferenceException`. Nullable delegate types must be narrowed with a null check before invocation. |
 
 ## Remarks
 
-**A delegate value is a lambda-backed object.** The compiler represents a delegate value as an instance of a private `CaptureBox` struct that stores the captured values as fields and carries the lambda body as its single method. Invoking the delegate executes the `CALLDELEGATE` opcode, which reads the concrete type from the object header, calls that single method, and passes the box itself as the receiver. The `NEWDELEGATE` opcode and its runtime case exist, but the compiler does not currently emit `NEWDELEGATE`; delegate values in compiled programs are always capture boxes.
+**A delegate value is created from a lambda.** Every delegate value holds the lambda body plus a copy of the outer values that body uses, so it can be called later even after the function that created it has returned. See [Closures](/syntax/functional/closures) for what is copied and which captures are rejected.
 
-**Method-group conversion is a known gap.** Assigning a named function to a delegate variable binds semantically but fails during code generation, because the emitter has no shape for a bare member access that denotes a method. The workaround is a lambda that forwards the call:
+**Method-group conversion is a known gap.** Assigning a named function directly to a delegate variable is rejected when the program is compiled. The workaround is a lambda that forwards the call:
 
 ```csharp
 tripler: IntFunc = |value: int| => Triple(value);
 ```
 
-**Effect checking applies to delegates.** A delegate invocation is resolved as a method call whose callee cannot be determined at compile time. The effect checker therefore treats it as an unknown call site: wrap the invocation in `try` so the exception effect is accounted for explicitly. A function whose body contains such an invocation becomes a potentially throwing function, and its own callers must in turn use `try` or catch.
+**Delegate calls must be handled with `try`.** The compiler cannot know which function a delegate holds, so it assumes the call may throw. Wrap the invocation in `try` to propagate the exception, or in `try` / `catch` to handle it. A function whose body contains such an invocation becomes a potentially throwing function, and its own callers must in turn use `try` or catch.
 
 **Delegates hold a single target.** ShardScript delegates are not multicast. Operators that combine or compose delegates do not exist, and there is no removal operation. To run several handlers, store them in an array and iterate with `for`.
 
 **Delegates are reference types and non-nullable by default.** A delegate variable cannot be assigned `nil` unless its type is nullable, written `IntFunc?`. Nullable flow analysis narrows a nullable delegate after a comparison with `nil`, so the null check needed before invocation can be written without a cast.
 
 **Callable values cross the native library boundary as `DelegateRef`.** When a script passes a lambda to a native library whose parameter is a delegate type, the library receives the value through a `DelegateRef` wrapper; see [FuncCallState](/library-building/reference/func-call-state). The root namespace also declares `Action` as a parameterless `-> void` delegate, which the async APIs use, for example `Task.ContinueWith(Action)`.
+
+**Delegate declarations live at namespace scope.** Write `delegate` declarations at the top level of a file or inside a `namespace` block, not inside a `struct` or `interface`.
 
 **Overloading and generics.** Free functions overload on their parameter lists, and generic functions infer their type arguments at the call site. Generic constraints are written with `where`; see [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints).
 
@@ -148,7 +150,7 @@ func Main() -> void
 }
 ```
 
-`Half` has no declared return type, so the compiler infers `int` from its `return` statement. `Label` builds a `string`; see [Strings and Interpolation](/syntax/fundamentals/strings-and-interpolation).
+`Half` has no declared return type, so the compiler infers `int` from its `return` statement. An expression body such as `Square` returns its expression directly, without a `return` statement. `Label` builds a `string`; see [Strings and Interpolation](/syntax/fundamentals/strings-and-interpolation).
 
 ### Declaring a delegate and invoking it
 
@@ -212,7 +214,7 @@ func Main() -> void
 }
 ```
 
-`Apply` invokes `operation` with `try`, which makes `Apply` itself a potentially throwing function; its callers therefore also need `try`.
+`Apply` invokes `operation` with `try`, which makes `Apply` itself a potentially throwing function; its callers therefore also need `try`. `Choose` returns one of two lambdas depending on `increment`, and `Main` calls each returned delegate with `try`.
 
 ### Working around the method-group conversion gap
 
@@ -265,13 +267,15 @@ func Main() -> void
 
 ## See also
 
-- [Lambda Expressions](/syntax/functional/lambda-expressions) — pipe lambda syntax, parameter and return inference, and bodies.
-- [Closures](/syntax/functional/closures) — how captured values are stored in the capture box.
-- [Methods](/syntax/object-oriented/methods) — instance and static members declared inside a `struct` or `interface`.
-- [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints) — generic functions and delegates.
-- [Exceptions](/syntax/control-flow/exceptions) — `try <expr>`, `catch`, and the effect rules that make `try` mandatory here.
-- [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks) — `async func` return types and `Action`.
+- [Lambda Expressions](/syntax/functional/lambda-expressions): pipe lambda syntax, parameter and return inference, and bodies.
+- [Closures](/syntax/functional/closures): what a lambda captures and which captures the compiler rejects.
+- [Methods](/syntax/object-oriented/methods): instance and static members declared inside a `struct` or `interface`.
+- [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints): generic functions and delegates.
+- [Exceptions](/syntax/control-flow/exceptions): `try <expr>`, `catch`, and the effect rules that make `try` mandatory here.
+- [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks): `async func` return types and `Action`.
 
 ## Source
 
-Free function declarations are parsed by `SourceParser::read_function_declaration`, and delegate declarations by `SourceParser::read_delegate_declaration` and `SourceParser::read_method_parameters`, in `ShardScript/src/parsing/SourceParser.cpp`. Delegate symbols are created by `SymbolFactory::create_delegate` and validated in `DeclarationCollector::visit_delegate_declaration` (`ShardScript/src/semantic/DeclarationCollector.cpp`). Delegate values and invocation are emitted in `ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp` and dispatched in `ShardScript/src/runtime/VirtualMachine.cpp` under `OpCode::NEWDELEGATE` and `OpCode::CALLDELEGATE`.
+- Function and delegate syntax: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
+- Delegate declaration checks: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
+- Delegate values and invocation: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp) and [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)

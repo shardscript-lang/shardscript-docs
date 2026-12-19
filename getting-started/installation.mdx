@@ -11,7 +11,7 @@ description: Install the ShardScript 0.7.0 interpreter on Windows or Linux, plac
 - No C++ toolchain. The interpreter already contains the compiler, the virtual machine, and the event loop.
 
 <Note>
-This page describes **0.7.0** only. Directory layouts, flag names, and the interactive console changed between 0.6 and 0.7.0, so older instructions and older archives will not match what you see here.
+This page covers version 0.7.0 only. Directory layouts, flag names, and the interactive console changed between 0.6 and 0.7.0, so older instructions and older archives will not match what you see here.
 </Note>
 
 ## Goal
@@ -104,11 +104,11 @@ mv libCollections.so libLinq.so libStreams.so libFileSystem.so system/
 
 Leave `shard` and the core runtime where they are: the core library is a dependency of both the interpreter and the framework libraries, so it does not belong in `system`. Windows resolves it from the executable's directory; on Linux, export `LD_LIBRARY_PATH="$HOME/.local/share/shardscript:$LD_LIBRARY_PATH"` so `libShardScript.so` is found.
 
-If you would rather not move anything, pass each library explicitly with `--library` on every run instead; the two mechanisms are alternatives, not a sequence. Steps for that are in [The shard CLI and Interactive Console](/getting-started/cli-and-repl).
+If you'd prefer to leave the framework libraries where they sit, pass each one explicitly with `--library` on every run; the two mechanisms are alternatives, not a sequence. Steps for that are in [The shard CLI and Interactive Console](/getting-started/cli-and-repl).
 
 **6. Run a program.**
 
-Create `hello.shard`:
+Create a file named `hello.shard` and add the following program:
 
 ```csharp
 using stdio;
@@ -152,7 +152,7 @@ To read the exit code of the last run, use `echo $?` in Bash or `echo $LASTEXITC
 - **`Error: Source file not found 'main.shard'.`** The positional argument matched no file. Positional arguments are glob patterns expanded by the interpreter itself, so a name that exists but is spelled differently still fails. Check the path relative to the directory you ran `shard` from.
 - **A framework type is unknown even though its file sits next to `shard`.** Only the `system` subfolder is scanned automatically. Move the file into `system`, or add it with `--library <path>`.
 - **`Library not found: <path>`.** A `--library` path that does not exist aborts the run. Use an absolute path, or one relative to the current directory.
-- **`error: ...` followed by a code excerpt.** These are compile-time diagnostics; the run never starts and the exit code is `1`. The format is the diagnostic severity, the message, then the location and the offending line:
+- **`error: ...` followed by a code excerpt.** These are compile-time diagnostics; the run does not start and the exit code is `1`. The format is the diagnostic severity, the message, then the location and the offending line:
 
   ```text
   error: Type mismatch: expected 'int' but got 'string'
@@ -169,7 +169,7 @@ To read the exit code of the last run, use `echo $?` in Bash or `echo $LASTEXITC
 
 ## See also
 
-- [The shard CLI and Interactive Console](/getting-started/cli-and-repl) — every flag, the exit codes, and the interactive console.
-- [Hello World](/getting-started/hello-world) — write and run a first program.
-- [Building from Source](/getting-started/building-from-source) — build the interpreter and the framework libraries yourself.
-- [Runtime Architecture](/getting-started/runtime-architecture) — how the compiler, the virtual machine, and the event loop fit together.
+- [The shard CLI and Interactive Console](/getting-started/cli-and-repl): every flag, the exit codes, and the interactive console.
+- [Hello World](/getting-started/hello-world): write and run a first program.
+- [Building from Source](/getting-started/building-from-source): build the interpreter and the framework libraries yourself.
+- [Runtime Architecture](/getting-started/runtime-architecture): how the compiler, the virtual machine, and the event loop fit together.

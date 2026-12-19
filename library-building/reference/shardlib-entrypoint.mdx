@@ -1,226 +1,204 @@
 ---
-title: SHARDLIB_GETMETADATA & SHARDLIB_ENTRYPOINT
+title: SHARDLIB_GETMETADATA and SHARDLIB_ENTRYPOINT
+description: The two exported symbols every native ShardScript library provides, the metadata record they fill, and how the loader resolves dependencies and skips invalid modules.
 ---
 
 ## Summary
 
-  The `SHARDLIB_GETMETADATA` and `SHARDLIB_ENTRYPOINT` macros define the only
-  two symbols a native C++ ShardScript library must export. `SHARDLIB_GETMETADATA` fills the library
-  metadata record, including its name, description, version, and optional dependencies.
-  `SHARDLIB_ENTRYPOINT` registers every namespace, type, method, property, and operator that the
-  library exposes to ShardScript code. The build system compiles each `.shard.cpp` file into a
-  separate shared library, and the runtime resolves the exported C symbols at load time.
+`SHARDLIB_GETMETADATA` and `SHARDLIB_ENTRYPOINT` are the only two symbols a native ShardScript library exports. The first fills a `ShardLibMetadata` record with the library's name and version, plus the dependencies it declares. The second receives a `CompilationContext&` and registers the library's namespaces, structs, interfaces, enums, delegates, and members into the compilation's symbol table.
+
+In C++ both macros are defined in `<shard/LibraryMetadata.hpp>`, which is included by the umbrella header `<ShardScript.hpp>`. The flat C ABI header `<ShardScriptLibrary.h>` declares a C-dialect pair with the same exported names and ABI.
 
 ## Syntax
 
-  Place both macros at global scope in a single `.shard.cpp` source file. The preprocessor expands
-  each macro into an `extern "C"` function decorated with the platform visibility attribute
-  required for dynamic linking.
+Place both invocations at global scope, once per shared library.
 
-| Macro | Expanded export |
-| --- | ---
-| `SHARDLIB_GETMETADATA` | `extern "C" void ShardLib_GetMetadata(shard::ShardLibMetadata& lib)` |
-| `SHARDLIB_ENTRYPOINT` | `extern "C" void ShardLib_EntryPoint(shard::CompilationContext& context)` |
+```cpp
+// C++ (<shard/LibraryMetadata.hpp>)
+SHARDLIB_GETMETADATA(lib)
+{
+    // Fill the metadata record named by the macro argument.
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    // Register symbols through the compilation context named by the macro argument.
+}
+```
+
+| Form | Header | Expands to |
+| --- | --- | --- |
+| `SHARDLIB_GETMETADATA(lib)` | `<shard/LibraryMetadata.hpp>` | `extern "C"` exported `void ShardLib_GetMetadata(shard::ShardLibMetadata& lib)` |
+| `SHARDLIB_ENTRYPOINT(context)` | `<shard/LibraryMetadata.hpp>` | `extern "C"` exported `void ShardLib_EntryPoint(shard::CompilationContext& context)` |
+| `SHARDLIB_GETMETADATA` | `<ShardScriptLibrary.h>` | `extern "C"` exported `void ShardLib_GetMetadata(shard_lib_metadata_t* lib)` (bare, object-like macro) |
+| `SHARDLIB_ENTRYPOINT` | `<ShardScriptLibrary.h>` | `extern "C"` exported `void ShardLib_EntryPoint(shard_CompilationContext_t context)` (bare, object-like macro) |
+
+The C++ macros are function-like: the parameter names the reference the expanded function receives. The C header defines `SHARDLIB_GETMETADATA` and `SHARDLIB_ENTRYPOINT` as object-like macros without arguments, with the same exported symbol names and calling convention, so the loader cannot tell which language the library was written in.
 
 ## Parameters / Arguments
 
-  **ShardLibMetadata fields**
-
-| Field | Type | Required | Description |
-| --- | --- | --- | ---
-| `Name` | `const wchar_t*` | Yes | Unique library identifier, for example L"shard.mylibrary". |
-| `Description` | `const wchar_t*` | No | Short human-readable summary of the library. |
-| `Version` | `const wchar_t*` | Yes | Semantic version of the library, for example L"1.0.0". |
-| `Dependencies` | `const ShardLibDependencyInfo*` | No | Pointer to the first element of a dependency array. |
-| `DependenciesLength` | `std::size_t` | No | Number of entries in the array pointed to by Dependencies. |
-
-  **ShardLibDependencyInfo fields**
+**`ShardLibMetadata` fields (`shard::ShardLibMetadata` in C++, `shard_lib_metadata_t` in C)**
 
 | Field | Type | Description |
-| --- | --- | ---
-| `Name` | `const wchar_t*` | Name of the required library, for example L"shard.streams". |
-| `VersionExpression` | `const wchar_t*` | Version constraint accepted by the loader, for example L"0.1.0" or L"^0.3.0". |
+| --- | --- | --- |
+| `Name` | `shard_string_t` (`const wchar_t*`) | Library identity used to match dependency declarations. Left null, the loader displays the module under its file path and the library cannot satisfy any dependency. |
+| `Description` | `shard_string_t` (`const wchar_t*`) | Human-readable summary. Informational only; empty strings are normalised to an empty string. |
+| `Version` | `shard_string_t` (`const wchar_t*`) | Semantic version of the library, for example `L"1.0.0"`. An empty version is compared as `0.0.0`. |
+| `Dependencies` | `const ShardLibDependencyInfo*` | Pointer to the first element of a dependency array, or null for no dependencies. |
+| `DependenciesLength` | `std::size_t` | Number of entries in `Dependencies`. Ignored when `Dependencies` is null. |
 
-  **Entry point context**
+**`ShardLibDependencyInfo` fields (`shard::ShardLibDependencyInfo` in C++, `shard_lib_dependency_info_t` in C)**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `Name` | `shard_string_t` (`const wchar_t*`) | Metadata `Name` of the required library. Entries whose `Name` is null are skipped. |
+| `VersionExpression` | `shard_string_t` (`const wchar_t*`) | Version constraint, for example `L"1.0.0"`, `L"^1.0.0"`, or `L">=1.2.0 <2.0.0"`. An empty expression is treated as `L"*"` (any version). |
+
+**Entry point parameter**
 
 | Parameter | Type | Description |
-| --- | --- | ---
-| `context` | `shard::CompilationContext&` | Registration context used to build NamespaceSymbol, ClassSymbol, MethodSymbol, and other semantic symbols. |
+| --- | --- | --- |
+| `context` | `shard::CompilationContext&` | Registration context. Exposes `get_semantic_model().get_table()`, `get_pragmatic_model()`, `get_diagnostics()`, and `parse_source(...)`. |
 
 ## Returns
 
 | Export | Return type | Description |
-| --- | --- | ---
-| `ShardLib_GetMetadata` | `void` | Fills the supplied ShardLibMetadata structure; no value is returned. |
-| `ShardLib_EntryPoint` | `void` | Registers symbols into the compilation context; no value is returned. |
+| --- | --- | --- |
+| `ShardLib_GetMetadata` | `void` | Writes into the supplied metadata record. |
+| `ShardLib_EntryPoint` | `void` | Registers symbols into the compilation's symbol table. |
 
 ## Exceptions / Errors
 
-  - **Missing export** — A library that does not export both `ShardLib_GetMetadata` and `ShardLib_EntryPoint` is rejected by the runtime loader with a runtime error naming the library path.
-  - **Missing metadata** — Leaving `lib.Name` or `lib.Version` as `nullptr` produces an invalid metadata record and may cause the loader to skip the library.
-  - **Unresolved dependency** — If a dependency listed in `lib.Dependencies` is not present, the runtime throws a load-order error before `ShardLib_EntryPoint` is invoked.
-  - **Registration-time C++ exception** — Throwing from inside `SHARDLIB_ENTRYPOINT` aborts library load and propagates the exception message to the ShardScript host.
-  - **Callback signature mismatch** — Registering a native callback whose signature is not `shard::ObjectInstance*(const shard::CallState&)` results in undefined behavior when the method is invoked.
+- **Missing `ShardLib_GetMetadata`**: The metadata pass returns `false`, `CompilationContext::add_libraries` reports a diagnostic warning `Not a ShardScript library: '<path>'`, and the module is skipped. This is a warning, not a runtime error, and other libraries in the same batch still load. A module that fails to load, or whose metadata function throws, takes the same skip path.
+- **Missing `ShardLib_EntryPoint`**: `CompilationContext::add_lib` throws `std::runtime_error` with the message `library "<path>" does not export ShardLib_EntryPoint`.
+- **Unresolved dependency**: Dependency resolution reports a diagnostic error and returns `false`, and `add_libraries` returns without invoking any entry point in the batch. The diagnostic text depends on the failure:
+  - `Library '<name>@<version>' depends on '<dep>' which was not found`
+  - `Library '<name>@<version>' has invalid version expression '<expr>' for dependency '<dep>'`
+  - `Library '<name>@<version>' requires '<dep>' <expr>' but no matching version was found`
+  - `Circular library dependency detected involving '<name>@<version>'`
+- **Exception from the entry point**: No `try`/`catch` surrounds the entry-point call. A C++ exception thrown while registering symbols propagates out of `add_lib` or `add_libraries` to the host.
+- **Member registered without a callback**: A method, constructor, accessor, or operator symbol whose handler is not set keeps `CallingConvention::None`. When script code invokes it, the VM panics with `Method calling convention was 'None': <name>`.
+- **Manual definition of the exported symbols**: Defining `ShardLib_GetMetadata` or `ShardLib_EntryPoint` by hand alongside the macros produces duplicate symbol errors.
 
 ## Remarks
 
-  **Required headers.** A minimal library includes `<ShardScript.hpp>`, which
-  transitively pulls in the registration and runtime helpers, and `<shard/ShardScriptLIB.hpp>`,
-  which declares the macros. Add specialized headers such as `<shard/semantic/SymbolBuilder.hpp>`
-  only when you need the corresponding fluent registration API.
+**Storage duration.** The loader reads the metadata record during its metadata pass and copies the strings out at that point, but the C ABI header requires the strings and the dependency array to have static storage duration. Use string literals and a `static const ShardLibDependencyInfo` array inside the macro body. Returning pointers to stack storage is a use-after-return bug.
 
-  **One logical library per build artifact.** A native library is any shared library that exports
-  `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. How you organize source
-  files and build rules is up to your project; the framework&rsquo;s own CMake setup is one convenient integration, not a
-  requirement of the contract.
+**Registration happens only inside the entry point.** The metadata function must not touch symbols. All `SymbolBuilder` and `SymbolTable` work belongs in `SHARDLIB_ENTRYPOINT(context)`, which the compiler invokes once per compilation, after dependency resolution, in topological order. Every image loaded during the metadata pass stays loaded until its entry point runs; the compilation context then takes its own reference.
 
-  **C linkage and symbol names.** The macros intentionally expand to `extern "C"`
-  functions named `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. Do not
-  define these functions manually or change their names; the runtime searches for exactly these exported names.
+**Dependency matching and load order.** The loader builds a name-to-libraries multimap, so several versions of the same library can coexist. For each declared dependency it evaluates `VersionExpression`, keeps candidates that parse and satisfy it, and picks the highest satisfying version. It then topologically sorts the resolved graph and calls entry points in that order. Identical `(Name, Version)` pairs are only loaded once.
 
-  **Dependency declaration.** Declare every library you depend on inside
-  `SHARDLIB_GETMETADATA`. The loader uses the dependency list to enforce load order before calling
-  your entry point. The dependency array must remain valid for the lifetime of the shared library; store it in a
-  `static const` array or in another storage that is not destroyed when the function returns.
+**Version expression rules.** Supported constraint operators are `*`, `^` (compatible), `~` (approximately), `>=`, `>`, `<=`, `<`, `=`, and a bare version. Every version needs all three numeric components (`MAJOR.MINOR.PATCH`, optional `-prerelease`); two-part spellings such as `~1.2` fail to parse. Multiple constraints in one expression are separated by whitespace or a comma and are combined with AND semantics, for example `>=1.0.0 <2.0.0`. There must be no space between an operator and its version. There is no `||` OR operator, build metadata (`+...`) is rejected, and prerelease tags are ignored during version comparison.
 
-  **No global symbol registration.** All calls to `SymbolBuilder` and related APIs must
-  happen inside `SHARDLIB_ENTRYPOINT`. Avoid global constructors or static initializers that touch
-  ShardScript symbols, because load order is not guaranteed.
+**Metadata name versus script namespace.** `lib.Name` is the library's identity for dependency resolution. The script-visible namespace is a separate `NamespaceSymbol` created inside the entry point, for example `SymbolBuilder<NamespaceSymbol>(context, L"minmath")` or `table.get_root_namespace()->lookup_or_create(...)`. The two names can differ; pick one policy per library.
 
-<Info>
-Keep dependency arrays alive for the lifetime of the module. Returning a pointer to a stack-allocated array from
-  `SHARDLIB_GETMETADATA` is a use-after-return bug that may corrupt the metadata seen by the
-  loader.
-</Info>
+**Callback contract.** Members registered from the entry point use `FuncHandler = void(*)(FuncCallState&)` for synchronous members and `AsyncFuncHandler = void(*)(AsyncFuncCallState&)` for async members. Handlers return `void` and write results through the call state. A missing handler is not a no-op: see the VM panic above.
 
-<Warning title="Platform differences">
-On Windows the macros use `__declspec(dllexport)`; on GCC they use
-  `__attribute__((visibility("default")))`. The source code is identical on both platforms because
-  the macro hides the attribute.
-</Warning>
+**Header guard.** `<ShardScript.hpp>` must not be preceded by `<Windows.h>`; the umbrella header emits `#error Never include Windows.h before ShardScript.hpp`. Include `<ShardScript.hpp>` first, or isolate Windows headers in a translation unit that does not include ShardScript headers.
+
+**Header choice.** In C++, `<ShardScript.hpp>` includes `<shard/LibraryMetadata.hpp>`, so the macros need no extra include. A translation unit can include `<shard/LibraryMetadata.hpp>` directly when it only needs the metadata record and macro definitions. In C or another language building against the flat C ABI, include `<ShardScriptLibrary.h>` instead.
 
 ## Examples
 
-  **Minimal native library.** The following `math.shard.cpp` file declares a library
-  named `shard.minmath`, optionally depends on `shard.stdio`, and registers a
-  single static method that doubles an integer.
+**Minimal library.** The metadata function names the library, and the entry point registers a namespace and a static utility type.
 
-// math.shard.cpp
 ```cpp
 #include <ShardScript.hpp>
 
 using namespace shard;
 
-SHARDLIB_GETMETADATA
+static void double_it_handler(FuncCallState& state)
 {
-    lib.Name        = L"shard.minmath";
-    lib.Description = L"Minimal arithmetic helpers for ShardScript.";
-    lib.Version     = L"1.0.0";
-
-    static const shard::ShardLibDependencyInfo deps[] =
-    {
-        { L"shard.stdio", L"1.0.0" }
-    };
-
-    lib.Dependencies       = deps;
-    lib.DependenciesLength = sizeof(deps) / sizeof(deps[0]);
+    std::int64_t value = state.get_integer_argument(0);
+    state.set_return_integer(value * 2);
 }
 
-static ObjectInstance* DoubleValue(const CallState& context)
+SHARDLIB_GETMETADATA(lib)
 {
-    // Read the first real argument; static methods have no implicit this.
-    std::int64_t value = context.Args[0]->AsInteger();
-    return context.Collector.FromValue(value * 2);
+    lib.Name = L"shard.minmath";
+    lib.Description = L"Minimal arithmetic helpers for ShardScript";
+    lib.Version = L"0.1.0";
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
+
     SymbolBuilder<NamespaceSymbol> minmath(context, L"minmath");
+    SymbolBuilder<StructSymbol> math = minmath.add_struct(L"Math", LINK_STATIC, ACS_PUBLIC);
 
-    minmath.AddMethod(L"Double", TYPE_INT, LINK_STATIC, ACS_PUBLIC)
-           .AddParameter(L"value", TYPE_INT)
-           .SetCallback(&DoubleValue);
+    math.add_method(L"double_it", intType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"value", intType, ESC_BORROW)
+        .set_callback(&double_it_handler);
 }
 ```
 
-  **ShardScript consumer.** After the native library is built and discovered by the runtime, the registered
-  namespace and method are visible to ShardScript code.
+A script that imports the namespace and calls the registered method:
 
 ```csharp
 using stdio;
 using minmath;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    input: int  = 21;
-    result: int = minmath.Double(input);
+    input: int = 21;
+    result: int = Math.double_it(input);
 
-    println(result);   // 42
+    println(result);
 }
 ```
 
-  **Library with dependencies only.** If a library exists only to bundle types that depend on another standard
-  library, declare the dependency in metadata and perform lazy cross-library lookups inside callbacks.
+**Declaring dependencies.** Declare the dependency array as `static const` inside the metadata function so it outlives the call.
 
-// depends.shard.cpp
 ```cpp
-#include <ShardScript.hpp>
-
-using namespace shard;
-
-SHARDLIB_GETMETADATA
+SHARDLIB_GETMETADATA(lib)
 {
-    lib.Name        = L"shard.depends";
-    lib.Description = L"Library that relies on shard.collections.";
-    lib.Version     = L"0.1.0";
-
-    static const shard::ShardLibDependencyInfo deps[] =
+    static const ShardLibDependencyInfo dependencies[] =
     {
-        { L"shard.collections", L"^0.3.0" }
+        { L"shard.kinematics", L"^1.0.0" },
     };
 
-    lib.Dependencies       = deps;
-    lib.DependenciesLength = sizeof(deps) / sizeof(deps[0]);
+    lib.Name = L"shard.kinematics_ext";
+    lib.Description = L"Extension helpers that build on shard.kinematics";
+    lib.Version = L"1.0.0";
+
+    lib.Dependencies = dependencies;
+    lib.DependenciesLength = sizeof(dependencies) / sizeof(dependencies[0]);
 }
 
-static TypeSymbol* g_listType = nullptr;
-
-static void EnsureListType(SymbolTable* table)
+SHARDLIB_ENTRYPOINT(context)
 {
-    if (g_listType != nullptr)
-    {
-        return;
-    }
-
-    // Lazy lookup avoids brittle static initialization order.
-    g_listType = SemanticModel::FindTypeByName(table, L"collections.List");
-}
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> depends(context, L"depends");
-
-    depends.AddMethod(L"UseList", TYPE_VOID, LINK_STATIC, ACS_PUBLIC)
-           .SetCallback([](const CallState& context)
-           {
-               EnsureListType(context.GetSemanticModel().Table.get());
-
-               // Callback body omitted for brevity.
-               return nullptr;
-           });
+    // Symbols from shard.kinematics are already registered: the loader calls its entry point first.
+    register_kinematics_ext(context);
 }
 ```
+
+**Loading libraries from the host.** Hosts compile a program with a batch of library paths; the loader reads all metadata first, resolves dependencies, and only then invokes entry points.
+
+```cpp
+CompilationContext context;
+
+gmt::vector<std::filesystem::path> paths;
+paths.push_back(std::filesystem::path("/path/to/libkinematics.so"));
+paths.push_back(std::filesystem::path("/path/to/libkinematics_ext.so"));
+
+// Command-line order does not matter: metadata is read from every module before resolution.
+context.add_libraries(paths);
+```
+
+On the command line, the `shard` interpreter loads every shared library under its `system` directory automatically and accepts extra libraries with `-l`.
 
 ## See also
 
-  - [`library-building/accessibility-and-linking`](/library-building/reference/accessibility-and-linking) — linking and accessibility values.
-  - [`library-building/native-library-overview`](/library-building/concepts/native-library-overview) — native library loading overview.
-  - [`library-building/library-build-setup`](/library-building/how-to/library-build-setup) — CMake build setup.
-  - [`library-building/headers-quick-reference`](/library-building/reference/headers-quick-reference) — header quick reference.
+- [Accessibility and linking values](/library-building/reference/accessibility-and-linking)
+- [Headers quick reference](/library-building/reference/headers-quick-reference)
+- [Native library overview](/library-building/concepts/native-library-overview)
+- [Inter-library dependencies](/library-building/how-to/inter-library-dependencies)
+- [Flat C ABI](/library-building/reference/c-abi)
 
 ## Source
 
-  The native side of this API is implemented in `shard/runtime/NativeLibrary.hpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/runtime/NativeLibrary.hpp`.
+- [`ShardScript/include/shard/LibraryMetadata.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/LibraryMetadata.hpp): metadata record types and the `SHARDLIB_GETMETADATA` / `SHARDLIB_ENTRYPOINT` macros.
+- [`ShardScript/src/CompilationContext.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/CompilationContext.cpp): metadata pass, dependency resolution, and entry-point invocation.
+- [`ShardScript/include/ShardScriptLibrary.h`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/ShardScriptLibrary.h): C-dialect metadata mirror and entry-point macros.

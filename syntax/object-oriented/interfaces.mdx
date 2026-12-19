@@ -1,11 +1,11 @@
 ---
 title: Interfaces
-description: Interface contracts in ShardScript v0.7 — declaration syntax, allowed members, struct implementation, indexer contracts, the built-in IHashable/IComparable<T>/IIndexable<T> interfaces, and interface dispatch through CALLMETHODSYMBOL.
+description: "Interface contracts in ShardScript v0.7: declaration syntax, allowed members, struct implementation, indexer contracts, the built-in IHashable/IComparable<T>/IIndexable<T> interfaces, and how interface calls dispatch."
 ---
 
 ## Summary
 
-An `interface` declares a named contract: methods, properties, and indexers that an implementing type must provide. ShardScript has no `class`, so a `struct` — the only user-defined type — is what implements interfaces, and a struct's base list may contain interfaces only. An interface has no base list of its own, no member bodies, and it may not declare fields, constructors, or operators. Its members are always public and virtual, and a call through an interface reference is dispatched at run time by a vtable slot carried by the `call` instruction (`CALLMETHODSYMBOL`).
+An `interface` declares a named contract: methods, properties, and indexers that an implementing type must provide. ShardScript has no `class`, so a `struct` (the only user-defined type) is what implements interfaces, and a struct's base list may contain interfaces only. An interface has no base list of its own, no member bodies, and it may not declare fields, constructors, or operators. Its members are public and virtual, and a call through an interface reference runs the implementing struct's member for the receiver's concrete type.
 
 ## Syntax
 
@@ -20,7 +20,7 @@ An `interface` declares a named contract: methods, properties, and indexers that
 | Indexer contract | `Item[index: int] -> string { get; }` |
 | Implementation | `public struct Type : IFirst, ISecond { ... }` |
 
-An interface declaration takes **no base list**. Writing `interface IDerived : IBase` is a parse error (the parser reports `Expected interface body '{' or semicolon ';'`). Only the implementing struct writes `:` followed by one or more interface names.
+An interface declaration takes no base list. Writing `interface IDerived : IBase` is a parse error (the parser reports `Expected interface body '{' or semicolon ';'`). Only the implementing struct writes `:` followed by one or more interface names.
 
 ```csharp
 public interface IWidget
@@ -66,7 +66,7 @@ public struct Widget : IWidget
 }
 ```
 
-An interface member is written exactly like a struct member — same `func`, `->`, and `[index: Type]` syntax — but ends with `;` instead of a body. Members take their accessibility from the interface: the compiler forces every declared member to public and virtual regardless of the modifiers written.
+An interface member is written exactly like a struct member (same `func`, `->`, and `[index: Type]` syntax) but ends with `;` instead of a body. Every declared member is public and virtual regardless of the modifiers written.
 
 A declaration that ends with `;` instead of a body is a marker interface. It carries no members and is used only as a tag in a struct's base list.
 
@@ -86,15 +86,15 @@ public struct Packet : ISerializable
 | `interface Name` | The contract name. Conventionally prefixed with `I`. |
 | `<T>`, `<K, V>` | Type parameters. A struct supplies concrete arguments when it implements the interface (`IContainer<int>`). |
 | `where T : ...` | Constraints on the interface's own type parameters, for example `where T : IHashable`. |
-| `: IFirst, ISecond` | On the **implementing struct** only. One or more interface names, comma-separated. Any entry that is not an interface is an error. |
+| `: IFirst, ISecond` | On the implementing struct only. One or more interface names, comma-separated. Any entry that is not an interface is an error. |
 | Method contract | `func`, a name, a parameter list, `-> ReturnType`, and `;`. No body. |
 | Property contract | `Name -> Type { get; }` or `Name -> Type { get; set; }`. No accessor body and no `= initializer`. |
 | Indexer contract | `Name[index: Type] -> Type { get; }` or `{ get; set; }`. No accessor body. |
-| Implementing member | Must be an **instance** member whose name and signature match the contract. A matching `static` member does not satisfy the contract. |
+| Implementing member | Must be an instance member whose name and signature match the contract. A matching `static` member does not satisfy the contract. |
 
 Signature matching substitutes the constructed interface's arguments into the contract before comparing. When a struct implements `IContainer<int>`, its `GetValue` must return `int`, not the interface's type parameter `T`. An unresolved type parameter on the contract side matches anything, so `func Clone() -> T` is satisfied by `func Clone() -> Self` on a struct that implements `ICloneable<Self>`.
 
-Parameter **names** are not part of the match, and indexers are matched by return type and parameter types alone — an implementing indexer may carry any name.
+Parameter names are not part of the match, and indexers are matched by return type and parameter types alone, so an implementing indexer may carry any name.
 
 ## Returns
 
@@ -103,7 +103,7 @@ Parameter **names** are not part of the match, and indexers are matched by retur
 | `receiver.Member(args)` | The return type declared by the interface method, dispatched to the implementing member. |
 | `receiver.Prop` | The type declared by the property contract. It is readable when the contract has a `get`. |
 | `receiver[index]` | The type declared by the indexer contract. |
-| `value is I` | `bool`. Compiles to `ISINSTANCE`, which checks the value's shape against `I`. |
+| `value is I` | `bool`. True when the value's concrete type implements `I`. |
 | `value as I?` | A widening to the nullable interface type. The compiler accepts it only when the value already implements `I`. |
 
 An interface reference is itself a value, so it can be stored in locals, fields, parameters, and return types, and widened to any other interface the concrete type also implements.
@@ -126,23 +126,17 @@ Every entry below is a compile-time error unless stated otherwise.
 | A missing or mismatched implementing member | `Type '<X>' does not implement member '<member>' of interface '<I>'` |
 | An implementing method with no body | `Method should have a Body, as it's not marked as 'abstract'` |
 
-At run time, if a null receiver ever reaches interface dispatch, the machine raises a `RuntimeException` whose message is `NullReferenceException`. A non-nullable interface reference cannot be null, and the nullable flow analysis rejects a `T?` use that has not been proven non-null, so well-analyzed code cannot reach that path.
+At run time, if a null receiver ever reaches an interface call, the program raises a `RuntimeException` whose message is `NullReferenceException`. A non-nullable interface reference cannot be null, and the nullable flow analysis rejects a `T?` use that has not been proven non-null, so well-analyzed code cannot reach that path.
 
 ## Remarks
 
-**Only a struct implements an interface.** A struct lists every interface it implements after `:`; a base entry that resolves to a struct, enum, or delegate is rejected with `Base type must be an interface`. There is no class inheritance and no interface inheritance, so two interfaces can never be combined into a derived interface — a struct simply lists each one.
+**Only a struct implements an interface.** A struct lists every interface it implements after `:`; a base entry that resolves to a struct, enum, or delegate is rejected with `Base type must be an interface`. There is no class inheritance and no interface inheritance, so two interfaces cannot be combined into a derived interface. A struct lists each one.
 
 **What an interface may declare.** Methods (`func Name(...) -> T;`), properties (`Name -> T { get; }` / `{ get; set; }`), and indexers (`Name[index: T] -> U { get; }` / `{ get; set; }`). Indexer contracts are fully supported and are how `IIndexable<T>` is expressed. Fields, constructors, operators, property initializers, and any accessor or method body are rejected.
 
 **Contract matching.** Conformance is nominal: the struct names the interface in its base list, and the compiler then matches each contract member against the struct's instance members by name and signature (indexers by signature only). Properties match on their accessors, so an interface contract of `Name -> T { get; set; }` requires the struct to supply both a getter and a setter. Generic interfaces are matched after substituting their arguments, which is what lets a struct implement `IComparable<Self>`.
 
-**Dispatch.** A call whose receiver's static type is an interface is emitted as `CALLMETHODSYMBOL` with an interface vtable slot; the pragmatic phase assigns one stable slot per interface member, and each type's shape records the implementing method for that slot. The virtual machine reads the receiver's concrete shape, looks up the slot, and invokes the implementation. The disassembler prints the slot as an operand — this line is from the `IIndexable<T>` example further down:
-
-```text
-SS_0054:             call get_Count [slot 10] [ret 5]
-```
-
-A call whose receiver's static type is the concrete struct is emitted as an ordinary direct call with no slot. That is the only difference between the two call sites — there is no separate `CALLINTERFACE` opcode.
+**Dispatch.** A call through an interface reference runs the member implemented by the receiver's concrete type, so one function that takes `IShape` works for every struct that implements it. Calling the same member on a reference typed as the concrete struct behaves identically in source: the interface type decides what you can call, and the instance decides which implementation runs.
 
 **Built-in interfaces.** These live in the root namespace and can be implemented by any struct.
 
@@ -161,12 +155,12 @@ A call whose receiver's static type is the concrete struct is emitted as an ordi
 
 **Equality helper.** The root namespace exposes a generic `Equals(left, right) -> bool` function, valid for any `T : IComparable<T>`. It reports whether `left.CompareTo(right)` is zero and is also reachable as an extension, `left.Equals(right)`.
 
-**Indexed iteration.** `IIndexable<T>` is the interface behind index-based `for x in source` loops: it requires a `Count` property and a single-`int` indexer. A `for` over a value whose static type is `IIndexable<T>` reads `Count` once and then the indexer per element through the interface slots. An array and a range are handled by dedicated iteration paths instead, and a struct may also iterate structurally with a `Count` property plus an indexer without naming `IIndexable<T>`.
+**Indexed iteration.** `IIndexable<T>` is the interface behind index-based `for x in source` loops: it requires a `Count` property and a single-`int` indexer. A `for` over a value whose static type is `IIndexable<T>` reads `Count` once and then reads the indexer for each element. An array and a range are handled by dedicated iteration paths instead, and a struct may also iterate structurally with a `Count` property plus an indexer without naming `IIndexable<T>`.
 
-**Type tests and casts.** `value is I` compiles to `ISINSTANCE` and `value as I?` to a nullable cast. Both resolve against the value's shape, which for a reference that the compiler holds in an interface slot is the interface shape. Check the interface (`value is IShape`) or widen to another interface (`value as IPrintable?`). To reach the concrete members, keep a reference typed as the concrete struct: an interface-typed expression cannot be narrowed back to a struct (`Cannot cast from 'IShape' to 'Circle'`), and a value the compiler holds in an interface slot reports the interface shape to `is`.
+**Type tests and casts.** `value is I` tests whether the value's concrete type implements `I`, and `value as I?` is a nullable cast that succeeds only when it does. Both work on an interface-typed reference: check the interface (`value is IShape`) or widen to another interface (`value as IPrintable?`). To reach the concrete members, keep a reference typed as the concrete struct: an interface-typed expression cannot be narrowed back to a struct (`Cannot cast from 'IShape' to 'Circle'`).
 
 <Warning>
-The standard framework libraries — collections, LINQ, streams, filesystem, math, HTTP, sockets — are not documented yet. Nothing on this page depends on them.
+The standard framework libraries (collections, LINQ, streams, filesystem, math, HTTP, sockets) are not documented yet. Nothing on this page depends on them.
 </Warning>
 
 ## Examples
@@ -544,16 +538,16 @@ A custom exception is a struct that implements `IThrowable`: it must provide a `
 
 ## See also
 
-- [Structs](/syntax/object-oriented/structs) — the only user-defined type, and the type that implements interfaces.
-- [Methods](/syntax/object-oriented/methods) — the method declaration that satisfies a method contract.
-- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — the `Name -> Type { get; set; }` form used by property contracts.
-- [Constructors](/syntax/object-oriented/constructors) — `new(...)` bodies, which interfaces may not declare.
-- [Generics](/syntax/object-oriented/generics) — type parameters on an interface and their substitution at implementation.
-- [Generic Constraints](/syntax/object-oriented/generic-constraints) — `where T : IHashable` and `where T : IComparable<T>`.
-- [Self Type](/syntax/object-oriented/self-type) — supplying the implementing type, as in `ICloneable<Self>`.
-- [Deferred Execution](/syntax/control-flow/deferred-execution) — `defer`, which drives `IDisposable.Dispose`.
-- [Virtual Machine](/implementation-details/virtual-machine) — how an interface slot is resolved against a receiver's shape.
-- [Bytecode](/implementation-details/bytecode) — the `call` instruction and its slot and return-slot operands.
+- [Structs](/syntax/object-oriented/structs): the only user-defined type, and the type that implements interfaces.
+- [Methods](/syntax/object-oriented/methods): the method declaration that satisfies a method contract.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties): the `Name -> Type { get; set; }` form used by property contracts.
+- [Constructors](/syntax/object-oriented/constructors): `new(...)` bodies, which interfaces may not declare.
+- [Generics](/syntax/object-oriented/generics): type parameters on an interface and their substitution at implementation.
+- [Generic Constraints](/syntax/object-oriented/generic-constraints): `where T : IHashable` and `where T : IComparable<T>`.
+- [Self Type](/syntax/object-oriented/self-type): supplying the implementing type, as in `ICloneable<Self>`.
+- [Deferred Execution](/syntax/control-flow/deferred-execution): `defer`, which drives `IDisposable.Dispose`.
+- [Virtual Machine](/implementation-details/virtual-machine): how the runtime executes a program, including interface calls.
+- [Bytecode](/implementation-details/bytecode): the instruction set the compiler produces.
 
 ## Source
 

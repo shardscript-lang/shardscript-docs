@@ -117,13 +117,13 @@ The interpreter and the core runtime library are written to `bin/` inside the bu
 | --- | --- |
 | Interpreter (`shard`, or `shard.exe` on Windows) | `bin/` |
 | Core runtime (`ShardScript.dll`, `libShardScript.so` on Linux) | `bin/` |
-| Framework libraries — `Collections`, `Linq`, `Streams`, and every other target enabled in `ShardScript.Framework/CMakeLists.txt` | `bin/` |
+| Framework libraries (`Collections`, `Linq`, `Streams`, and every other target enabled in `ShardScript.Framework/CMakeLists.txt`) | `bin/` |
 | Core import library (`ShardScript.lib`, Windows) | `bin/` |
 
 On Windows the interpreter's own build rule copies the core runtime next to `shard.exe`, so `bin/` is directly runnable.
 
 <Note>
-The framework libraries are built by this project but are not documented on this site yet. To use one from a script, either pass its path with `-l` or place it where the interpreter scans for libraries; see **Verification** below.
+The framework libraries are built by this project but are not documented on this site yet. To use one from a script, either pass its path with `-l` or place it where the interpreter scans for libraries; see Verification below.
 </Note>
 
 ## Verification
@@ -154,7 +154,7 @@ out/build/local/bin/shard.exe -l out/build/local/bin/Collections.dll hello.shard
 out/build/local/bin/shard -l out/build/local/bin/libCollections.so hello.shard
 ```
 
-The `-l`/`--library` flag can be repeated and accepts a path to a single shared library. Loading succeeds even if the script never touches the library; passing a file that is not a ShardScript library produces a warning instead of a hard failure.
+The `-l`/`--library` flag can be repeated and accepts a path to a single shared library. Loading succeeds even if the script does not touch the library; passing a file that is not a ShardScript library produces a warning instead of a hard failure.
 
 ## Troubleshooting
 
@@ -171,9 +171,9 @@ The `-l`/`--library` flag can be repeated and accepts a path to a single shared 
 
 ## See also
 
-- [Installation](/getting-started/installation) — installing prebuilt binaries instead of building them.
-- [Hello World](/getting-started/hello-world) — the shortest end-to-end program to run against a fresh build.
-- [Runtime Architecture](/getting-started/runtime-architecture) — how the interpreter, compiler, and virtual machine fit together.
-- [Compiler Pipeline](/implementation-details/compiler-pipeline) — the stages that turn source into a `VirtualProgramImage`.
-- [Virtual Machine](/implementation-details/virtual-machine) — how the emitted bytecode is executed.
-- [Library Build Setup](/library-building/how-to/library-build-setup) — building a native ShardScript library of your own against these artifacts.
+- [Installation](/getting-started/installation): installing prebuilt binaries instead of building them.
+- [Hello World](/getting-started/hello-world): the shortest end-to-end program to run against a fresh build.
+- [Runtime Architecture](/getting-started/runtime-architecture): how the interpreter, compiler, and virtual machine fit together.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline): the stages that turn source into a `VirtualProgramImage`.
+- [Virtual Machine](/implementation-details/virtual-machine): how the emitted bytecode is executed.
+- [Library Build Setup](/library-building/how-to/library-build-setup): building a native ShardScript library of your own against these artifacts.

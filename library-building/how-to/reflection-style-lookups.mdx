@@ -1,235 +1,240 @@
 ---
 title: Reflection-Style Lookups
+description: Resolve a dependency's types and members by name with SemanticModel::find_type_by_name, cache the symbols at registration time, and invoke them safely from native handlers.
 ---
 
-Native libraries that build on top of other native libraries need a safe way to find symbols that belong to
-  those dependencies. The ShardScript semantic model exposes a reflection-style lookup API that lets you resolve
-  a type by its fully qualified name at runtime inside your `SHARDLIB_ENTRYPOINT`. This
-  guide shows how to use `SemanticModel::FindTypeByName` for cross-library symbol lookup
-  combined with lazy caching so your library stays resilient to load order.
+A native library that reuses another library's types cannot hard-code pointers to symbols it does not own. The semantic model exposes one name-based entry point, `SemanticModel::find_type_by_name`, for resolving a type from its fully qualified name. Member symbols are then read from the resolved type's public member lists: there is no `ClassSymbol::FindMethod` or `FindField`, and registration runs against a plain `CompilationContext`.
+
+This guide resolves `geometry.Point` from a dependency, caches the `StructSymbol` and the members it needs, and registers methods whose parameters and call sites use that looked-up type.
 
 ## Prerequisites
 
-  - A working native library project that compiles to a shared library exporting  `ShardLib_GetMetadata` and `ShardLib_EntryPoint`.
-  - The library links against the ShardScript runtime shared library and includes headers from  `ShardScript/include`.
-  - You have a second native library whose symbols you need to reference, and that library is declared as a dependency in your `SHARDLIB_GETMETADATA` block.
-  - Familiarity with `SymbolBuilder`, fields, and callback registration.
+- A native library project that exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint` and links against the ShardScript runtime; see [Library Build Setup](/library-building/how-to/library-build-setup).
+- `#include <ShardScript.hpp>` before any platform header. The umbrella header raises `#error` if `<Windows.h>` was included first.
+- A second native library, `shard.geometry`, that registers a `geometry.Point` struct with `X` and `Y` fields, a constructor, and a `Length() -> float` instance method. Its symbols must exist before your entry point runs, so declare it as a dependency (step 1).
+- The callback model from [Reading Arguments](/library-building/how-to/reading-arguments) and [Working with Objects](/library-building/how-to/working-with-objects).
 
 ## Goal
 
-  Reference types and members from another native library without hard-coding pointers, relying on static
-  initializers, or assuming that the dependency has already registered its symbols. By the end of this guide
-  you will have an `EnsureSymbols` helper that lazily populates a cache of looked-up
-  symbols and guards every callback that depends on them.
+Build a library `shard.render` that declares a dependency on `shard.geometry`. At registration time it resolves `geometry.Point` and `Point.Length`, then exposes two static methods: `length_of(point: Point) -> float` and `x_coordinate(point: Point) -> float`.
 
 ## Step-by-Step Instructions
 
-  **1. Declare the dependency.**
+### 1. Declare the dependency
 
-  Even though you will look symbols up lazily, the runtime still needs to know that your library depends on
-  the other library. Add the dependency to `SHARDLIB_GETMETADATA` so the loader can
-  enforce load order.
+`CompilationContext::add_libraries` orders libraries topologically, so a declared dependency is loaded and registered before your `SHARDLIB_ENTRYPOINT` runs. Declare it in the metadata block and give a valid three-part version expression.
 
-// mylibrary.cpp
 ```cpp
 #include <ShardScript.hpp>
 
 using namespace shard;
 
-SHARDLIB_GETMETADATA
+SHARDLIB_GETMETADATA(lib)
 {
-    lib.Name        = L"shard.mylibrary";
-    lib.Description = L"Library that reuses types from shard.collections";
-    lib.Version     = L"1.0.0";
+    lib.Name = L"shard.render";
+    lib.Description = L"Reads and measures points defined by shard.geometry";
+    lib.Version = L"1.0.0";
 
-    static const shard::ShardLibDependencyInfo deps[] =
+    static const ShardLibDependencyInfo dependencies[] =
     {
-        { L"shard.collections", L"0.1.0" }
+        { L"shard.geometry", L"^1.0.0" }
     };
-    lib.Dependencies = deps;
-    lib.DependenciesLength = sizeof(deps) / sizeof(deps[0]);
+
+    lib.Dependencies = dependencies;
+    lib.DependenciesLength = sizeof(dependencies) / sizeof(dependencies[0]);
 }
 ```
 
-  **2. Add lazy cache variables and an `EnsureSymbols` helper.**
+<Warning>
+The version expression is parsed strictly: `MAJOR.MINOR.PATCH` is required, the operator must touch the number (`>=1.0.0`, not `>= 1.0.0`), and `||` and `+build` metadata are not accepted. A malformed expression is rejected as a whole.
+</Warning>
 
-  Store the symbols your callbacks need as static pointers initialized to `nullptr`.
-  Populate them inside a single helper that uses the semantic model&apos;s lookup API. The helper is idempotent:
-  once the cache is populated it returns immediately.
+### 2. Resolve the type and its members through the semantic model
 
-// mylibrary.cpp
+`find_type_by_name` is an instance method on `SemanticModel`; it takes the fully qualified name without a leading separator and returns `StructSymbol*`, or `nullptr`. Once the type is resolved, its `methods`, `fields`, `properties`, `indexators`, `constructors` and `operators` vectors are the public index of its surface.
+
 ```cpp
-// Cache for cross-library symbol lookups.
-static TypeSymbol* g_listType = nullptr;
-static MethodSymbol* g_listAddMethod = nullptr;
-static FieldSymbol* g_listArrayField = nullptr;
-
-static void EnsureSymbols(SymbolTable* table)
+namespace
 {
-    if (g_listType != nullptr)
+    StructSymbol* g_pointType = nullptr;
+    MethodSymbol* g_lengthMethod = nullptr;
+    FieldSymbol* g_xField = nullptr;
+
+    bool ensure_symbols(SemanticModel& model)
+    {
+        if (g_pointType != nullptr)
+        {
+            return (g_lengthMethod != nullptr) and (g_xField != nullptr);
+        }
+
+        g_pointType = model.find_type_by_name(L"geometry.Point");
+        if (g_pointType == nullptr)
+        {
+            return false;
+        }
+
+        for (MethodSymbol* method : g_pointType->methods)
+        {
+            if (method->get_name() == L"Length")
+            {
+                g_lengthMethod = method;
+                break;
+            }
+        }
+
+        g_xField = model.find_field_by_name(g_pointType, L"X");
+
+        return (g_lengthMethod != nullptr) and (g_xField != nullptr);
+    }
+}
+```
+
+<Info title="Why registration time">
+Every symbol lives in the model's arena, so the pointer stays valid for the whole compilation and execution. Resolving inside `SHARDLIB_ENTRYPOINT` also means a missing member is discovered before any ShardScript code can call the library. Lazy re-resolution on every callback is unnecessary when the dependency is declared correctly.
+</Info>
+
+### 3. Register members that use the looked-up type
+
+If the lookup failed, skip registration and return. The consumer then fails at the `using render;` import or at the call site, which points straight at the broken dependency rather than at a null pointer at run time.
+
+```cpp
+namespace
+{
+    void length_of(FuncCallState& state)
+    {
+        ObjectInstance point = state.get_argument(0);
+        if (point.is_null())
+        {
+            state.throw_argument_null(L"point");
+            return;
+        }
+
+        InvokeResult result = state.try_invoke_method(g_lengthMethod, { point });
+        if (!result.is_ok())
+        {
+            state.propagate(result.get_exception());
+            return;
+        }
+
+        state.set_return(result.get_value());
+    }
+
+    void x_coordinate(FuncCallState& state)
+    {
+        ObjectInstance point = state.get_argument(0);
+        if (point.is_null())
+        {
+            state.throw_argument_null(L"point");
+            return;
+        }
+
+        state.set_return_float(point.get_field(g_xField).as_float());
+    }
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SemanticModel& model = context.get_semantic_model();
+    if (!ensure_symbols(model))
     {
         return;
     }
 
-    // Resolve the raw generic definition by fully qualified name.
-    g_listType = SemanticModel::FindTypeByName(table, L"collections.List");
+    SymbolTable& table = model.get_table();
+    StructSymbol* floatType = table.get_float_primitive();
 
-    if (g_listType == nullptr)
-    {
-        return;
-    }
+    SymbolBuilder<NamespaceSymbol> render(context, L"render");
 
-    // Walk the resolved type for the members this library needs.
-    ClassSymbol* listClass = static_cast<ClassSymbol*>(g_listType);
+    render.add_method(L"length_of", floatType, LINK_STATIC)
+        .add_parameter(L"point", g_pointType, ESC_BORROW)
+        .set_callback(&length_of);
 
-    g_listAddMethod = listClass->FindMethod(L"Add");
-    g_listArrayField = listClass->FindField(L"_array");
+    render.add_method(L"x_coordinate", floatType, LINK_STATIC)
+        .add_parameter(L"point", g_pointType, ESC_BORROW)
+        .set_callback(&x_coordinate);
 }
 ```
 
-<Info title="Why lazy lookup matters">
-Static initializers run in an unpredictable order across translation units and shared libraries. A global
-  pointer set during static initialization may be assigned before the dependency&apos;s entry point has
-  registered its symbols, leading to null or stale pointers. Lazy lookup inside
-  `SHARDLIB_ENTRYPOINT` or the first callback guarantees the semantic model is ready.
-</Info>
+`add_parameter` takes the resolved `StructSymbol*` directly, so the parameter type is the dependency's own type: a ShardScript `Point` value is accepted by the call site with no conversion. `try_invoke_method` returns an `InvokeResult`; check `is_ok()` and re-raise the exception with `state.propagate` so the managed caller sees the original fault.
 
-  **3. Call `EnsureSymbols` from your entry point.**
+### 4. Look up at call time when the name is data
 
-  The entry point receives a `SymbolRegistrationContext` that exposes the semantic model.
-  Seed the cache there if any symbol is needed during registration itself, such as when you register a method
-  whose return type comes from the other library.
+The same instance method is available from a running handler through `FuncCallState::get_vm().get_model()`. Use that path only when the type name itself comes from an argument, such as a registry-style API.
 
-// mylibrary.cpp
 ```cpp
-SHARDLIB_ENTRYPOINT
+void type_exists(FuncCallState& state)
 {
-    SymbolBuilder<NamespaceSymbol> myNamespace(context, L"mylibrary");
+    std::wstring_view name = state.get_string_argument(0);
+    SemanticModel& model = state.get_vm().get_model();
 
-    // The semantic model table is available from the registration context.
-    EnsureSymbols(context.GetSemanticModel().Table.get());
-
-    // Register a method whose callback will use the cached symbols.
-    myNamespace.AddClass(L"MyType", ACS_PUBLIC, LINK_STATIC, [](SymbolBuilder<ClassSymbol> type)
-    {
-        type.AddMethod(L"AppendAndCount", TYPE_INT, LINK_STATIC)
-            .AddParameter(L"list", TYPE_OBJECT)
-            .AddParameter(L"value", TYPE_INT)
-            .SetCallback(&MyLibrary_AppendAndCount);
-    });
+    StructSymbol* found = model.find_type_by_name(name);
+    state.set_return_boolean(found != nullptr);
 }
 ```
 
-  **4. Guard every callback that depends on looked-up symbols.**
+A runtime lookup returns whatever is registered at that moment, so keep the name well formed and guard the null result. Register `type_exists` like any other static handler when the library exposes it.
 
-  Callbacks can run before or after your entry point, and the runtime may invoke them on different code paths.
-  Call `EnsureSymbols` at the start of each callback and fail gracefully if a symbol is
-  still missing.
+### 5. Call the library from ShardScript
 
-// callbacks.cpp
-```cpp
-ObjectInstance* MyLibrary_AppendAndCount(const CallState& context)
-{
-    SymbolTable* table = context.Program->SemanticModel.Table.get();
-    EnsureSymbols(table);
+The consumer imports both namespaces; the loader resolves the dependency chain from the metadata.
 
-    if (g_listType == nullptr || g_listAddMethod == nullptr || g_listArrayField == nullptr)
-    {
-        // The dependency is declared, so this should not happen once load order is enforced.
-        // Throwing lets the runtime surface a ShardScript exception.
-        throw std::runtime_error("Could not resolve collections.List symbols");
-    }
-
-    ObjectInstance* list = context.Args[0];
-    ObjectInstance* value = context.Args[1];
-
-    // Read the internal array to obtain the current length before adding.
-    ObjectInstance* array = list->GetField(g_listArrayField->SlotIndex);
-    std::size_t lengthBefore = 0;
-    if (array != nullptr && array != GarbageCollector::NullInstance)
-    {
-        lengthBefore = array->GetArrayLength();
-    }
-
-    // Call the dependency's Add method through the runtime invocation helper.
-    // Keeping a direct pointer to the method avoids a second name lookup on every call.
-    // InvokeMethod expects a raw ObjectInstance** array and a count.
-    std::array<ObjectInstance*, 2> addArgs = { list, value };
-    context.Runtimer.InvokeMethod(g_listAddMethod, addArgs.data(), addArgs.size());
-
-    // Return the new element count.
-    std::int64_t newLength = static_cast<std::int64_t>(lengthBefore + 1);
-    return context.Collector.FromValue(newLength);
-}
-```
-
-<Info>
-The `EnsureSymbols` call inside the callback accepts the program&apos;s semantic model.
-  This is the same lookup surface used during registration, so the cache stays valid across compile-time and
-  runtime phases.
-</Info>
-
-  **5. Consume the library from ShardScript.**
-
-  The consumer imports both namespaces and lets the runtime resolve the dependency chain through the metadata
-  declarations.
-
-// app.shard
 ```csharp
 using stdio;
-using collections;
-using mylibrary;
+using geometry;
+using render;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    numbers: List<int> = new List<int>();
-    count: int = MyType.AppendAndCount(numbers, 10);
-    println("Count: " + count);
+    point: Point = new Point(3.0, 4.0);
+
+    length: float = render.length_of(point);
+    x: float = render.x_coordinate(point);
+
+    println(length);
+    println(x);
 }
 ```
 
 ## Verification
 
-  Build your shared library and run the ShardScript program with the `-l` flag for both
-  libraries.
+Build both shared libraries and run the program with one `--library` argument per library. On Windows use the `.dll` names, on Linux `.so`, on macOS `.dylib`.
 
 ```bash
 # Windows
-shard app.shard -l build/mylibrary.dll -l "\${SHARDSCRIPT_ROOT}/bin/system/collections.dll"
+shard app.shard -l build/geometry.dll -l build/render.dll
 
 # Linux
-shard app.shard -l build/libmylibrary.so -l "\${SHARDSCRIPT_ROOT}/bin/system/libcollections.so"
+shard app.shard -l build/libgeometry.so -l build/librender.so
 
 # macOS
-shard app.shard -l build/libmylibrary.dylib -l "\${SHARDSCRIPT_ROOT}/bin/system/libcollections.dylib"
+shard app.shard -l build/libgeometry.dylib -l build/librender.dylib
 ```
 
-  Expected output:
+Expected output:
 
 ```text
-Count: 1
+5
+3
 ```
 
 <Tip title="Success criteria">
-If the program prints `Count: 1` without exceptions, the lazy lookup succeeded, the
-  cached `List` symbol is valid, and the callback invoked the dependency method
-  correctly.
+`length_of` resolving to `5` proves the type lookup, the cached `Length` method and the nested invocation all work. `x_coordinate` resolving to `3` proves the field lookup and `get_field(FieldSymbol*)` address the dependency's layout correctly.
 </Tip>
 
 ## Troubleshooting
 
-  - ** `SemanticModel::FindTypeByName` returns `nullptr` **  — Verify the fully qualified name matches the dependency&apos;s registration name, including namespace nesting. Confirm the dependency library is loaded and declared in `SHARDLIB_GETMETADATA`.
-  - **Method callback is never called** — Ensure  `.SetCallback(...)` was called on the method builder and that the parameter count and types match the ShardScript call site.
-  - **Crash on first use of a cached symbol** — Do not assign the cache during static initialization. Populate it inside `EnsureSymbols`, which runs after the runtime has loaded and registered the dependency.
-  - **Null reference when accessing a field** — Check that the field symbol was found successfully and that `SlotIndex` is being used on the correct instance type. Fields belong to the type that registered them.
-  - **Dependency library not loaded** — The runtime loads libraries in dependency order only when the dependency is declared. Double-check the name and version in  `SHARDLIB_GETMETADATA`.
+- **`find_type_by_name` returns `nullptr`**. The name must match registration exactly, including the namespace: `geometry.Point`, not `Point` or `shard.geometry.Point`. Check the dependency's `lib.Name` and the namespace it registers.
+- **The dependency is loaded but the lookup still fails**. Confirm the `ShardLibDependencyInfo` entry exists and its version expression is valid. Without a declared dependency the loader has no reason to order `shard.geometry` before `shard.render`.
+- **The consumer cannot find `render` at all**. Registration returned early because a symbol was missing. Inspect the dependency's surface rather than adding a lazy fallback: a missing `Length` or `X` is a version mismatch.
+- **Member lookup finds nothing**. There is no `FindMethod` or `FindField` on `StructSymbol`. Iterate `methods`, `fields`, `properties`, `indexators`, `constructors` or `operators`, or call `SemanticModel::find_field_by_name`.
+- **A generic type is needed**. Resolve the unconstructed declaration, then build the concrete type with `SymbolTable::find_or_create_generic_type`. Native handlers are not generic instantiations; inspect `ObjectInstance::get_concrete_shape()` for the type arguments of a value.
+- **Access violation when reading a field**. The `FieldSymbol*` must belong to the instance's own type. A symbol declared on another type, even with the same field name, addresses the wrong slot.
 
 ## See also
 
-  - `library-building/inter-library-dependencies` — declaring and using library dependencies.
-  - `library-building/generic-types-and-type-parameters` — constructing generic types at runtime.
-  - `library-building/invoking-generic-methods` — calling methods that require generic type arguments from native callbacks.
-  - `library-building/working-with-objects` — working with looked-up instances.
-  - `library-building/shardlib-entrypoint` — entry point registration.
+- [Inter-Library Dependencies](/library-building/how-to/inter-library-dependencies): metadata, load order and version expressions.
+- [Working with Objects](/library-building/how-to/working-with-objects): `FieldView`, `try_invoke_method` and concrete shapes.
+- [Generic Types and Type Parameters](/library-building/how-to/generic-types-and-type-parameters): constructed generic types from native code.
+- [`FuncCallState`](/library-building/reference/func-call-state): argument access, invocation and fault propagation.
+- [`StructSymbol` builder](/library-building/reference/struct-symbol-builder): how the dependency registers its surface.
+- [Native Library Overview](/library-building/concepts/native-library-overview): the registration and loading contract.

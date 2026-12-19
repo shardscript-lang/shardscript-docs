@@ -1,21 +1,22 @@
 ---
 title: Runtime Architecture
-description: How a ShardScript program is compiled to bytecode, and how the compiler, stack virtual machine, and libuv event loop cooperate at run time.
+description: How a ShardScript program is compiled to bytecode, and how the compiler, stack virtual machine, and event loop cooperate at run time.
 ---
 
 ## Summary
 
-ShardScript is **compiled**, never interpreted from source: the text is transformed ahead of time
-into a compact bytecode that runs on a custom stack-based virtual machine. Memory is managed by a
-non-moving slab allocator with **deferred reference counting**, and concurrency is provided by a
-**single-threaded event loop** built on libuv. Three engines cooperate — the compiler, the virtual
-machine, and the event loop — and this article explains how they fit together. Each engine has its
-own deep dive in the Implementation Details section.
+ShardScript compiles source ahead of time and does not interpret it from source: the text becomes a
+compact bytecode that runs on a custom stack-based virtual machine. Memory is managed
+automatically. Object addresses stay fixed, and reference-shaped values are reclaimed when no
+reference to them remains. Concurrency is provided by a single-threaded event loop built on libuv.
+Three engines cooperate: the compiler, the virtual machine, and the event loop. This article
+explains how they fit together; each engine has its own deep dive in the Implementation Details
+section.
 
 <Info title="Deep dives">
 This page is an overview. For expanded coverage of each engine, see
 [Compiler Pipeline](/implementation-details/compiler-pipeline),
-[Bytecode and OpCodes](/implementation-details/bytecode),
+[Bytecode](/implementation-details/bytecode),
 [Virtual Machine Internals](/implementation-details/virtual-machine), and
 [Event Loop and libuv](/implementation-details/event-loop).
 </Info>
@@ -27,204 +28,148 @@ interpreter is simple to build but pays for parsing on every run and exposes typ
 the offending line executes. A full language runtime that compiles to native code or runs on a JIT
 delivers speed but is heavy to embed, hard to sandbox, and slow to start.
 
-ShardScript targets the middle. It pays the compilation cost **once, ahead of time** and runs a
+ShardScript targets the middle. It pays the compilation cost once, up front, and runs a
 small bytecode image, so a program that compiles is guaranteed to be well-typed before it touches
 the machine. That contract shapes the runtime in three ways:
 
 - **Compilation is where correctness is decided.** Name resolution, type checking, nullability, and
-  exception-effect checking all finish before the virtual machine runs a single instruction.
+  exception-effect checking all finish before the program runs.
 - **Concurrency must not cost an OS thread per task.** All asynchronous work is multiplexed onto one
   event loop, so thousands of pending timers or sockets share one thread.
-- **Memory must be cheap to hand to native libraries.** A non-moving collector keeps object
-  addresses stable, which is what makes it safe for a C++ library to hold a pointer to a live
-  object across calls.
+- **Memory must be cheap to hand to native libraries.** The collector does not move an object, which
+  is what makes it safe for a C++ library to hold a pointer to a live object across calls.
 
 ## How it works
 
 ### From source to program image
 
-Every program passes through the same fixed pipeline. `CompilationContext` owns the stages and
-threads three pieces of state through them: a `DiagnosticsContext` that collects every error, a
-`SemanticModel` (resolved symbols and types), and a `PragmaticModel` (placement, shapes, and
-frame layouts).
+Every program passes through the same fixed pipeline:
 
 ```text
 Source text
     |
     v
-1. LexicalAnalyzer        -> tokens
-2. SourceParser           -> SyntaxTree of TranslationUnitSyntax nodes
-3. SemanticAnalyzer       -> SemanticModel (5 passes)
-4. PragmaticAnalyzer      -> PragmaticModel
-5. ByteCodeEmitter        -> VirtualProgramImage
+1. Lexing            -> tokens
+2. Parsing           -> syntax tree
+3. Semantic analysis -> resolved names, types, nullability, exception effects
+4. Code generation   -> bytecode
     |
     v
-ApplicationDomain  =  VirtualProgramImage  +  VirtualMachine  +  EventLoop  +  GarbageCollector
-    |
-    v
-VirtualMachine::run()     -> executes the entry point
+Run the entry point (Main)
 ```
 
-The API mirrors this sequence: `parse_file` or `parse_source`, then `analyze_tree`, then
-`emit_program`, then `compile`, which returns a ready-to-run `ApplicationDomain`. The host runs it
-with `domain->get_virtual_machine().run()`.
+The lexer turns text into tokens and recognises the richer literal forms: hexadecimal, binary,
+and decimal base prefixes (`0x`, `0b`, `0d`), backtick digit separators, and binary volume suffixes
+where `kB`, `mB`, `gB`, `tB`, and `pB` mean `1 << 10` through `1 << 50`. The parser is a
+hand-written recursive-descent parser that builds a syntax tree, pure structure with no meaning
+attached yet.
 
-The **lexer** (`LexicalAnalyzer`) turns text into a token stream, recognising the richer literal
-forms: hexadecimal, binary, and decimal base prefixes (`0x`, `0b`, `0d`), backtick digit separators,
-and binary volume suffixes where `kB`, `mB`, `gB`, `tB`, and `pB` mean `1 << 10` through `1 << 50`.
-The **parser** (`SourceParser`) is a hand-written recursive-descent parser that builds a `SyntaxTree`
-of `TranslationUnitSyntax` nodes — pure structure, with no meaning attached yet.
+The host API mirrors this sequence: `parse_file` or `parse_source` reads source into a syntax tree,
+`analyze_tree` checks it and resolves names and types, `emit_program` generates bytecode, and
+`compile` returns a ready-to-run `ApplicationDomain`. Call
+`domain->get_virtual_machine().run()` to execute the entry point. Each stage is described in
+detail in [Compiler Pipeline](/implementation-details/compiler-pipeline).
 
-### The five semantic passes
+### What the compiler checks
 
-`SemanticAnalyzer::analyze` runs five ordered passes, each building on the last:
+Semantic analysis verifies the program in order, before any bytecode is generated:
 
-| Pass | Component | Responsibility |
-| --- | --- | --- |
-| 1. Declarations | `DeclarationCollector` | Register every declared type, method, field, and parameter into the symbol table. |
-| 2. Type binding | `TypeBinder` | Resolve type references, generics, and implemented interfaces to symbols. |
-| 3. Expression binding | `ExpressionBinder` | Bind each expression to its symbol and type; resolve overloads and member access. |
-| 4. Effects | `ControlFlowAnalyzer` | Check control flow and exception effects; an unhandled throwing call is a **compile error**. |
-| 5. Nullability | `NullableFlowAnalyzer` | Flow-sensitive null narrowing over locals, parameters, and member paths. |
+| Check | What it guarantees |
+| --- | --- |
+| Declarations | Every declared type, method, field, and parameter is known before it is used. |
+| Types | Type references, generics, and implemented interfaces resolve to real types. |
+| Expressions | Every expression has a type; overloads and member access are resolved. |
+| Control flow and effects | Every call that may throw is handled with `try` or a `catch`; an unhandled throwing call is a **compile error**. |
+| Nullability | Nullable values are narrowed by flow-sensitive rules over locals, parameters, and member paths. |
 
-The output is a fully resolved `SemanticModel`: a typed symbol table, a scope tree, and the
-assigned types of every expression. Any type error, unknown name, or invalid operation becomes a
-compile-time diagnostic and halts compilation. If the earlier passes report errors, the nullability
-pass is skipped.
+Any type error, unknown name, or invalid operation becomes a compile-time diagnostic and stops
+compilation. If an earlier check reports errors, the nullability check is skipped.
 
-### The pragmatic phase
+### Preparing the program for execution
 
-A second analyzer, `PragmaticAnalyzer`, runs after semantic analysis and settles everything the
-runtime needs to read instead of recomputing. It has four steps:
+With names and types resolved, code generation settles everything the running program can know
+ahead of time:
 
-1. **Interface slots.** Every virtual member of every interface (including host-provided ones, which
-   appear only in the root namespace) is assigned a stable vtable slot. The emitter encodes the slot
-   and each type's shape carries the resolved implementation.
-2. **`SinkAnalyzer`.** Infers, per method, how its receivers, parameters, and result may be retained,
-   producing a `SinkSummary` that call sites substitute.
-3. **`PlacementAnalyzer`.** Decides where each local and each construction site lives on a monotone
-   lattice: `Stack` (the frame's own locals region), `ReturnSlot` (the caller's return buffer, a form
-   of return-value optimization), or `Heap` (allocated by the collector). Non-escaping objects are
-   stack-placed or return-slot-placed transparently.
-4. **`LayoutGenerator`.** Produces the `PragmaticModel`: a `FrameLayout` per method (slot counts,
-   shapes, locals-region bytes, maximum eval depth) and a `TypeShape` per instantiated type (payload
-   layout and vtable). Native libraries state a raw C layout through
-   `PragmaticModel::declare_native_layout`.
+- **Interface calls.** A call through an interface is wired to the implementing method, so the call
+  needs no lookup at run time.
+- **Retention.** Whether a function may keep a reference it is given is worked out per function and
+  applied at call sites. This is what lets native libraries declare their escape contracts; see
+  [Sink and escape contracts](/library-building/reference/sink-and-escape-contracts).
+- **Placement.** An object that cannot outlive the call that creates it may be kept with the call
+  instead of being allocated; everything else is allocated normally. Script code cannot observe the
+  difference, and authors do not name a memory strategy.
+- **Layouts.** Each type gets a field layout and each function the storage sizes it needs. Native
+  libraries describe their own C layout; see
+  [Native Library Overview](/library-building/concepts/native-library-overview).
 
 ### Bytecode and the instruction set
 
-`ByteCodeEmitter` walks the syntax tree once more and, using the `PragmaticModel`, emits the
-`VirtualProgramImage`: a data section, a text section, an entry point, and an indexed table of string
-literals. Each literal is interned once at run time and reused.
+Code generation writes a compact program image: a data section, a code section, an entry point, and
+a table of string literals. Each string literal is stored once and reused. The entry point is the
+unique `Main` function that takes no parameters and is not `async`.
 
-An instruction is a 16-bit `OpCode` followed by zero or more inline operands. Operands are immediate
-values, 16-bit slot indices, 8-byte absolute byte offsets for jumps, an index into the string-literal
-table, or a resolved symbol pointer. The instruction groups are:
+Instructions are compact and most operands are small, so a typical operation reads and writes only
+the values it needs. The full instruction set, operand encoding, and program image are described in
+[Bytecode](/implementation-details/bytecode).
 
-| Group | Opcodes |
-| --- | --- |
-| Constants | `LOADCONST_NULL`, `LOADCONST_BOOLEAN`, `LOADCONST_INTEGER8`, `LOADCONST_INTEGER64`, `LOADCONST_NATIVE_INTEGER`, `LOADCONST_RATIONAL64`, `LOADCONST_CHAR`, `LOADCONST_STRING` |
-| Locals and args | `LOAD_LOCAL`, `STORE_LOCAL`, `LOAD_ARG`, `STORE_ARG`, `LOAD_SLOT_ADDR`, `DUP`, `POP` |
-| Arithmetic | `MATH_ADDITION`, `MATH_SUBTRACT`, `MATH_MULTIPLY`, `MATH_DIVISION`, `MATH_MODULO`, `MATH_POWER`, `MATH_NEGATIVE`, `MATH_SHL`, `MATH_SHR`, `MATH_OR`, `MATH_AND` |
-| Comparison and logic | `COMPARE_EQUAL`, `COMPARE_NOTEQUAL`, `COMPARE_LESS`, `COMPARE_LESS_OR_EQUAL`, `COMPARE_GREATER`, `COMPARE_GREATER_OR_EQUAL`, `LOGICAL_NOT`, `LOGICAL_AND`, `LOGICAL_OR` |
-| Control flow | `JUMP`, `JUMP_TRUE`, `JUMP_FALSE`, `JUMP_NULL`, `JUMP_TABLE`, `RETURN`, `THROW`, `NOP`, `HALT` |
-| Calls | `CALLMETHODSYMBOL`, `CALLDELEGATE`, `CALL_METHOD_INTO`, `RETURN_PLACED` |
-| Objects and fields | `ALLOC_HEAP`, `NEWDELEGATE`, `LOADFIELD`, `STOREFIELD`, `SET_FIELD_SCALAR`, `INIT_FIELD_PTR`, `SET_FIELD_NULL`, `SET_FIELD_PTR`, `LOADSTATICFIELD`, `STORESTATICFIELD`, `LOADENUMFIELD`, `FINALIZE` |
-| Types and casts | `ISINSTANCE`, `CAST`, `CAST_AS`, `CASTPRIMITIVE`, `LOAD_TYPEARGUMENT` |
-| Arrays and ranges | `NEWARRAY`, `NEWARRAY_DYNAMIC`, `LOADARRAYELEMENT`, `STOREARRAYELEMENT`, `ARRAYLENGTH`, `CREATERANGE` |
-| Exceptions and defer | `ENTER_TRY`, `LEAVE_TRY`, `RETHROW`, `END_CATCH`, `LOAD_CURRENT_EXCEPTION`, `STORE_CURRENT_EXCEPTION`, `DEFER`, `DEFER_BREAK`, `DEFER_DRAIN` |
-| Nullability | `IS_NOT_NULL`, `ASSERT_NONNULL` |
-| Async | `AWAIT` |
+The disassembler behind `shard -d` / `--decompiled` prints each function's bytecode with readable
+mnemonics, string literals as `literal[N]`, and calls with their return location as `[ret N]`. See
+[The shard CLI and Interactive Console](/getting-started/cli-and-repl).
 
-`CALLMETHODSYMBOL` carries three operands: the method symbol, a vtable slot (or a sentinel meaning a
-statically bound call), and a caller slot for the return storage (or a sentinel for void). Interface
-dispatch is therefore the same opcode as a static call, distinguished only by the slot. The
-specialized field writes (`SET_FIELD_SCALAR`, `INIT_FIELD_PTR`, `SET_FIELD_NULL`, `SET_FIELD_PTR`)
-exist so the dispatcher runs the exact reference-counting write barrier the emitter proved necessary,
-instead of the generic probe `STOREFIELD` would repeat.
+### Calls and the stack
 
-The interpreter's `-d` / `--decompiled` flag runs the disassembler, which prints each method's
-bytecode with friendly mnemonics (`ldc.i8`, `ldstr`, `jmpf`, `call`, `alloc_heap`, `finalize`,
-`await`, and so on), string literals as `literal[N]`, field slots as `slot_N`, and calls with their
-return slot as `[ret N]`.
+Execution is performed by the virtual machine, a stack machine. Every active call has its own
+storage for its arguments, its locals, and its return value. Calling a function sets up that
+storage and hands over the arguments; returning passes the result back to the caller and releases
+the storage. Locals are indexed, so reading or writing a local in the current call is cheap.
 
-### Frames and the evaluation stack
+Each call also tracks the exception handlers and `defer` expressions active in its scope, so
+`catch` and `defer` run correctly when the function exits with an exception or a `return`. How
+calls, operands, and the execution loop are laid out is covered in
+[Virtual Machine Internals](/implementation-details/virtual-machine).
 
-Execution is performed by the `VirtualMachine`, a stack machine. Before bytecode was emitted, the
-emitter names a single entry point: the unique `Main` that is statically linked, takes no parameters,
-and is not `async`. `run()` invokes it.
+### Memory: automatic reclamation
 
-Every active call is a `CallStackFrame` carved from a `FrameBlockPool` — free lists of frame blocks,
-one per size class, so a call and its locals come from recycled storage rather than the heap. A frame
-holds:
+Primitive values are stored inline in variables; only reference-shaped values (struct instances,
+arrays, strings, delegates) are allocated as objects. An object's address stays the same for its
+whole lifetime. That is what makes it safe for a native library to hold a pointer to
+a live object while it follows the pinning rules; see
+[Scoped pin and pin batches](/library-building/reference/scoped-pin).
 
-- **Evaluation stack** — a flat, fixed-stride byte region. The region reserves one 16-byte
-  `ObjectHeader` per entry, so an entry's header *is* the header of the value it holds. Entries are
-  frame storage, tagged `STACK_PINNED`, and are never reference counted.
-- **Locals and arguments** — slot-indexed regions following the `FrameLayout` the pragmatic phase
-  produced.
-- **Return storage** — the return shape, the destination entry the caller provided, and a return-slot
-  handle for the frame's own result.
-- **Exception-handler records** — each records a handler offset and the stack depths to restore.
-- **Defer stack** — the deferred expressions registered in scope.
-- **Async state** — a byte pointer to any hoisted suspension state, an awaited-state pointer, a
-  pending-children counter, and a runnable flag.
+Reclamation is automatic and reference-counted:
 
-The fetch–decode–execute loop lives in `execute_frame`, which decodes an opcode into a
-`ByteCodeDecoder` and dispatches it through `process_code` — one large `switch` over the `OpCode`
-enum. Calls push a new frame and transfer arguments; `RETURN` pops it, leaving the return value on
-the caller's evaluation stack or copying it into the caller-provided buffer. `CALL_METHOD_INTO` and
-`RETURN_PLACED` are the tail-call form that writes the result straight into a caller slot.
+- **A reference keeps its target alive.** A local, a field, an array element, a captured value, a
+  suspended task, and a static field all keep their targets alive; a `weak` field does not.
+- **Release is prompt but not exact.** Most objects are reclaimed as soon as the last reference
+  goes away; a freshly created object, or one a running function still names, may wait for a later
+  check. Reclamation work is spread across allocations rather than done as one long pause.
+- **Strong reference cycles leak.** Reclamation is counting, not tracing, so two objects that
+  strongly reference each other keep each other alive for the rest of the process. Break the cycle
+  with a `weak` field.
 
-### Memory: deferred reference counting
+See [Garbage Collection](/syntax/resource-management/garbage-collection) and
+[drop and weak](/syntax/resource-management/drop-and-weak).
 
-Primitive values are stored inline; only reference-shaped objects are allocated, and every one
-begins with a 16-byte `ObjectHeader`. The header carries a type-shape pointer, a 24-bit reference
-count, and flag bits including `YOUNG`, `LISTED_IN_ZCT`, `FINALIZED`, `MARKED`, `ENTRY_TAG`, and
-`STACK_PINNED`, followed by the payload size.
+### Concurrency: the single-threaded event loop
 
-Object storage comes from a non-moving `SlabAllocator` backed by mimalloc and organised as size
-classes, so reclamation never moves an object — an address handed to native code stays valid for the
-object's whole life. Reference counting is **deferred**: releasing a reference recycles the object
-on the spot only when nothing still reaches it; otherwise the pointer is queued in the collector's
-zero count table (`m_zeroCountTable`). A pass calls `reconcile()`, which scans the frame slots of
-every active frame as roots, decides which queued entries are truly unreachable, sweeps them, clears
-the slots that pointed at reclaimed targets (`m_weakSlots`), and runs `drop` finalizers. Objects born
-since the last pass sit in `m_youngTable` and get one full pass of grace before they become candidates.
+Concurrency is cooperative and single-threaded. One event loop, built on libuv, multiplexes all
+in-flight asynchronous work: timers, socket and file operations, and other asynchronous resources
+that native libraries supply. There is one thread, and only one piece of managed code runs at a
+time; script code yields only at an `await`.
 
-Two consequences are worth stating plainly:
+`Task.Delay(ms)` is the canonical path. It schedules a one-shot timer on the loop; when the timer
+fires, the task settles and any code awaiting it is ready to resume.
 
-- **Frame-resident value slots and eval entries are `STACK_PINNED` and never counted.** The write
-  barriers the emitter chooses (`SET_FIELD_PTR` and friends) only bump counts for heap-to-heap
-  pointers.
-- **Strong reference cycles leak.** The collector is reference counting, not tracing; a cycle keeps
-  its members alive. Break a cycle with a `weak` field. See
-  [Garbage Collection](/syntax/resource-management/garbage-collection) and
-  [drop and weak](/syntax/resource-management/drop-and-weak).
+Awaiting has no compiler-generated state machine. An `async func` declares its unwrapped result
+type: `async func Double(x: int) -> int` gives callers a `Task<int>`, and the callers receive that
+task. When an `async func` reaches `await` on a task that has not settled, it suspends there with
+its locals intact and yields to the event loop. An ordinary (non-async) function that reaches
+`await`, including `Main`, runs the event loop until the task settles and then continues with the
+result.
 
-### Concurrency: the libuv event loop
-
-Concurrency is cooperative and single-threaded. A single `EventLoop` — a thin wrapper around a libuv
-`uv_loop_t`, hidden behind a PIMPL so `uv.h` never leaks into the public headers — multiplexes all
-in-flight asynchronous work. `AsyncRuntime` owns this loop together with the task table, a runnable
-queue of suspended frames, a queue of pending continuations, and the native async resources libraries
-hand over. `VirtualMachine::pump_async_once` drains them in order: runnable frames first, then
-pending continuations, then one loop iteration.
-
-`Task.Delay(ms)` is the canonical path. It calls `AsyncRuntime::delay`, which schedules a one-shot
-timer on the loop through `EventLoop::schedule_timer`; when the timer fires it completes the task's
-state, which makes any frame waiting on it runnable.
-
-Awaiting has no compiler-generated state machine. An `async func` declares its **unwrapped** result
-type — `async func Double(x: int) -> int` gives callers a `Task<int>` — and the callers receive that
-task. When an async frame reaches `await`, the `AWAIT` opcode suspends the live `CallStackFrame`
-directly: the frame is set aside with its locals intact and control returns to the loop. A synchronous
-frame that reaches `await` (including `Main`) instead pumps the loop with `wait_for_task` until the
-task settles.
-
-Unawaited child tasks follow **structured concurrency**. When an async frame returns, the runtime
-awaits any children it started (`wait_for_children`); an unobserved fault is rethrown on frame exit,
-and children are abandoned when the frame unwinds with an exception (`abandon_children`).
+Unawaited child tasks follow **structured concurrency**. When an async function returns, it waits
+for any child tasks it started; a fault in an unobserved child is rethrown when the parent
+finishes, and children are abandoned when the parent exits with an exception.
 
 ```csharp
 using stdio;
@@ -242,35 +187,37 @@ func Main() -> void
 }
 ```
 
-`Main` is synchronous, so `await` pumps the loop until `Double` completes and hands back the `int` it
-returned, not the `Task<int>`.
+`Main` is synchronous, so `await` runs the event loop until `Double` completes and hands back the
+`int` it returned, not the `Task<int>`.
 
 ## Key ideas
 
-- **Compile once, run bytecode.** Lexing, parsing, semantic analysis, the pragmatic phase, and
-  emission all finish before the machine runs; a program with a type error never reaches the VM.
+- **Compile once, run bytecode.** Lexing, parsing, checking, and code generation all finish before
+  the machine runs; a program with a type error does not run.
 - **Correctness is settled at compile time.** Unhandled throwing calls are compile errors; exception
-  effects and nullability are checked by dedicated passes.
-- **Placement is decided statically.** The pragmatic phase proves where objects live, so most
-  non-escaping objects never touch the heap.
-- **The machine is a stack machine with frame storage.** Operands live in a fixed-stride eval region;
-  locals sit in slot-indexed regions; frames are recycled from a pool.
-- **Memory is non-moving deferred reference counting.** Object addresses are stable, reclamation is
-  scheduled rather than immediate, and strong cycles leak by design.
-- **One thread runs everything.** Timers and I/O are multiplexed by libuv; async frames suspend.
+  effects and nullability are checked before execution.
+- **Placement is decided by the compiler.** Values that cannot escape the call that creates them
+  may stay in the call's storage, and the program behaves the same either way.
+- **Calls are stack-based.** Each call has its own arguments, locals, and return value; returning
+  releases that storage.
+- **Memory is reference-counted and non-moving.** Object addresses are stable, reclamation is
+  automatic, and strong cycles leak by design.
+- **One thread runs all asynchronous work.** Timers and I/O are multiplexed by the event loop; an
+  `await` suspends only the awaiting function.
 
 ## When to use / When not to use
 
 Read this page and the Implementation Details deep dives when you need the runtime's behaviour to be
 predictable:
 
-- You are **hosting** ShardScript and want to know what `compile()` returns and what `run()` does.
-- You are writing or sizing a **native library** and need to know that heap objects do not move, that
-  references into them are counted, and that frame slots are pinned. See
+- You are hosting ShardScript and want to know what `compile()` returns and what `run()` does.
+- You are writing or sizing a native library and need to know why object addresses stay fixed, how
+  references you hold must be pinned, and how retention contracts work. See
   [Native Library Overview](/library-building/concepts/native-library-overview) and
   [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules).
-- You are designing **asynchronous** code and need to know that `await` suspends a frame rather than
-  blocking a thread, and that unawaited children are awaited on frame exit.
+- You are designing asynchronous code and need to know that `await` suspends the awaiting
+  function rather than blocking a thread, and that unawaited children settle before their parent
+  returns.
 
 You do not need this page to write ordinary script logic: the
 [Syntax](/syntax/fundamentals/variables-and-types) section covers the language itself, and
@@ -278,8 +225,8 @@ You do not need this page to write ordinary script logic: the
 details.
 
 <Note>
-The framework libraries that build on this runtime — collections, `linq`, `streams`, filesystem, and
-networking — are not documented yet. `print` and `println` used in the example above come from the
+The framework libraries that build on this runtime (collections, `linq`, `streams`, filesystem, and
+networking) are not documented yet. `print` and `println` used in the example above come from the
 host-embedded `stdio`, not from a framework library.
 </Note>
 
@@ -287,23 +234,23 @@ host-embedded `stdio`, not from a framework library.
 
 <CardGroup cols={2}>
   <Card title="Compiler Pipeline" href="/implementation-details/compiler-pipeline">
-    A detailed walkthrough of each compiler stage, including the five semantic passes and the
-    pragmatic phase.
+    A detailed walkthrough of each compiler stage, including the semantic checks and code
+    generation.
   </Card>
-  <Card title="Bytecode and OpCodes" href="/implementation-details/bytecode">
-    The full instruction set, operand encoding, and the program image the emitter produces.
+  <Card title="Bytecode" href="/implementation-details/bytecode">
+    The instruction set, operand encoding, and the program image the compiler produces.
   </Card>
   <Card title="Virtual Machine Internals" href="/implementation-details/virtual-machine">
-    How frames, the evaluation stack, and the dispatch loop execute bytecode.
+    How calls, the evaluation stack, and the execution loop run bytecode.
   </Card>
   <Card title="Event Loop and libuv" href="/implementation-details/event-loop">
     How async work is scheduled, suspended, and resumed on the single loop thread.
   </Card>
   <Card title="Garbage Collection" href="/syntax/resource-management/garbage-collection">
-    Deferred reference counting, the slab allocator, and why strong cycles leak.
+    Automatic reclamation, why objects never move, and why strong cycles leak.
   </Card>
   <Card title="Exceptions" href="/syntax/control-flow/exceptions">
-    Compile-checked exception effects and how runtime errors move through the VM.
+    Compile-checked exception effects and how errors propagate.
   </Card>
   <Card title="ShardScript Philosophy" href="/getting-started/philosophy">
     The design goals behind the compiler, virtual machine, and event loop.

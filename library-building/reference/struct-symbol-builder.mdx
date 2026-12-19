@@ -1,410 +1,371 @@
 ---
 title: StructSymbol Builder
+description: Reference for SymbolBuilder<StructSymbol> — registering ShardScript structs with fields, constructors, methods, properties, indexers, operators, delegates, type parameters, and interfaces.
 ---
 
 ## Summary
 
-  The `SymbolBuilder<StructSymbol>` specialization registers a ShardScript
-  **value type** into the compiler&apos;s semantic model. It exposes a fluent API for declaring
-  fields, constructors, methods, properties, indexers, operators, type parameters, and implemented interfaces
-  on a struct. Unlike classes, structs are allocated inline and copied by value, so callbacks that return or
-  mutate them must follow the value-type contract.
+`SymbolBuilder<StructSymbol>` registers a ShardScript struct in the semantic model. Struct is the only user-defined type kind in v0.7: there is no `ClassSymbol`, no `add_class`, and no struct inheritance. The builder creates the type and then attaches fields, constructors, methods, properties, indexers, operators, nested delegates, generic type parameters, and implemented interfaces through `snake_case` methods. Every method returns another builder; symbol pointers are obtained with `get()`.
 
 ## Syntax
 
-  A struct is declared from a namespace builder with an accessibility level, a linking mode, and a registration
-  callback. Inside the callback you attach members through the `SymbolBuilder<StructSymbol>`
-  instance.
+A struct is normally created from a namespace builder. It can also be wrapped around an existing `StructSymbol` or constructed directly from the symbol table.
 
-// geometry.shard.cpp
+```cpp
+// <shard/semantic/SymbolBuilder.hpp>
+template<>
+class SHARD_API SymbolBuilder<StructSymbol> : public SymbolBuilderBase<StructSymbol>
+{
+public:
+    SymbolBuilder(CompilationContext& context, StructSymbol* symbol);
+    SymbolBuilder(CompilationContext& context, std::wstring_view name, SyntaxSymbol* parent);
+    SymbolBuilder(SymbolTable& table, StructSymbol* symbol);
+    SymbolBuilder(SymbolTable& table, std::wstring_view name, SyntaxSymbol* parent);
+
+    SymbolBuilder<ConstructorSymbol> add_constructor(SymbolAccesibility access = ACS_PUBLIC);
+
+    SymbolBuilder<MethodSymbol> add_method(std::wstring_view name, StructSymbol* returnType, SymbolLinking linking, SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<FieldSymbol> add_field(std::wstring_view name, StructSymbol* type, SymbolLinking linking, SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<PropertySymbol> add_property(std::wstring_view name, StructSymbol* type, SymbolLinking linking, SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<IndexatorSymbol> add_indexator(StructSymbol* type, SymbolLinking linking, SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<DelegateTypeSymbol> add_delegate(std::wstring_view name, StructSymbol* returnType, SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<TypeParameterSymbol> add_type_parameter(std::wstring_view name);
+
+    SymbolBuilder<OperatorSymbol> add_operator(TokenType operatorToken, StructSymbol* returnType, SymbolLinking linking, SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<OperatorSymbol> add_cast_operator(StructSymbol* targetType, SymbolLinking linking = LINK_STATIC, SymbolAccesibility access = ACS_PUBLIC);
+
+    SymbolBuilder<StructSymbol>& implements(StructSymbol* interface);
+    SymbolBuilder<StructSymbol>& declare_global();
+};
+```
+
+| Method | Parameters | Returns | Description |
+| --- | --- | --- | --- |
+| `add_constructor` | `access` | `SymbolBuilder<ConstructorSymbol>` | Registers a constructor overload. The instance is already allocated when the handler runs. |
+| `add_method` | `name`, `returnType`, `linking`, `access` | `SymbolBuilder<MethodSymbol>` | Registers a method. Chain `add_parameter`, effect setters, and `set_callback`. |
+| `add_field` | `name`, `type`, `linking`, `access` | `SymbolBuilder<FieldSymbol>` | Registers a field. Store `get()` and use it for `ObjectInstance::get_field` / `set_field`. |
+| `add_property` | `name`, `type`, `linking`, `access` | `SymbolBuilder<PropertySymbol>` | Registers a property. Call `add_getter` / `add_setter` on this builder variable. |
+| `add_indexator` | `type`, `linking`, `access` | `SymbolBuilder<IndexatorSymbol>` | Registers an indexer. It has no name; declare index parameters before creating accessors. |
+| `add_delegate` | `name`, `returnType`, `access` | `SymbolBuilder<DelegateTypeSymbol>` | Registers a delegate type nested in the struct. |
+| `add_type_parameter` | `name` | `SymbolBuilder<TypeParameterSymbol>` | Adds a generic type parameter used in member signatures. |
+| `add_operator` | `operatorToken`, `returnType`, `linking`, `access` | `SymbolBuilder<OperatorSymbol>` | Registers an operator overload. The token comes from `shard::TokenType`. |
+| `add_cast_operator` | `targetType`, `linking`, `access` | `SymbolBuilder<OperatorSymbol>` | Registers a cast operator to `targetType`. Defaults to `LINK_STATIC`. |
+| `implements` | `interface` | `SymbolBuilder<StructSymbol>&` | Records an interface contract the struct satisfies. |
+| `declare_global` | none | `SymbolBuilder<StructSymbol>&` | Registers the struct in the root namespace so it can be named without an import. |
+
+## Parameters / Arguments
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `context` | `CompilationContext&` | Compilation context that owns the semantic model and symbol table. |
+| `table` | `SymbolTable&` | Semantic symbol table; also the source of primitive and composite type symbols. |
+| `name` | `std::wstring_view` | Struct, field, method, property, delegate, or type-parameter identifier. |
+| `symbol` | `StructSymbol*` | Existing struct to wrap when the type was created elsewhere. |
+| `parent` | `SyntaxSymbol*` | Enclosing namespace or type; normally supplied by the namespace builder. |
+| `type` / `returnType` | `StructSymbol*` | ShardScript field, parameter, property, indexer element, operator, or return type. |
+| `linking` | `SymbolLinking` | `LINK_INSTANCE` for per-instance storage and receivers, `LINK_STATIC` for type-level members. |
+| `access` | `SymbolAccesibility` | `ACS_PUBLIC` or `ACS_PRIVATE`; every method defaults to `ACS_PUBLIC` except constructors, which take it explicitly. |
+| `operatorToken` | `TokenType` | Operator being overloaded, for example `TokenType::AddOperator` or `TokenType::EqualsOperator`. |
+| `targetType` | `StructSymbol*` | Result type of a cast operator. |
+
+Method and constructor parameters are added on their child builders with `add_parameter(name, type, escapeContract = EscapeContract::GLOBAL)`. The escape contract tells the compiler how far a reference argument may travel: `ESC_BORROW`, `ESC_BOUNDED`, or `ESC_GLOBAL`.
+
+## Returns
+
+| Call | Return type |
+| --- | --- |
+| `add_constructor` | `SymbolBuilder<ConstructorSymbol>` |
+| `add_method` | `SymbolBuilder<MethodSymbol>` |
+| `add_field` | `SymbolBuilder<FieldSymbol>` |
+| `add_property` | `SymbolBuilder<PropertySymbol>` |
+| `add_indexator` | `SymbolBuilder<IndexatorSymbol>` |
+| `add_delegate` | `SymbolBuilder<DelegateTypeSymbol>` |
+| `add_type_parameter` | `SymbolBuilder<TypeParameterSymbol>` |
+| `add_operator` / `add_cast_operator` | `SymbolBuilder<OperatorSymbol>` |
+| `implements` / `declare_global` | `SymbolBuilder<StructSymbol>&` |
+
+Child builders chain their own configuration calls, which return `SymbolBuilder<T>&`. `get()` returns the underlying `T*`, and `SymbolBuilder<T>` also converts implicitly to `T*`. Builders are move-only; the copy constructor is deleted.
+
+## Exceptions / Errors
+
+- **Builder used as a symbol pointer**: `SymbolBuilder<StructSymbol>` converts to `StructSymbol*`, but member registration must be called on the builder. Storing the result of `add_struct` in a `StructSymbol*` and then calling `add_field` on it does not compile.
+- **Value semantics assumed**: Structs have reference semantics in v0.7. Assigning one struct variable to another aliases the same instance; there is no field-by-field copy. The compiler may keep a non-escaping instance in the caller's frame instead of the heap, but script-visible behavior is still reference behavior.
+- **Struct used as a base type**: Structs cannot inherit from other structs. A base type in a script declaration must be an interface; the compiler reports `Base type must be an interface`.
+- **`implements` given a non-interface**: The builder only records the pointer in the struct's `interfaces` list. Passing another struct produces a contract that the conformance pass cannot satisfy; pass an `InterfaceSymbol*` (which is also a `StructSymbol*`).
+- **Null callback**: `set_callback(nullptr)` throws `std::invalid_argument`. The exception is not caught by the builder and escapes the entry point.
+- **Missing callback**: A method, accessor, or operator registered without a callback keeps `CallingConvention::None`; invoking it from script panics the VM with a "calling convention was 'None'" error.
+- **Receiver treated as a parameter**: In an instance method the receiver is argument `0`, so the first declared parameter is at index `1`. Constructor handlers also receive the new instance at index `0`; their first declared parameter is at index `1`.
+- **Hard-coded field slots**: The compiler assigns field storage. Keep the `FieldSymbol*` and access fields through `ObjectInstance::get_field(field)` / `set_field(field, value)`; numeric slot ordinals are not part of the API.
+- **Accessors created before index parameters**: `add_getter` and `add_setter` copy the indexer's parameters at the moment they are created. Declare `add_parameter` calls first, or the accessors receive no index arguments.
+- **Static and instance mixed up**: `LINK_STATIC` members are reached through the type name; `LINK_INSTANCE` members are reached through an instance. A mismatch produces a script-side resolution error.
+
+## Remarks
+
+**One type kind, reference semantics.** All user-defined types are `StructSymbol` instances, including `InterfaceSymbol`, `EnumSymbol`, `DelegateTypeSymbol`, and `TypeParameterSymbol`, which derive from it. Script code allocates a struct with `new Name(...)` and holds a reference. The compiler may keep a non-escaping instance in the caller's frame instead of the heap, which changes nothing about aliasing, identity, or mutation rules. See [Compiler Pipeline](/implementation-details/compiler-pipeline) if you want the allocation decision in detail.
+
+**No classes.** `ClassSymbol`, `SymbolBuilder<ClassSymbol>`, and `add_class` were removed. Register a struct for every user-defined type, including types that wrap a native handle.
+
+**Constructors preallocate the instance.** `add_constructor` registers an overload whose handler receives the new instance in argument `0`. The handler signature is `void (*)(FuncCallState&)`: initialize the instance and return. Do not allocate a replacement instance and do not return the receiver.
+
+**Fields are symbol-addressed.** `add_field` returns a field builder; keep `get()` in a static pointer. At call time, `self.get_field(fieldSymbol)` returns the slot as an `ObjectInstance` view; scalar writes use `write_integer`, `write_float`, `write_boolean`, and the other `write_*` helpers, while reference writes use `set_field`. `LINK_STATIC` fields live on the type rather than on an instance.
+
+**Static factory methods.** A static method returning the struct allocates the result with `state.new_object(typeSymbol).get_value()`, fills the fields, and passes the instance to `state.set_return(...)`. The returned instance outlives the callback and is owned by the caller.
+
+**Indexers and accessors.** `add_indexator(elementType, LINK_INSTANCE, access)` creates an indexer named `index`. Declare its index parameters first, then create the getter and setter; each accessor copies the parameter list present at creation time. Accessor callbacks read the receiver at argument `0`, the index at argument `1`, and the assigned value at argument `2` for setters.
+
+**Operators and casts.** `add_operator` takes a `TokenType` from `shard::TokenType`; `add_cast_operator(target, LINK_STATIC)` is shorthand for a cast operator whose result is `target`. Static operators receive their operands starting at argument `0`; instance operators receive the receiver at `0`.
+
+**Generics.** `add_type_parameter(L"T")` returns a builder whose `get()` is a `TypeParameterSymbol*`, usable anywhere a `StructSymbol*` type argument is expected. To build a signature for a constructed type, intern it with `table.find_or_create_generic_type(definition, ...)`.
+
+**Interface contracts.** `implements(interface)` records the contract; conformance is structural, matching each interface member by name, return type, and parameter types. Implementing members are ordinary instance members on the struct and need no special marking; only the interface declares the members script code can call through an interface reference.
+
+**Effects and escape contracts.** The method, constructor, operator, and accessor builders expose `set_may_throw`, `set_throws_type`, `set_mutates_instance`, `set_mutates_static`, `set_mutates_arguments`, `set_has_unknown_side_effects`, `set_instance_escape`, and `promise_pure_function`. The compiler uses them to decide whether a value can stay in the caller's frame and to drop pins it can prove unnecessary; declare them accurately.
+
+## Examples
+
+**Fields and an instance method.** A two-dimensional vector with public fields and a method that reads the receiver.
+
 ```cpp
 #include <ShardScript.hpp>
 
 using namespace shard;
 
-SHARDLIB_ENTRYPOINT
+namespace
 {
-    SymbolBuilder<NamespaceSymbol> ns(context, L"geometry");
-    SymbolBuilder<StructSymbol> st = ns.AddStruct(L"Vector2", ACS_PUBLIC, LINK_INSTANCE);
-        st.AddField(L"X", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
-        st.AddField(L"Y", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
+    FieldSymbol* g_vectorX = nullptr;
+    FieldSymbol* g_vectorY = nullptr;
 
-        st.AddInit()
-        .AddParameter(L"x", TYPE_DOUBLE)
-        .AddParameter(L"y", TYPE_DOUBLE)
-        .SetCallback([](const CallState& context)
-        {
-                ObjectInstance* self = context.Args[0];
-                self->SetField(0, context.Args[1]);
-                self->SetField(1, context.Args[2]);
-                return self;
-        });
+    void vector2_length(FuncCallState& state)
+    {
+        ObjectInstance self = state.get_argument(0);
+        double x = self.get_field(g_vectorX).as_float();
+        double y = self.get_field(g_vectorY).as_float();
 
-        st.AddMethod(L"Length", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC)
-        .SetCallback([](const CallState& context)
-        {
-                ObjectInstance* self = context.Args[0];
-                double x = self->GetField(0)->AsDouble();
-                double y = self->GetField(1)->AsDouble();
-                return context.Collector.FromValue(std::sqrt(x * x + y * y));
-        });
-
+        state.set_return_float(std::sqrt((x * x) + (y * y)));
+    }
 }
-```
 
-## Parameters / Arguments
-
-  All registration methods are called on the `SymbolBuilder<StructSymbol>` instance
-  passed to the `AddStruct` callback. Arguments use the same accessibility and linking
-  values as classes.
-
-| Member | Arguments | Description |
-| --- | --- | ---
-| `AddStruct` | name, accessibility, linking, callback | Registers a new struct symbol under the containing namespace. |
-| `AddField` | name, type, linking, accessibility | Adds a field. Store the returned FieldSymbol pointer and read SlotIndex at runtime. |
-| `AddMethod` | name, returnType, linking, accessibility | Adds a method. Chain AddParameter and SetCallback to complete the signature. |
-| `AddInit` | none | Registers a constructor. Chain AddParameter and SetCallback. The callback receives the new instance as context.Args[0] and must return it. |
-| `AddProperty` | name, type, linking, accessibility | Registers a property. Use AddGetter and AddSetter to attach callbacks. |
-| `AddIndexer` | elementType, linking, accessibility | Registers an indexer. Use AddParameter for the index, then AddGetter and AddSetter. |
-| `AddOperator` | tokenType, returnType, linking | Registers an operator overload such as AddOperator, SubOperator, or EqualsOperator. |
-| `AddCastOperator` | targetType, linking | Registers an implicit or explicit cast operator. |
-| `AddTypeParameter` | name | Adds a generic type parameter to the struct. |
-| `Implements` | trait | Declares that the struct implements an interface such as TRAIT_DISPOSABLE. |
-
-  The accessibility values are `ACS_PUBLIC` and `ACS_PRIVATE`. The linking values are
-  `LINK_INSTANCE` for instance members and `LINK_STATIC` for static
-  members.
-
-## Returns
-
-| Member / Call | Return type | Description |
-| --- | --- | ---
-| `NamespaceSymbol::AddStruct` | `StructSymbol*` | Pointer to the registered type. |
-| `StructSymbol::AddField` | `FieldSymbol*` | Read SlotIndex to access the field at runtime. |
-| `StructSymbol::AddMethod` | `SymbolBuilder<MethodSymbol>` | Chain AddParameter and SetCallback. |
-| `StructSymbol::AddInit` | `SymbolBuilder<ConstructorSymbol>` | The callback must return the instance it receives. |
-| `StructSymbol::AddProperty` | `SymbolBuilder<PropertySymbol>` | Adds a property to the struct. |
-| `StructSymbol::AddIndexer` | `SymbolBuilder<IndexatorSymbol>` | Adds an indexer to the struct. |
-| `StructSymbol::AddOperator` | `SymbolBuilder<OperatorSymbol>` | Adds an operator overload to the struct. |
-| `StructSymbol::AddCastOperator` | `SymbolBuilder<OperatorSymbol>` | Adds a cast operator to the struct. |
-| `StructSymbol::AddTypeParameter` | `SymbolBuilder<TypeParameterSymbol>` | Call Get to obtain the TypeParameterSymbol pointer. |
-
-## Exceptions / Errors
-
-  - **Struct used as a reference type** — Structs are value types. A callback that mutates a struct instance through `context.Args[0]` mutates only the local copy. The caller&apos;s copy is unaffected unless the value is reassigned through a return value or an explicit out or ref parameter.
-  - **Constructor does not return self** — The  `AddInit` callback receives the newly allocated instance as  `context.Args[0]`. Returning `nullptr` or a different object leaves the new struct uninitialized.
-  - **Static/instance linking mismatch** — A method registered with  `LINK_INSTANCE` is called through a variable, while one registered with  `LINK_STATIC` is called through the type name. Mismatching the mode produces a semantic error or an unexpected `this` argument.
-  - **Field slot index is stale** — Always read  `FieldSymbol::SlotIndex` after registration. Hard-coding slot indices breaks when fields are reordered or when base types are introduced later.
-  - **Callback not registered** — Forgetting  `.SetCallback(...)` on a method, property getter, or operator leaves the symbol without a native target. The call resolves but no code runs.
-  - **Private field accessed from ShardScript** — Fields marked  `ACS_PRIVATE` are accessible only to callbacks registered in the same library. Exposing a private field in a public API requires a public property or method wrapper.
-
-## Remarks
-
-  **Value-type semantics.** A struct is a value type. Variables of a struct type hold the data
-  directly rather than a reference to a heap object. Assigning one struct variable to another copies every field.
-  Passing a struct to a method passes a copy, so instance methods mutate only the copy that the VM pushes for the
-  call. Return the modified struct if the caller needs the updated value.
-
-<Info title="Native library shape">
-A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see `native-library-overview.mdx`.
-</Info>
-
-  **Struct versus class.** Use `SymbolBuilder<StructSymbol>` for small,
-  immutable or copy-by-value data such as points, colors, ranges, and options. Use
-  `SymbolBuilder<ClassSymbol>` for identity-bearing objects with lifetime semantics,
-  native handles, or inheritance requirements.
-
-  **Constructors.** Struct constructors are registered with `AddInit`, not with
-  a special constructor name. Multiple overloads are supported. The callback receives the freshly allocated instance
-  as `context.Args[0]`; constructor parameters start at
-  `context.Args[1]`. The callback must initialize the fields and return
-  `self`.
-
-  **Fields and slot indices.** Store the `FieldSymbol*` returned by
-  `AddField` and use `field->SlotIndex` at runtime. The slot index is
-  stable for the lifetime of the loaded program, so caching it in a static pointer is safe once the entry point has
-  run. Do not compute slot indices manually.
-
-  **Static members.** A struct may declare static fields and static methods by passing
-  `LINK_STATIC`. Static fields share storage across all uses of the type, and static methods
-  have no implicit `this` argument. Constants and factory methods are common static members on
-  structs.
-
-  **Returning structs.** To return a struct from a native callback, allocate it with
-  `context.Collector.AllocateInstance(structSymbol)`, initialize the fields, and return the
-  instance. The VM copies the value as needed. Returning the instance is correct even for value types because the
-  collector allocates a temporary object that the VM then copies into the caller&apos;s value slot.
-
-  **Operators and casts.** Operator overloads use token types from
-  `shard::TokenType`. Cast operators produce conversions between the struct and another type.
-  Instance operators receive `this` as `context.Args[0]`; static
-  operators receive the first operand at `context.Args[0]`.
-
-<Info>
-Prefer structs for data that is small and copy-safe. If the type wraps a native handle, owns unmanaged memory, or
-  needs reference equality, register it as a class instead.
-</Info>
-
-## Examples
-
-  **Basic struct with public fields.** This registers a two-dimensional vector with public instance
-  fields and no constructor.
-
-// geometry.shard.cpp
-```cpp
-static FieldSymbol* g_vector2X = nullptr;
-static FieldSymbol* g_vector2Y = nullptr;
-
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* floatType = table.get_float_primitive();
+
     SymbolBuilder<NamespaceSymbol> geometry(context, L"geometry");
-    SymbolBuilder<StructSymbol> v2 = geometry.AddStruct(L"Vector2", ACS_PUBLIC, LINK_INSTANCE);
-        g_vector2X = v2.AddField(L"X", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
-        g_vector2Y = v2.AddField(L"Y", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
+    SymbolBuilder<StructSymbol> vector = geometry.add_struct(L"Vector2", LINK_INSTANCE, ACS_PUBLIC);
 
+    g_vectorX = vector.add_field(L"X", floatType, LINK_INSTANCE, ACS_PUBLIC).get();
+    g_vectorY = vector.add_field(L"Y", floatType, LINK_INSTANCE, ACS_PUBLIC).get();
+
+    vector.add_method(L"Length", floatType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_callback(&vector2_length);
 }
 ```
 
-  ShardScript usage:
+ShardScript usage:
 
 ```csharp
 using stdio;
-using geometry;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    v: Vector2 = Vector2();
-    v.X = 3.0;
-    v.Y = 4.0;
-    println(v.X + v.Y);   // 7.0
+    vector: geometry::Vector2 = new geometry::Vector2();
+    vector.X = 3.0;
+    vector.Y = 4.0;
+
+    length: float = vector.Length();
+    println(length);   // 5
 }
 ```
 
-  **Struct with a constructor and an instance method.** The constructor initializes the fields; the
-  instance method reads them through the `this` argument.
+**Constructor plus accessor.** The constructor writes the parameters into the preallocated instance; the property getter reads them back.
 
-// geometry.shard.cpp
 ```cpp
-static FieldSymbol* g_vector2X = nullptr;
-static FieldSymbol* g_vector2Y = nullptr;
+#include <ShardScript.hpp>
 
-static ObjectInstance* vector2_length(const CallState& context)
+using namespace shard;
+
+namespace
 {
-    ObjectInstance* self = context.Args[0];
-    double x = self->GetField(g_vector2X->SlotIndex)->AsDouble();
-    double y = self->GetField(g_vector2Y->SlotIndex)->AsDouble();
+    FieldSymbol* g_vectorX = nullptr;
+    FieldSymbol* g_vectorY = nullptr;
 
-    return context.Collector.FromValue(std::sqrt(x * x + y * y));
+    void vector2_constructor(FuncCallState& state)
+    {
+        ObjectInstance self = state.get_argument(0);
+        self.get_field(g_vectorX).write_float(state.get_float_argument(1));
+        self.get_field(g_vectorY).write_float(state.get_float_argument(2));
+    }
+
+    void vector2_length_get(FuncCallState& state)
+    {
+        ObjectInstance self = state.get_argument(0);
+        double x = self.get_field(g_vectorX).as_float();
+        double y = self.get_field(g_vectorY).as_float();
+
+        state.set_return_float(std::sqrt((x * x) + (y * y)));
+    }
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* floatType = table.get_float_primitive();
+
     SymbolBuilder<NamespaceSymbol> geometry(context, L"geometry");
-    SymbolBuilder<StructSymbol> v2 = geometry.AddStruct(L"Vector2", ACS_PUBLIC, LINK_INSTANCE);
-        g_vector2X = v2.AddField(L"X", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
-        g_vector2Y = v2.AddField(L"Y", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
+    SymbolBuilder<StructSymbol> vector = geometry.add_struct(L"Vector2", LINK_INSTANCE, ACS_PUBLIC);
 
-        v2.AddInit()
-        .AddParameter(L"x", TYPE_DOUBLE)
-        .AddParameter(L"y", TYPE_DOUBLE)
-        .SetCallback([](const CallState& context)
-        {
-                ObjectInstance* self = context.Args[0];
-                self->SetField(g_vector2X->SlotIndex, context.Args[1]);
-                self->SetField(g_vector2Y->SlotIndex, context.Args[2]);
-                return self;
-        });
+    g_vectorX = vector.add_field(L"X", floatType, LINK_INSTANCE, ACS_PUBLIC).get();
+    g_vectorY = vector.add_field(L"Y", floatType, LINK_INSTANCE, ACS_PUBLIC).get();
 
-        v2.AddMethod(L"Length", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC)
-        .SetCallback(&vector2_length);
+    vector.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"x", floatType, ESC_GLOBAL)
+        .add_parameter(L"y", floatType, ESC_GLOBAL)
+        .set_callback(&vector2_constructor);
 
+    SymbolBuilder<PropertySymbol> length = vector.add_property(L"Length", floatType, LINK_INSTANCE, ACS_PUBLIC);
+    length.add_getter().set_callback(&vector2_length_get);
 }
 ```
 
-  ShardScript usage:
+ShardScript usage:
 
 ```csharp
 using stdio;
-using geometry;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    v: Vector2 = new Vector2(3.0, 4.0);
-    len: double = v.Length();
-    println(len);   // 5.0
+    vector: geometry::Vector2 = new geometry::Vector2(3.0, 4.0);
+    println(vector.Length);   // 5
 }
 ```
 
-  **Static factory method on a struct.** Static methods are called through the type name and have no
-  implicit `this` argument.
+**Static factory returning a new struct.** `new_object` allocates an instance of the registered type; the callback fills it and returns it through `set_return`.
 
-// geometry.shard.cpp
 ```cpp
-static StructSymbol* g_vector2Symbol = nullptr;
-static FieldSymbol* g_vector2X = nullptr;
-static FieldSymbol* g_vector2Y = nullptr;
+#include <ShardScript.hpp>
 
-static ObjectInstance* vector2_zero(const CallState& context)
+using namespace shard;
+
+namespace
 {
-    ObjectInstance* value = context.Collector.AllocateInstance(g_vector2Symbol);
-    value->SetField(g_vector2X->SlotIndex, context.Collector.FromValue(0.0));
-    value->SetField(g_vector2Y->SlotIndex, context.Collector.FromValue(0.0));
-    return value;
+    StructSymbol* g_vectorType = nullptr;
+    FieldSymbol* g_vectorX = nullptr;
+    FieldSymbol* g_vectorY = nullptr;
+
+    void vector2_zero(FuncCallState& state)
+    {
+        ObjectInstance value = state.new_object(g_vectorType).get_value();
+        value.get_field(g_vectorX).write_float(0.0);
+        value.get_field(g_vectorY).write_float(0.0);
+
+        state.set_return(value);
+    }
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* floatType = table.get_float_primitive();
+
     SymbolBuilder<NamespaceSymbol> geometry(context, L"geometry");
-    g_vector2Symbol = geometry.AddStruct(L"Vector2", ACS_PUBLIC, LINK_INSTANCE);
-        g_vector2X = g_vector2Symbol.AddField(L"X", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
-        g_vector2Y = g_vector2Symbol.AddField(L"Y", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
+    SymbolBuilder<StructSymbol> vector = geometry.add_struct(L"Vector2", LINK_INSTANCE, ACS_PUBLIC);
 
-        g_vector2Symbol.AddMethod(L"Zero", g_vector2Symbol, LINK_STATIC, ACS_PUBLIC)
-        .SetCallback(&vector2_zero);
+    g_vectorType = vector.get();
+    g_vectorX = vector.add_field(L"X", floatType, LINK_INSTANCE, ACS_PUBLIC).get();
+    g_vectorY = vector.add_field(L"Y", floatType, LINK_INSTANCE, ACS_PUBLIC).get();
 
+    vector.add_method(L"Zero", g_vectorType, LINK_STATIC, ACS_PUBLIC)
+        .set_callback(&vector2_zero);
 }
 ```
 
-  ShardScript usage:
+ShardScript usage:
 
 ```csharp
 using stdio;
-using geometry;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    origin: Vector2 = Vector2.Zero();
-    println(origin.X);   // 0.0
+    origin: geometry::Vector2 = geometry::Vector2.Zero();
+    println(origin.X);   // 0
 }
 ```
 
-  **Returning a struct by value from a method.** The callback allocates a new struct instance,
-  initializes it, and returns it. The VM copies the result into the caller&apos;s value slot.
+**Public property over private storage.** Fields with `ACS_PRIVATE` are hidden from script code; a public property exposes a computed value.
 
-// geometry.shard.cpp
 ```cpp
-static StructSymbol* g_vector2Symbol = nullptr;
-static FieldSymbol* g_vector2X = nullptr;
-static FieldSymbol* g_vector2Y = nullptr;
+#include <ShardScript.hpp>
 
-static ObjectInstance* vector2_add(const CallState& context)
+using namespace shard;
+
+namespace
 {
-    ObjectInstance* left = context.Args[0];
-    ObjectInstance* right = context.Args[1];
+    FieldSymbol* g_colorR = nullptr;
+    FieldSymbol* g_colorG = nullptr;
+    FieldSymbol* g_colorB = nullptr;
 
-    double x = left->GetField(g_vector2X->SlotIndex)->AsDouble()
-         + right->GetField(g_vector2X->SlotIndex)->AsDouble();
-    double y = left->GetField(g_vector2Y->SlotIndex)->AsDouble()
-         + right->GetField(g_vector2Y->SlotIndex)->AsDouble();
+    void color_packed_get(FuncCallState& state)
+    {
+        ObjectInstance self = state.get_argument(0);
+        std::int64_t red = self.get_field(g_colorR).as_integer();
+        std::int64_t green = self.get_field(g_colorG).as_integer();
+        std::int64_t blue = self.get_field(g_colorB).as_integer();
 
-    ObjectInstance* result = context.Collector.AllocateInstance(g_vector2Symbol);
-    result->SetField(g_vector2X->SlotIndex, context.Collector.FromValue(x));
-    result->SetField(g_vector2Y->SlotIndex, context.Collector.FromValue(y));
-    return result;
+        state.set_return_integer((red << 16) | (green << 8) | blue);
+    }
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
-    SymbolBuilder<NamespaceSymbol> geometry(context, L"geometry");
-    g_vector2Symbol = geometry.AddStruct(L"Vector2", ACS_PUBLIC, LINK_INSTANCE);
-        g_vector2X = g_vector2Symbol.AddField(L"X", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
-        g_vector2Y = g_vector2Symbol.AddField(L"Y", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
 
-        g_vector2Symbol.AddOperator(shard::TokenType::AddOperator, g_vector2Symbol, LINK_STATIC)
-        .AddParameter(L"left", g_vector2Symbol)
-        .AddParameter(L"right", g_vector2Symbol)
-        .SetCallback(&vector2_add);
-
-}
-```
-
-  ShardScript usage:
-
-```csharp
-using stdio;
-using geometry;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    a: Vector2 = new Vector2(1.0, 2.0);
-    b: Vector2 = new Vector2(3.0, 4.0);
-    c: Vector2 = a + b;
-    println(c.X);   // 4.0
-    println(c.Y);   // 6.0
-}
-```
-
-  **Private backing field with a public property.** Native handles or cached values can be stored in
-  private fields and exposed through public properties.
-
-// graphics.shard.cpp
-```cpp
-static FieldSymbol* g_colorR = nullptr;
-static FieldSymbol* g_colorG = nullptr;
-static FieldSymbol* g_colorB = nullptr;
-static FieldSymbol* g_colorPacked = nullptr;
-
-static ObjectInstance* color_get_packed(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-
-    std::int64_t r = self->GetField(g_colorR->SlotIndex)->AsInteger();
-    std::int64_t g = self->GetField(g_colorG->SlotIndex)->AsInteger();
-    std::int64_t b = self->GetField(g_colorB->SlotIndex)->AsInteger();
-    std::int64_t packed = (r << 16) | (g << 8) | b;
-
-    return context.Collector.FromValue(packed);
-}
-
-SHARDLIB_ENTRYPOINT
-{
     SymbolBuilder<NamespaceSymbol> graphics(context, L"graphics");
-    SymbolBuilder<StructSymbol> color = graphics.AddStruct(L"Color", ACS_PUBLIC, LINK_INSTANCE);
-        g_colorR = color.AddField(L"R", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC);
-        g_colorG = color.AddField(L"G", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC);
-        g_colorB = color.AddField(L"B", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC);
-        g_colorPacked = color.AddField(L"_packed", TYPE_INT, LINK_INSTANCE, ACS_PRIVATE);
+    SymbolBuilder<StructSymbol> color = graphics.add_struct(L"Color", LINK_INSTANCE, ACS_PUBLIC);
 
-        color.AddProperty(L"Packed", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC)
-        .AddGetter()
-        .SetCallback(&color_get_packed);
+    g_colorR = color.add_field(L"R", intType, LINK_INSTANCE, ACS_PUBLIC).get();
+    g_colorG = color.add_field(L"G", intType, LINK_INSTANCE, ACS_PUBLIC).get();
+    g_colorB = color.add_field(L"B", intType, LINK_INSTANCE, ACS_PUBLIC).get();
 
+    SymbolBuilder<PropertySymbol> packed = color.add_property(L"Packed", intType, LINK_INSTANCE, ACS_PUBLIC);
+    packed.add_getter().set_callback(&color_packed_get);
 }
 ```
 
-  ShardScript usage:
+ShardScript usage:
 
 ```csharp
 using stdio;
-using graphics;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    c: Color = Color();
-    c.R = 255;
-    c.G = 128;
-    c.B = 64;
-    println(c.Packed);   // 16744640
+    color: graphics::Color = new graphics::Color();
+    color.R = 255;
+    color.G = 128;
+    color.B = 64;
+
+    println(color.Packed);   // 16744640
 }
 ```
 
 ## See also
 
-  - [`library-building/class-symbol-builder`](/library-building/reference/class-symbol-builder) — class registration.
-  - [`library-building/property-symbol-builder`](/library-building/reference/property-symbol-builder) — property registration for struct members.
-  - [`library-building/working-with-fields`](/library-building/how-to/working-with-fields) — reading and writing fields.
+- [InterfaceSymbol Builder](/library-building/reference/interface-symbol-builder): contracts the struct can implement.
+- [ConstructorSymbol Builder](/library-building/reference/constructor-symbol-builder): handler layout for `add_constructor`.
+- [MethodSymbol Builder](/library-building/reference/method-symbol-builder): parameters, effects, and callbacks for methods.
+- [PropertySymbol Builder](/library-building/reference/property-symbol-builder): getter and setter registration.
+- [IndexerSymbol Builder](/library-building/reference/indexer-symbol-builder): index parameters and accessor order.
+- [OperatorSymbol Builder](/library-building/reference/operator-symbol-builder): overloadable tokens and cast operators.
+- [FuncCallState](/library-building/reference/func-call-state): argument getters, return setters, and `new_object`.
+- [Accessibility and Linking Values](/library-building/reference/accessibility-and-linking): argument order for `LINK_*` and `ACS_*`.
+- [Structs](/syntax/object-oriented/structs): the language-level view of struct types.
 
 ## Source
 
-  The native side of this API is implemented in `shard/semantic/SymbolBuilder.hpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`.
+- `ShardScript/include/shard/semantic/SymbolBuilder.hpp`: `SymbolBuilder<StructSymbol>` declaration.
+- `ShardScript/src/semantic/SymbolBuilder.cpp`: registration implementations, `implements`, and `declare_global`.
+- `ShardScript/include/shard/semantic/symbols/StructSymbol.hpp`: member lists and type metadata.
+- `ShardScript/include/shard/semantic/symbols/FieldSymbol.hpp`: field metadata.
+
+View the source on GitHub:
+`https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`

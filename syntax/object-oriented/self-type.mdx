@@ -5,7 +5,7 @@ description: The Self type name in ShardScript v0.7, its lowercase self alias, h
 
 ## Summary
 
-`Self` names the enclosing struct type from inside that type. ShardScript accepts the lowercase spelling `self` as a fully interchangeable alias — both are the same type name and follow the same rules. Inside a non-generic struct `Self` is the struct itself; inside a generic struct it is that struct with its own type parameters applied (`Box<T>` inside `Box<T>`). It is most often used as the type argument to a generic interface such as `ICloneable<Self>` or `IComparable<Self>`. `Self` and `self` are type names, not values; use `this` for the current instance.
+`Self` names the enclosing struct type from inside that type. ShardScript accepts the lowercase spelling `self` as a fully interchangeable alias. Both are the same type name and follow the same rules. Inside a non-generic struct `Self` is the struct itself; inside a generic struct it is that struct with its own type parameters applied (`Box<T>` inside `Box<T>`). It is most often used as the type argument to a generic interface such as `ICloneable<Self>` or `IComparable<Self>`. `Self` and `self` are type names, not values; use `this` for the current instance.
 
 ## Syntax
 
@@ -55,11 +55,11 @@ struct Box<T> : ICloneable<Self>
 | As a field type | The field holds another instance of the enclosing type. | `public Next: self;` in a linked-list node. |
 | As an operator parameter or return type | The operator acts on the enclosing type. | `public static operator +(left: Self, right: self) -> int`. |
 
-`Self` and `self` are interchangeable in every position — the two spellings may even be mixed within one declaration, as in the operator above.
+`Self` and `self` are interchangeable in every position. The two spellings may even be mixed within one declaration, as in the operator above.
 
 ## Returns
 
-`Self` and `self` are type expressions, not value expressions. A member declared with `Self` compiles to the resolved type: the struct symbol itself when the struct is non-generic, or a constructed generic type when it is generic. Nothing is emitted for the name at run time.
+`Self` and `self` are type expressions, not value expressions. A member declared with `Self` is a member of the resolved type: the struct itself when the struct is non-generic, or the struct with its own type arguments applied when it is generic. `Self` has no runtime representation.
 
 ## Exceptions / Errors
 
@@ -67,7 +67,7 @@ Every entry below is a compile-time error.
 
 | Trigger | Diagnostic |
 | --- | --- |
-| `Self` outside a struct declaration — at namespace or function scope | `'Self' can only be used inside a struct declaration` |
+| `Self` outside a struct declaration (at namespace or function scope) | `'Self' can only be used inside a struct declaration` |
 | `self` outside a struct declaration | `'self' can only be used inside a struct declaration` |
 | `Self` or `self` inside an `interface` declaration | `'Self' can only be used inside a struct declaration` (with the spelling written) |
 | Using the name as a value, for example `return Self.Value;` | `Symbol 'Self' not found in current scope` |
@@ -76,14 +76,14 @@ The diagnostic quotes the spelling that appeared in the source: use `self` and i
 
 ## Remarks
 
-**Resolution.** During type binding the compiler looks for the enclosing struct. If the enclosing struct has no type parameters, `Self` is bound to that struct symbol directly. If it declares parameters, the compiler builds a constructed generic type by applying each parameter to itself, so `Self` inside `Box<T>` becomes `Box<T>` rather than the open definition.
+**Resolution.** `Self` resolves to the enclosing struct. In a non-generic struct that is the struct itself; in a generic struct the type parameters are applied to the struct itself, so `Self` inside `Box<T>` is `Box<T>`, not an open generic type.
 
 **Generic interfaces.** The common use of `Self` is as a type argument to a generic interface that the enclosing struct implements. It lets the contract refer to the implementing type without naming it: `struct Foo : ICloneable<Self>` makes `Clone` return `Foo`, and `struct Box<T> : IComparable<Self>` makes `CompareTo` take a `Box<T>`. This is also what lets a constraint like `where T : IComparable<T>` be satisfied by a struct that implements `IComparable<Self>`.
 
-**A type name, not a value.** `Self` and `self` never denote the current instance. Writing `self.Value` or `Self.Value` inside a method is an error; write `this.Value`. Both spellings are type-only.
+**A type name, not a value.** `Self` and `self` do not denote the current instance. Writing `self.Value` or `Self.Value` inside a method is an error; write `this.Value`. Both spellings are type-only.
 
 <Info>
-`Self` is resolved entirely at compile time. It never appears in the emitted bytecode or in the runtime type shapes.
+`Self` is resolved entirely at compile time. It is shorthand for the enclosing type and does not exist as a separate runtime type.
 </Info>
 
 ## Examples
@@ -214,7 +214,7 @@ public static func Main() -> void
 5
 ```
 
-A common mistake — using the name outside a struct declaration:
+Using the name outside a struct declaration is a common mistake:
 
 ```csharp
 namespace demo;
@@ -227,17 +227,17 @@ public static func Build(value: Self) -> Self
 ```
 
 <Warning>
-`Self` is resolved from the declaration, not from a value. Inside `Foo` it always denotes `Foo`; inside `Box<T>` it denotes `Box<T>`. Two types that both implement `ICloneable<Self>` each clone to their own type, and the name never stands in for a runtime type test.
+`Self` is resolved from the declaration, not from a value. Inside `Foo` it denotes `Foo`; inside `Box<T>` it denotes `Box<T>`. Two types that both implement `ICloneable<Self>` each clone to their own type, and the name does not stand in for a runtime type test.
 </Warning>
 
 ## See also
 
-- [Interfaces](/syntax/object-oriented/interfaces) — implementing `ICloneable<Self>` and `IComparable<Self>`.
-- [Structs](/syntax/object-oriented/structs) — the declaration that gives `Self` a meaning.
-- [Methods](/syntax/object-oriented/methods) — return and parameter types that may be `Self`.
-- [Generics](/syntax/object-oriented/generics) — how `Self` becomes a constructed generic type.
-- [Generic Constraints](/syntax/object-oriented/generic-constraints) — `where T : IComparable<T>` and its `Self`-based implementations.
-- [Operator Overloading](/syntax/object-oriented/operator-overloading) — operator parameters and return types written as `Self`.
+- [Interfaces](/syntax/object-oriented/interfaces): implementing `ICloneable<Self>` and `IComparable<Self>`.
+- [Structs](/syntax/object-oriented/structs): the declaration that gives `Self` a meaning.
+- [Methods](/syntax/object-oriented/methods): return and parameter types that may be `Self`.
+- [Generics](/syntax/object-oriented/generics): how `Self` becomes a constructed generic type.
+- [Generic Constraints](/syntax/object-oriented/generic-constraints): `where T : IComparable<T>` and its `Self`-based implementations.
+- [Operator Overloading](/syntax/object-oriented/operator-overloading): operator parameters and return types written as `Self`.
 
 ## Source
 

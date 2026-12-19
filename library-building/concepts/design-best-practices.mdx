@@ -9,12 +9,12 @@ A native library should look like it was written by the same people who wrote th
 
 ## What problem it solves
 
-Registration code runs once, while the library is being loaded; callback code runs on every script call, on the VM thread, with a live frame and a live collector behind it. Mixing the two vocabularies is the source of most native-library bugs:
+Registration code runs once, while the library is being loaded; callback code runs on every script call, on the VM thread, while the call's arguments and the objects they reference are live. Mixing the two vocabularies is the source of most native-library bugs:
 
 - **Monolithic translation units.** One `.cpp` that registers ten unrelated types grows a shared slot table and a dispatch switch; changing one type silently changes the others, and merge conflicts land in the hottest file.
 - **Name lookups in callbacks.** Resolving a type or method by string inside a callback costs a search per call and turns a load-time mistake into a runtime one.
 - **Inconsistent naming.** A library whose methods are `PascalCase` while the rest of the engine is `snake_case` makes every call site look wrong, and fields with `m_`/`s_` prefixes collide with the conventions tooling assumes.
-- **C++ exceptions across the boundary.** A `std::runtime_error` escaping a handler unwinds through the VM's C++ frames and leaves the script without a catchable ShardScript exception.
+- **C++ exceptions across the boundary.** A `std::runtime_error` escaping a handler unwinds through the runtime's C++ frames and leaves the script without a catchable ShardScript exception.
 - **Unpinned objects across allocations.** A handler holds an `ObjectInstance`, allocates something else, and the first object is gone by the time the second allocation returns.
 - **Leaked OS handles.** A type wraps a file descriptor, socket, or native pointer and nothing ever releases it, because the release path was only wired to `Dispose`.
 
@@ -22,14 +22,14 @@ Registration code runs once, while the library is being loaded; callback code ru
 
 Two code halves with two vocabularies meet at one boundary:
 
-| | Registration — while libraries load | Callback — while the program runs |
+| | Registration (while libraries load) | Callback (while the program runs) |
 | --- | --- | --- |
 | Runs | once per compilation, when the library is loaded | on every call from script code |
 | Receives | `CompilationContext&` | `FuncCallState&` or `AsyncFuncCallState&` |
 | Works with | symbols (`StructSymbol`, `MethodSymbol`, `TypeParameterSymbol`) | boundary views and claims (`Borrowed`, `Bounded`, `Heaped`, `FieldView`, `ArrayView`, `ObjectInstance`) |
 | Lives in | `register_<type>(CompilationContext&, ...)` functions | `void fn(FuncCallState&)` free functions |
 
-Registration time means library load time, not C++ compile time: the compiler loads the shared library, reads its metadata, and calls the entry point to build symbols into the compilation's symbol table. The two halves share state only through symbol caches — file statics, slot enums, or a registry class. Everything a callback needs must be cached during registration.
+Registration time means library load time, not C++ compile time: the compiler loads the shared library, reads its metadata, and calls the entry point to build symbols into the compilation's symbol table. The two halves share state only through symbol caches: file statics, slot enums, or a registry class. Everything a callback needs must be cached during registration.
 
 `ShardScript/include/shard/libframework/` exists to make the callback half safe. Prefer it over raw `shard/runtime/*` calls: the framework types carry ownership claims the compiler can check, so unpinned locals and uncounted stores are harder to write by accident.
 
@@ -54,18 +54,18 @@ MyLib/
       RingBuffer.cpp
 ```
 
-Inside one type's `.cpp`, keep three blocks in order: the local slot enum and symbol cache, the callbacks in an anonymous namespace, and the registration function. A registration function returns the `StructSymbol*` it built so dependent types can take it as a parameter, which keeps registration order explicit and removes global lookups. For a very large surface (dozens of types), replace scattered statics with a registry class that owns one member per cached symbol.
+Inside one type's `.cpp`, keep three blocks in order: the local slot enum and symbol cache, the callbacks in an anonymous namespace, and the registration function. A registration function returns the `StructSymbol*` it built so dependent types can take it as a parameter, which keeps registration order explicit and removes global lookups. For a large surface (dozens of types), replace scattered statics with a registry class that owns one member per cached symbol.
 
 ### One owning namespace per symbol
 
-A symbol belongs to exactly one namespace. Do not copy a namespace's members into a second namespace to make two `using` spellings work: the symbol then appears twice in the module tree, resolution becomes ambiguous, and ownership checks break. Do not reach for `declare_global()` as a workaround — keep the symbol in its namespace and let scripts import it with `using <namespace>;`.
+A symbol belongs to exactly one namespace. Do not copy a namespace's members into a second namespace to make two `using` spellings work: the symbol then appears twice in the module tree, resolution becomes ambiguous, and ownership checks break. Do not reach for `declare_global()` as a workaround; keep the symbol in its namespace and let scripts import it with `using <namespace>;`.
 
 ### Naming
 
 | Category | Style | Examples |
 | --- | --- | --- |
-| Variables, fields, parameters, symbol caches | `camelCase` | `vector3Type`, `stepSize`, `linqNamespace` — no `g_`, `s_`, `m_`, or leading `_` |
-| Types, delegates, enums, enum constants | `PascalCase` | `Vector3`, `Pair`, `SeekOrigin`, `FirstSlot` — no `EnumName_` prefixes |
+| Variables, fields, parameters, symbol caches | `camelCase` | `vector3Type`, `stepSize`, `linqNamespace` (no `g_`, `s_`, `m_`, or leading `_`) |
+| Types, delegates, enums, enum constants | `PascalCase` | `Vector3`, `Pair`, `SeekOrigin`, `FirstSlot` (no `EnumName_` prefixes) |
 | Functions, methods, native callbacks | `snake_case` | `register_type`, `vector3_normalize`, `pair_ctor` |
 
 Engine-fixed spellings override the table and must match verbatim: the script entry point `Main`, the finalizer `drop`, `StandardTypes` interface members (`GetEnumerator`, `MoveNext`, `Current`, `ToString`, `Dispose`, `GetHashCode`, `CompareTo`, `Count`, `message`, `stack_trace`), and the framework aliases whose historical spelling is part of the ABI (`SymbolAccesibility`, `ACS_PUBLIC`/`ACS_PRIVATE`, `LINK_INSTANCE`/`LINK_STATIC`).
@@ -93,7 +93,7 @@ namespace
 
 ### Resolve symbols at registration, cache the pointers
 
-Cross-library symbols are resolved once, inside the registration function, and stored in a cache. Do not resolve by name in a callback, and do not defer resolution into a lazy `EnsureSymbols` helper called on first use — by then the compilation is already underway, the failure arrives as a runtime error instead of a diagnostic, and every callback pays for a check that belongs at load time.
+Cross-library symbols are resolved once, inside the registration function, and stored in a cache. Do not resolve by name in a callback, and do not defer resolution into a lazy `EnsureSymbols` helper called on first use. By then the compilation is already underway, the failure arrives as a runtime error instead of a diagnostic, and every callback pays for a check that belongs at load time.
 
 ```cpp
 namespace shard::mygraphics
@@ -124,7 +124,7 @@ When the caller and the callee are both C++ built with the same toolchain, a sha
 
 ### Report expected failures through the call state
 
-Never throw a C++ exception from a handler. The call state carries the fault path: `state.throw_runtime(message)` builds a `RuntimeException`, roots it before allocating the message string, and hands it to the same unwinding path the VM uses for script exceptions. The standard argument faults are spelled the way the framework's libraries report them, with the exception type name as the message prefix.
+Do not throw a C++ exception from a handler. The call state carries the fault path: `state.throw_runtime(message)` raises a `RuntimeException` that propagates to the script caller like any script exception. The standard argument faults are spelled the way the framework's libraries report them, with the exception type name as the message prefix.
 
 ```cpp
 void sprite_set_opacity(FuncCallState& state)
@@ -143,11 +143,11 @@ void sprite_set_opacity(FuncCallState& state)
 }
 ```
 
-A handler that has thrown must `return;` immediately — the fault is raised on the callback's frame and unwinding continues once the native returns. Use `state.throw_argument_null(...)` for a null argument, `state.throw_argument_out_of_range(...)` for a value outside its domain, and `state.propagate(exception)` when re-raising a custom `IThrowable` struct instance you built yourself.
+A handler that has thrown must `return;` immediately: the fault is raised on the callback's frame and unwinding continues once the native returns. Use `state.throw_argument_null(...)` for a null argument, `state.throw_argument_out_of_range(...)` for a value outside its domain, and `state.propagate(exception)` when re-raising a custom `IThrowable` struct instance you built yourself.
 
 ### Pin anything that must survive another allocation
 
-The collector is a non-moving, deferred reference-counting collector, so ordinary object references stay valid while they are reachable. The gap is the boundary itself: an `ObjectInstance` held in a local C++ variable is not a root. If a handler allocates again while still holding an object — growing a backing array, building a result graph, letting the runtime allocate an exception message — pin it with `ScopedPin` (one object, released at scope exit) or `PinBatch` (many objects accumulated across a loop that allocates, released together).
+A script object stays alive while something reachable from the script holds it. The gap is the boundary itself: an `ObjectInstance` held in a local C++ variable is not such a holder. If a handler allocates again while still holding an object (growing a backing array, building a result graph, letting the runtime allocate an exception message), pin it with `ScopedPin` (one object, released at scope exit) or `PinBatch` (many objects accumulated across a loop that allocates, released together).
 
 ```cpp
 void list_ensure_capacity(FuncCallState& state, std::int64_t needed)
@@ -175,11 +175,11 @@ void list_ensure_capacity(FuncCallState& state, std::int64_t needed)
 }
 ```
 
-Declare how far each parameter's reference may travel with an escape contract on `add_parameter`. `ESC_BORROW` means the callback only reads the reference and never stores it past the call, `ESC_BOUNDED` means it may store the reference in an instance bounded by the argument, and `ESC_GLOBAL` (the default) means it may be stored anywhere, which forces the caller to keep the argument alive for the process lifetime. Choosing the narrowest honest contract is what lets the placement analyzer stack-place instances instead of heap-allocating them.
+Declare how far each parameter's reference may travel with an escape contract on `add_parameter`. `ESC_BORROW` means the callback only reads the reference and does not store it past the call, `ESC_BOUNDED` means it may store the reference in an instance bounded by the argument, and `ESC_GLOBAL` (the default) means it may be stored anywhere, which forces the caller to keep the argument alive for the process lifetime. Choosing the narrowest honest contract is what lets the compiler keep instances in the caller's frame instead of allocating them on the heap.
 
 ### Free native resources through one idempotent callback
 
-A type that owns an OS handle should expose `close`, `Dispose` (implementing `IDisposable`), and the engine-discovered `drop` finalizer, all with `ESC_BORROW` and all pointing at the same idempotent function. `drop` runs during `reconcile()` for unreferenced instances, so it is the only path that fires when script code forgets to dispose.
+A type that owns an OS handle should expose `close`, `Dispose` (implementing `IDisposable`), and the engine-discovered `drop` finalizer, all with `ESC_BORROW` and all pointing at the same idempotent function. `drop` runs when the runtime reclaims an unreferenced instance, so it is the only path that fires when script code forgets to dispose.
 
 ```cpp
 namespace
@@ -207,14 +207,14 @@ namespace
 
 ### Keep async work on the engine's event loop
 
-Native async callbacks receive `AsyncFuncCallState&`. Call `state.defer()` to obtain an `AsyncToken`, hand that token to whatever completes the operation, and finish with `token.complete(...)`, `token.fail(...)`, or `state.complete_sync(...)` for the already-finished case. Schedule timers and I/O on the VM's libuv loop (`get_async().get_event_loop()`) and, when you wrap a long-lived native resource, derive from `NativeAsyncResource` so pending tokens are failed on shutdown. Never spin up a private loop or a thread that pumps one: the engine exports its own libuv (define `USING_UV_SHARED` on Windows), and a second copy will not share handles with the runtime.
+Native async callbacks receive `AsyncFuncCallState&`. Call `state.defer()` to obtain an `AsyncToken`, hand that token to whatever completes the operation, and finish with `token.complete(...)`, `token.fail(...)`, or `state.complete_sync(...)` for the already-finished case. Schedule timers and I/O on the VM's libuv loop (`get_async().get_event_loop()`) and, when you wrap a long-lived native resource, derive from `NativeAsyncResource` so pending tokens are failed on shutdown. Do not spin up a private loop or a thread that pumps one: the engine exports its own libuv (define `USING_UV_SHARED` on Windows), and a second copy will not share handles with the runtime.
 
 ### Declare dependencies in metadata, and avoid conditional surfaces
 
-A library that uses another library's symbols declares that dependency in `SHARDLIB_GETMETADATA` with a semantic-version expression. The loader topologically sorts the batch, so a dependency's registration always runs before its dependents'. Version expressions require three numeric components and no space after the operator: `1.0.0`, `^1.2.0`, `>=1.0.0 <2.0.0`, `~1.2.3`.
+A library that uses another library's symbols declares that dependency in `SHARDLIB_GETMETADATA` with a semantic-version expression. The loader topologically sorts the batch, so a dependency's registration runs before its dependents'. Version expressions require three numeric components and no space after the operator: `1.0.0`, `^1.2.0`, `>=1.0.0 <2.0.0`, `~1.2.3`.
 
 ```cpp
-SHARDLIB_GETMETADATA
+SHARDLIB_GETMETADATA(lib)
 {
     lib.Name        = L"shard.mygraphics";
     lib.Description = L"Sprite and texture binding";
@@ -230,7 +230,7 @@ SHARDLIB_GETMETADATA
 }
 ```
 
-Avoid registering members only when an external condition holds — another library being present, a file existing, an environment variable being set. The API is not blocked from doing it, but a symbol surface that changes with the environment makes tooling, diagnostics, and documentation unreliable. Register a stable surface and expose availability through an explicit property or factory method that script code can test.
+Avoid registering members only when an external condition holds: another library being present, a file existing, an environment variable being set. The API is not blocked from doing it, but a symbol surface that changes with the environment makes tooling, diagnostics, and documentation unreliable. Register a stable surface and expose availability through an explicit property or factory method that script code can test.
 
 <Info>
 The framework libraries under `ShardScript.Framework/` (Collections, Mathlib, Linq, Streams, FileSystem) are useful as reference implementations, but their script-level APIs are not documented here yet. Treat them as source examples, not as a stable surface to build against.
@@ -250,10 +250,10 @@ The framework libraries under `ShardScript.Framework/` (Collections, Mathlib, Li
 
 ## Related articles
 
-- [Native library overview](/library-building/concepts/native-library-overview) — what a native library is and how the loader discovers it.
-- [Callback contract overview](/library-building/concepts/callback-contract-overview) — how `FuncCallState` and `AsyncFuncCallState` carry arguments, returns, and faults.
-- [Garbage collection rules](/library-building/concepts/garbage-collection-rules) — pinning, placement, and reference cycles.
-- [Native handles and object lifetime](/library-building/concepts/native-handles-and-object-lifetime) — `drop`, `weak`, and OS-resource ownership.
-- [Set up a library build](/library-building/how-to/library-build-setup) — the CMake recipes these conventions assume.
-- [Sink and escape contracts](/library-building/reference/sink-and-escape-contracts) — the exact values and their meanings.
-- [Interfaces](/syntax/object-oriented/interfaces) — the script-side view of `IDisposable`, `IPrintable`, and friends.
+- [Native library overview](/library-building/concepts/native-library-overview): what a native library is and how the loader discovers it.
+- [Callback contract overview](/library-building/concepts/callback-contract-overview): how `FuncCallState` and `AsyncFuncCallState` carry arguments, returns, and faults.
+- [Garbage collection rules](/library-building/concepts/garbage-collection-rules): pinning, allocation, and reference cycles.
+- [Native handles and object lifetime](/library-building/concepts/native-handles-and-object-lifetime): `drop`, `weak`, and OS-resource ownership.
+- [Set up a library build](/library-building/how-to/library-build-setup): the CMake recipes these conventions assume.
+- [Sink and escape contracts](/library-building/reference/sink-and-escape-contracts): the exact values and their meanings.
+- [Interfaces](/syntax/object-oriented/interfaces): the script-side view of `IDisposable`, `IPrintable`, and friends.

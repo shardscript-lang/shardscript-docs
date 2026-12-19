@@ -5,7 +5,7 @@ description: The built-in ShardScript types int, float, bool, char, byte, nint, 
 
 ## Summary
 
-ShardScript has eight built-in types: `int`, `float`, `bool`, `char`, `byte`, `nint`, `string` and `void`. They are keywords, not library names, so they need no `using` directive. There is no `double`, no `any` and no `object`: a floating-point value is always a `float`, and every value has a concrete static type.
+ShardScript has eight built-in types: `int`, `float`, `bool`, `char`, `byte`, `nint`, `string` and `void`. They are keywords, not library names, so they need no `using` directive. There is no `double`, no `any` and no `object`: a floating-point value is a `float`, and every value has a concrete static type.
 
 ## Syntax
 
@@ -31,20 +31,20 @@ Literal rules:
 
 ## Parameters / Arguments
 
-The type keyword determines storage, not a runtime parameter list. The compiler and runtime represent the primitives as follows:
+The type keyword determines the value's size and kind, not a runtime parameter list. Each primitive has a fixed size:
 
-| Type | Runtime representation | Width on a 64-bit host |
+| Type | Size on a 64-bit host | Kind |
 | --- | --- | --- |
-| `bool` | `bool` | 1 byte |
-| `byte` | `std::uint8_t` | 1 byte |
-| `char` | `wchar_t` | 2 bytes on Windows, 4 bytes on most Unix hosts |
-| `int` | `std::int64_t` | 8 bytes |
-| `float` | 64-bit IEEE-754 value | 8 bytes |
-| `nint` | `std::uintptr_t` | 8 bytes (pointer width) |
-| `string` | heap object: 8-byte length plus pointer to code units | pointer (8 bytes) |
-| `void` | no storage | 0 bytes |
+| `bool` | 1 byte | value |
+| `byte` | 1 byte | unsigned integer, 0 to 255 |
+| `char` | 2 bytes on Windows, 4 bytes on most Unix hosts | one wide character |
+| `int` | 8 bytes | signed integer |
+| `float` | 8 bytes | 64-bit IEEE-754 floating point |
+| `nint` | 8 bytes (pointer width) | pointer-sized signed integer |
+| `string` | pointer-sized | reference to immutable text |
+| `void` | no storage | no value |
 
-`int`, `float`, `bool`, `char`, `byte` and `nint` are value types: they are stored inline in locals, arrays and object payloads, and a copy copies the bits. `string` is reference-shaped: the variable holds a pointer to a heap object, and copying the variable copies the pointer, not the text.
+`int`, `float`, `bool`, `char`, `byte` and `nint` are value types: they are stored inline in locals, arrays and object fields, and a copy copies the value. `string` is a reference type: the variable refers to an immutable string, and copying the variable copies the reference, not the text.
 
 ## Returns
 
@@ -81,9 +81,9 @@ For a primitive type, `default` and `default(T)` produce its zero value. The rig
 
 ## Remarks
 
-**Value and reference kinds.** Every primitive is a `StructSymbol` in the compiler's symbol table. All except `string` are inline values. `string` is reference-shaped, so a variable of type `string` is a pointer to an immutable heap string.
+**Value and reference kinds.** All primitives except `string` are inline values: assigning one copies the value. `string` is a reference type, so a variable of type `string` refers to an immutable string and assigning it copies the reference.
 
-**Numeric widening.** The type checker accepts a narrower numeric value where a wider type is expected: `byte`, `char`, `nint` and enum values widen to `int`, and any numeric type widens to `float`. Narrowing is never implicit. To obtain a value encoded as the target type, use an explicit `as` cast.
+**Numeric widening.** The type checker accepts a narrower numeric value where a wider type is expected: `byte`, `char`, `nint` and enum values widen to `int`, and any numeric type widens to `float`. Narrowing is not implicit. To obtain a value encoded as the target type, use an explicit `as` cast.
 
 **Arithmetic result types.** If either operand is `float`, the result is `float`. Otherwise arithmetic on integral operands (`int`, `byte`, `char`, `nint`) is performed in `int`, so `byte + byte` and `char + int` both produce `int`; storing such a result back into a `byte` would need a cast. If either operand of `+` is a `string`, the result is a `string` and the other operand is rendered with its display form.
 

@@ -1,58 +1,122 @@
 ---
 title: Related Projects
-description: Discover official ShardScript projects and community projects built with ShardScript.
+description: Map of the repositories that make up ShardScript 0.7.0 and where third-party projects are catalogued.
 ---
 
 ## Summary
 
-  The ShardScript ecosystem includes official tools, libraries, and integrations maintained by the
-  core team, as well as community projects that use ShardScript as a scripting or extension layer.
-  This section highlights both.
+ShardScript is not a single repository target. The compiler, virtual machine, host interpreter,
+native-library framework, C ABI generator, and this documentation site are separate components that
+are versioned together at **0.7.0**. This page is the entry point for readers who want to know which
+component to look at, and for readers looking for projects built by other people.
 
-## Official projects
+## What problem it solves
 
-  Official projects are developed or maintained by the ShardScript team. They are the recommended
-  starting points for extending the language, embedding the runtime, or integrating with existing
-  tooling.
+Most questions about "the ShardScript project" resolve to one of five concrete artifacts:
+
+- The runtime library that embeds the compiler and virtual machine.
+- The `shard` executable that runs scripts and hosts the interactive console.
+- The native library framework that C++ shared libraries link against.
+- The C ABI generator that turns the C++ registration headers into a flat C surface.
+- The documentation you are reading.
+
+Without a map, it is easy to look for a feature in the wrong repository: for example, searching the
+runtime for `List<T>` (it lives in the framework libraries) or searching the framework for the
+garbage collector (it lives in the runtime).
+
+## How it works
+
+Every component is built from one CMake project rooted at
+[`Rikitav/ShardScript`](https://github.com/Rikitav/ShardScript). The top-level `CMakeLists.txt`
+declares the project version and adds three subdirectories, which correspond to three build targets.
+
+| Build target | Location | Produces | Role |
+| --- | --- | --- | --- |
+| `ShardScript` | `ShardScript/` | Runtime shared library | Lexer, parser, semantic analysis, pragmatic analysis, bytecode emitter, virtual machine, garbage collector, async runtime |
+| `ShardScript.Framework` | `ShardScript.Framework/` | Native library shared libraries | Libraries written against the native C++ API, built as separate `.dll` / `.so` / `.dylib` files |
+| `ShardScript.Interpreter` | `ShardScript.Interpreter/` | Executable named `shard` | Host process: loads libraries, registers host-provided `stdio` functions, runs scripts and the interactive console |
+
+Two further pieces are not separate targets:
+
+- **`tools/capi`** is the `capigen` generator, built with Clang libTooling. It reads the C++ API
+  headers and emits the flat C surface (`ShardScriptLibrary.h` and `ShardScriptExtern.h`) that
+  non-C++ hosts consume.
+- **This documentation site** is `Rikitav/shardscript-docs`, a Mintlify project. Pages are MDX files
+  with YAML front matter, and navigation lives in `docs.json`.
+
+The runtime library exposes its C++ surface through the umbrella header `ShardScript.hpp` in
+`ShardScript/include/`, alongside `shard/` subdirectories for the semantic model, the pragmatic
+phase, the runtime, and `libframework`. A native library includes that umbrella header and links
+against the runtime.
+
+```cpp
+#include <ShardScript.hpp>
+#include <shard/LibraryMetadata.hpp>
+#include <shard/ReferenceContract.hpp>
+#include <shard/semantic/SymbolBuilder.hpp>
+```
+
+## Key ideas
+
+- **One version, several artifacts.** The language version, the runtime library, the framework
+  libraries, and the `shard` executable are released together. Code written against 0.6 APIs does
+  not compile against 0.7.0: `class` was removed, constructors are `new(...)`, properties use `->`,
+  and the native handler signature is `void(*)(FuncCallState&)`.
+- **The framework libraries are separate shared libraries.** They are not part of the runtime and
+  not part of the standard library surface documented here. `Mathlib`, `Collections`, `Linq`,
+  `Streams`, and `FileSystem` are built by default; `Sockets` and `HttpLib` are guarded by CMake
+  options that default to `OFF`.
+- **`stdio` is host-provided.** `print`, `println`, `parse_int`, and `sum` are registered by
+  `ShardScript.Interpreter/StandardLibrary.cpp`. They are not a loadable library and there is no
+  `input` function.
+- **The C ABI is generated, not hand-written.** `capigen` classifies every parameter and return type
+  by `QualType`; a type it cannot express stops the run, so the flat header cannot drift silently
+  from the C++ API.
+- **Third-party projects are catalogued separately.** The community page holds only projects that
+  were submitted; it currently has no entries, and says so.
+
+<Note>
+  The framework libraries (`Collections`, `Linq`, `Streams`, `FileSystem`, `Sockets`, `HttpLib`)
+  are not documented on this site yet. Pages here stay at the language and native-API level rather
+  than describing their types or functions.
+</Note>
+
+## When to use / When not to use
+
+Use this map when you need to:
+
+- Decide which repository a feature belongs to before opening an issue or a pull request.
+- Understand why a native library must be a separate shared library that links against the runtime.
+- Check whether a component is shipped, optional, or generated.
+
+Do not use it as an API reference. Type-level details live in the syntax pages, implementation
+details live under `/implementation-details`, and native registration details live under
+`/library-building/reference`.
+
+## Where to go next
 
 <CardGroup cols={2}>
-  <Card title="ShardScript" icon="code" href="https://github.com/Rikitav/ShardScript">
-    The core language compiler, virtual machine, and runtime. This is the main repository that
-    powers everything else.
+  <Card title="Official Projects" icon="box" href="/related-projects/official-projects">
+    What each official repository and build target contains, and how they fit together.
   </Card>
 
-  {/* PLACEHOLDER: Add more official project cards here. */}
-  <Card title="PLACEHOLDER — Official project name" icon="box">
-    PLACEHOLDER: Short description of the official project, what problem it solves, and how it
-    relates to ShardScript. Replace this card with real content.
+  <Card title="Community Showcase" icon="users" href="/related-projects/community-showcase">
+    The submission guide for third-party projects, including the empty state and required details.
+  </Card>
+
+  <Card title="Installation" icon="download" href="/getting-started/installation">
+    Install the 0.7.0 toolchain and run a script.
+  </Card>
+
+  <Card title="Building from Source" icon="hammer" href="/getting-started/building-from-source">
+    Configure and build the targets listed above with CMake.
   </Card>
 </CardGroup>
 
-## Community showcase
+## Related articles
 
-  Community projects demonstrate how ShardScript is used in real applications, from game scripting
-  and modding to embedded configuration and automation tools.
-
-<CardGroup cols={2}>
-  {/* PLACEHOLDER: Add community project cards here. */}
-  <Card title="PLACEHOLDER — Community project name" icon="users">
-    PLACEHOLDER: Short description of the community project, a link to its repository or website,
-    and a note about how it uses ShardScript. Replace this card with real content.
-  </Card>
-
-  <Card title="PLACEHOLDER — Community project name" icon="users">
-    PLACEHOLDER: Short description of the community project, a link to its repository or website,
-    and a note about how it uses ShardScript. Replace this card with real content.
-  </Card>
-</CardGroup>
-
-## Submit a project
-
-  PLACEHOLDER: Describe how users can submit their own projects to be featured here. For example,
-  open a pull request against the documentation repository, or contact the maintainers through a
-  specific channel.
-
-## See also
-
-  - [`ShardScript on GitHub`](https://github.com/Rikitav/ShardScript) — the core language and runtime.
-  - [`Getting Started`](/getting-started/installation) — install ShardScript and run your first program.
+- [Official Projects](/related-projects/official-projects): inventory of the repositories and build targets.
+- [Community Showcase](/related-projects/community-showcase): how to submit a project built on ShardScript.
+- [Runtime Architecture](/getting-started/runtime-architecture): how the compiler, pragmatic phase, VM, and garbage collector fit together.
+- [Building from Source](/getting-started/building-from-source): build the runtime, framework libraries, and `shard` executable.
+- [Native Library Overview](/library-building/concepts/native-library-overview): what a native library is in 0.7.0.

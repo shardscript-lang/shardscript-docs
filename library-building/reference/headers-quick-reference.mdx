@@ -1,231 +1,188 @@
 ---
-title: Header Reference
+title: Headers Quick Reference
+description: Public ShardScript headers available to native libraries, what each declares, which ones the umbrella header pulls in, and which must be included explicitly.
 ---
 
 ## Summary
 
-  ShardScript native libraries are authored in C++ and compiled into a shared
-  library that exports `ShardLib_GetMetadata` and
-  `ShardLib_EntryPoint`. The public headers live under the
-  ShardScript include directory and expose the macros, symbol-registration API,
-  runtime callback contract, and garbage-collection helpers that a library needs
-  in order to register types and methods with the VM.
+Native ShardScript libraries are C++ shared libraries (or bindings over the flat C ABI) that compile against the public headers under `ShardScript/include`. The umbrella header `<ShardScript.hpp>` pulls in the entire public C++ surface: metadata, symbol registration, the runtime, and almost all of the library framework. Two library-framework headers are not yet listed in the umbrella and must be included explicitly: `<shard/libframework/ScopedPin.hpp>` and `<shard/libframework/adapters/ArrayAdapter.hpp>`. Two additional headers expose the flat C ABI and are not part of the umbrella.
 
 ## Syntax
 
-  Every header is included with the standard C++ preprocessor directive. Paths that
-  start with `shard/` are sub-headers under the ShardScript
-  include tree; `ShardScript.hpp` is the umbrella header that
-  pulls in the most commonly used ones.
+Include paths starting with `shard/` are sub-headers under `ShardScript/include/shard`. The umbrella header lives directly under `ShardScript/include`.
 
 ```cpp
 #include <ShardScript.hpp>
+
+// Not pulled in by the umbrella header; add explicitly when used.
+#include <shard/libframework/ScopedPin.hpp>
+#include <shard/libframework/adapters/ArrayAdapter.hpp>
+```
+
+The public C ABI headers live at the root of `ShardScript/include`. A translation unit includes one of them:
+
+```cpp
+// Full flat C ABI, C++ translation unit.
+#include <ShardScriptExtern.h>
+
+// Filtered C-dialect surface for native libraries written in C or other languages.
+#include <ShardScriptLibrary.h>
 ```
 
 ## Parameters / Arguments
 
-  The table below lists every header a native library is likely to include, the
-  symbols it provides, and the situation in which you should add it. Start with the
-  minimal include set and add headers only when the code you are writing needs the
-  types they declare.
-
-| Header | Purpose | When to add it |
-| --- | --- | ---
-| `<ShardScript.hpp>` | Convenience umbrella header that transitively includes the most common registration and runtime headers. | Add to every .shard.cpp file as the first include. |
-| `<shard/ShardScriptLIB.hpp>` | Defines the SHARDLIB_GETMETADATA and SHARDLIB_ENTRYPOINT export macros. | Add to every library that registers symbols; required for the two extern "C" exports. |
-| `<shard/semantic/SymbolBuilder.hpp>` | SymbolBuilder&lt;T&gt; fluent API for registering namespaces, classes, structs, interfaces, enums, methods, properties, and operators. | Add when you register symbols inside SHARDLIB_ENTRYPOINT. |
-| `<shard/runtime/MethodCallState.hpp>` | CallState and the native callback signature shard::ObjectInstance* Callback(const shard::CallState&). | Add when you write SetCallback callbacks or reference CallState directly. |
-| `<shard/runtime/ObjectInstance.hpp>` | ObjectInstance for reading fields, array elements, string payloads, and primitive values. | Add when a callback inspects arguments, reads this, or manipulates arrays. |
-| `<shard/runtime/GarbageCollector.hpp>` | GarbageCollector helpers for boxing values and allocating instances and arrays. | Add when a callback returns values via context.Collector or allocates managed objects. |
-| `<shard/runtime/NativeAsync.hpp>` | DoAsync, DoValueTask&lt;T&gt;, CompletedTask, FaultedTask, and async scope helpers. | Add when a method returns async.Task or async.ValueTask&lt;T&gt;. |
-| `<shard/runtime/NativeHelpers.hpp>` | GetArgs&lt;T...&gt;, NewObject, CallMethod, GetField, SetField, GetProperty, and SetProperty helpers. | Add when a callback constructs objects, invokes methods, reads fields, or reads primitive arguments by index. |
-| `<shard/semantic/symbols/GenericTypeSymbol.hpp>` | GenericTypeSymbol and related symbols for generic classes and type parameters. | Add when registering or allocating generic types such as List&lt;T&gt; or Dictionary&lt;K,V&gt;. |
-| `<shard/semantic/SymbolFactory.hpp>` | SymbolFactory for constructing array types, constructed generic types, and IEnumerable&lt;T&gt; at registration time. | Add when a field, parameter, or return type uses an array, generic instantiation, or IEnumerable&lt;T&gt;. |
+| Header | Declares | Relationship to `<ShardScript.hpp>` |
+| --- | --- | --- |
+| `<ShardScript.hpp>` | Umbrella header for the public C++ API: `gmt` containers, lexical/parsing types, the symbol model, bytecode, runtime, and most of `libframework`. Emits `#error Never include Windows.h before ShardScript.hpp` if `<Windows.h>` was included first. | This is the header. |
+| `<shard/LibraryMetadata.hpp>` | `ShardLibMetadata`, `ShardLibDependencyInfo`, `shard_string_t`, `SHARDLIB_GETMETADATA(lib)`, `SHARDLIB_ENTRYPOINT(context)`, `SHARDLIB_EXPORT`, and the exported-symbol name macros. | Transitive. |
+| `<shard/ReferenceContract.hpp>` | `EscapeContract` (`BORROWED_REFERENCE`, `INSTANCE_BOUNDED`, `GLOBAL`) and the constants `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`. | Transitive via `MethodSymbol.hpp`. |
+| `<shard/semantic/SymbolBuilder.hpp>` | `SymbolBuilder<T>` specializations for `NamespaceSymbol`, `StructSymbol`, `InterfaceSymbol`, `EnumSymbol`, `DelegateTypeSymbol`, `ConstructorSymbol`, `MethodSymbol`, `PropertySymbol`, `IndexatorSymbol`, `OperatorSymbol`, `AccessorSymbol`, and `TypeParameterSymbol`. | Transitive. |
+| `<shard/semantic/SymbolTable.hpp>` | `SymbolTable`: `get_root_namespace()`, primitive getters (`get_void_primitive`, `get_boolean_primitive`, `get_integer_primitive`, `get_float_primitive`, `get_char_primitive`, `get_string_primitive`, `get_byte_primitive`, `get_nint_primitive`, `get_array_primitive`, `get_null_primitive`), and `get_standard_type(StandardTypes)`. | Transitive. |
+| `<shard/semantic/symbols/MemberSymbol.hpp>` | `SymbolAccesibility`, `SymbolLinking`, and the constants `ACS_PUBLIC`, `ACS_PRIVATE`, `LINK_STATIC`, `LINK_INSTANCE`. | Transitive. |
+| `<shard/semantic/StandardTypes.hpp>` | `StandardTypes` enum for engine interfaces and runtime types (`IPrintable`, `IDisposable`, `IEnumerable`, `IEnumerator`, `IIndexable`, `IThrowable`, `IHashable`, `IComparable`, `Task`, `Task_T`, `TaskCompletionSource_T`, `AsyncAction`, and their member slots). | Transitive. |
+| `<shard/libframework/NativeHandlers.hpp>` | `FuncHandler = void (*)(FuncCallState& state)` and `AsyncFuncHandler = void (*)(AsyncFuncCallState& state)`. | Transitive. |
+| `<shard/libframework/FuncCallState.hpp>` | `FuncCallState`, `InvokeResult`, `InvokeScratch`, `DelegateRef`, plus transitive `FieldView` and `ArrayView`. Provides argument getters, `get_arguments<T...>()`, `set_return*`, `allocate_array`, `throw_runtime`, `throw_argument_null`, `throw_argument_out_of_range`, `propagate`. | Transitive. |
+| `<shard/libframework/AsyncFuncCallState.hpp>` | `AsyncFuncCallState` and `AsyncToken` for async native handlers. | Transitive. |
+| `<shard/libframework/Sink.hpp>` | Ownership claims `Borrowed<T>`, `Bounded<T>`, `Heaped<T>` and `SinkRank`. | Transitive via `FuncCallState.hpp`. |
+| `<shard/libframework/FieldView.hpp>` | `FieldView` for reading and writing one field of an instance without naming the slot twice. | Transitive via `FuncCallState.hpp`. |
+| `<shard/libframework/ArrayView.hpp>` | `ArrayView` for length, indexed element access, and byte storage of a script array. | Transitive via `FuncCallState.hpp`. |
+| `<shard/libframework/NativeWrapper.hpp>` | `wrap_native<&Func>` for handlers that already have a plain function signature. | Transitive. |
+| `<shard/libframework/AsyncMutex.hpp>` | `AsyncMutex` and `RecursiveAsyncMutex`. | Transitive. |
+| `<shard/libframework/adapters/EnumerableAdapter.hpp>` | `EnumerableAdapter` to drive a script `IEnumerable<T>` with a range-for loop. | Transitive. |
+| `<shard/libframework/ScopedPin.hpp>` | `ScopedPin` and `PinBatch` for keeping objects alive across allocations. | Not included by the umbrella; include explicitly. |
+| `<shard/libframework/adapters/ArrayAdapter.hpp>` | `ArrayAdapter` to iterate a script array with a range-for loop. | Not included by the umbrella; include explicitly. |
+| `<shard/runtime/ObjectInstance.hpp>` | `ObjectInstance`, the value handle for a script object. | Transitive. |
+| `<shard/runtime/GarbageCollector.hpp>` | `GarbageCollector`: pinning and allocation helpers. | Transitive. |
+| `<shard/runtime/VirtualMachine.hpp>` | `VirtualMachine`: the running machine, symbol lookup, exceptions, and async launch. | Transitive via `FuncCallState.hpp`. |
+| `<shard/CompilationContext.hpp>` | `CompilationContext`: symbol table access, adding libraries, and compiling. | Transitive. |
+| `<ShardScriptExtern.h>` | Full generated flat C ABI: `shard_status_t`, handle typedefs for every public C++ type, and an `extern "C"` entry point per entity. Includes `<ShardScript.hpp>`, so it is for C++ translation units. | Not included by the umbrella. |
+| `<ShardScriptLibrary.h>` | C-dialect subset of the flat C API for native libraries: handle typedefs, `shard_lib_metadata_t`, `shard_lib_dependency_info_t`, and the bare `SHARDLIB_GETMETADATA` / `SHARDLIB_ENTRYPOINT` macros. | Not included by the umbrella. |
 
 ## Returns
 
-  Including a header makes the declarations listed in its purpose available in the
-  current translation unit. The umbrella header `ShardScript.hpp`
-  is sufficient for the simplest libraries because it transitively pulls in
-  `SymbolBuilder.hpp`, `MethodCallState.hpp`,
-  `ObjectInstance.hpp`, and `GarbageCollector.hpp`.
-  Headers that are not pulled in transitively must be added explicitly:
+Headers do not evaluate or return values. Including one makes the declarations above visible in the current translation unit:
 
-  - **Symbol registration** —  `SymbolBuilder` specializations for  `NamespaceSymbol`, `ClassSymbol`,  `StructSymbol`, `InterfaceSymbol`, and  `EnumSymbol`.
-  - **Callback context** —  `CallState`, its `Args` span, and the `Collector` reference used to box return values.
-  - **Object manipulation** —  `ObjectInstance` methods for field access, array elements, and primitive conversion helpers such as `AsInteger` and  `AsString`.
-  - **Async helpers** —  `DoAsync` and `DoValueTask<T>` when the corresponding header is included.
-  - **Native helpers** —  `GetArgs<T...>`, `NewObject`,  `CallMethod`, `GetField`,  `SetField`, `GetProperty`, and  `SetProperty` when the helpers header is included.
-  - **Generic factories** —  `SymbolFactory::GenericType`,  `SymbolFactory::Array`, and  `SymbolFactory::EnumerableOf` when the factory header is included.
+- **Symbol registration**: `SymbolBuilder<T>` and every symbol class it references, the symbol table, factories, and `EscapeContract`.
+- **Native callbacks**: `FuncHandler`, `AsyncFuncHandler`, `FuncCallState`, `AsyncFuncCallState`, `FieldView`, `ArrayView`, `Sink.hpp` claims, and `wrap_native`.
+- **Runtime access**: `ObjectInstance`, `GarbageCollector`, `VirtualMachine`, and `CompilationContext`.
+- **Library entry points**: the two metadata macros and metadata record types from `<shard/LibraryMetadata.hpp>`.
 
 ## Exceptions / Errors
 
-  - **SHARDLIB_GETMETADATA is undefined**  — You forgot to include `<shard/ShardScriptLIB.hpp>`. The macro is required to produce the `ShardLib_GetMetadata`  export.
-  - **SymbolBuilder is not a template**  — You are registering symbols but did not include the symbol builder header explicitly or transitively. Include `<ShardScript.hpp>`  or `<shard/semantic/SymbolBuilder.hpp>`.
-  - **CallState has no member named Args**  — You referenced `context.Args` without including the callback-state header. Include `<ShardScript.hpp>` or  `<shard/runtime/MethodCallState.hpp>`.
-  - **ObjectInstance is incomplete**  — You forward-declared or missed the object header. Include  `<shard/runtime/ObjectInstance.hpp>`.
-  - **DoAsync was not declared**  — You are implementing an async method but did not include  `<shard/runtime/NativeAsync.hpp>`.
-  - **GenericTypeSymbol is not a type**  — You are declaring generic symbols without including  `<shard/semantic/symbols/GenericTypeSymbol.hpp>`.
+- **`#error Never include Windows.h before ShardScript.hpp`**: `<Windows.h>` was included earlier in the translation unit and defined `_WINDOWS_`. Include `<ShardScript.hpp>` first, or move Windows-dependent code into another file.
+- **Duplicate typedefs or enum redefinition**: Both `<ShardScriptLibrary.h>` and `<ShardScriptExtern.h>` were included in one translation unit. Include exactly one; the C header declares the same ABI as a filtered view of the C++-facing header.
+- **`ScopedPin` or `PinBatch` is undeclared**: Add `#include <shard/libframework/ScopedPin.hpp>`; the umbrella header does not list it.
+- **`ArrayAdapter` is undeclared**: Add `#include <shard/libframework/adapters/ArrayAdapter.hpp>`; the umbrella header does not list it.
+- **`SHARDLIB_GETMETADATA` or `SHARDLIB_ENTRYPOINT` is not defined**: The translation unit included only a sub-header that does not reach `<shard/LibraryMetadata.hpp>`. Include `<ShardScript.hpp>` or `<shard/LibraryMetadata.hpp>` directly.
+- **`gmt/...` header not found**: The engine's public headers include `gmt` headers from `ShardScript/third-party/string-intern/include`. Add that directory to the include path alongside `ShardScript/include`.
+- **`<ShardScriptExtern.h>` fails in C**: That header includes `<ShardScript.hpp>` and is meant for C++ translation units. C bindings include `<ShardScriptLibrary.h>`.
 
 ## Remarks
 
-  **Minimal include set.** The smallest practical library includes the
-  umbrella header and the library macro header. The umbrella header covers registration,
-  callback state, object manipulation, and garbage collection for the common case.
+**What the umbrella covers.** `<ShardScript.hpp>` is a full umbrella header, not a convenient subset. It includes `<shard/LibraryMetadata.hpp>`, the semantic headers (including `SymbolBuilder.hpp` and `SymbolTable.hpp`), the compilation headers, the runtime headers (`ObjectInstance`, `GarbageCollector`, `VirtualMachine`, `AsyncRuntime`), and the library-framework headers `NativeHandlers.hpp`, `FuncCallState.hpp` (which brings `FieldView`, `ArrayView`, and `Sink.hpp`), `AsyncFuncCallState.hpp`, `NativeWrapper.hpp`, `AsyncMutex.hpp`, and `adapters/EnumerableAdapter.hpp`. Only `<shard/libframework/ScopedPin.hpp>` and `<shard/libframework/adapters/ArrayAdapter.hpp>` are currently absent from its library-framework block.
 
-```cpp
-#include <ShardScript.hpp>
-```
+**Include order.** Include `<ShardScript.hpp>` before any header that pulls in `<Windows.h>`. Other standard library headers are unaffected. `using namespace shard;` after the include block is the common style; qualifying with `shard::` works equally well.
 
-  **When to add headers incrementally.** Start with the minimal set above.
-  Add `<shard/runtime/NativeAsync.hpp>` as soon as you return
-  a Task or ValueTask. Add
-  `<shard/semantic/symbols/GenericTypeSymbol.hpp>` and
-  `<shard/semantic/SymbolFactory.hpp>` when you register or
-  allocate generic types. Keeping the include list close to what the file actually uses
-  makes the build graph easier to reason about and reduces recompilation when upstream
-  headers change.
+**Explicit includes for library code.** The simplest workable include block in a library source file is `<ShardScript.hpp>` plus the two non-transitive headers when the file uses them. Including a sub-header directly (for example `<shard/semantic/SymbolBuilder.hpp>`) is valid, but that sub-header expects its own prerequisites; for example `SymbolBuilder.hpp` includes `CompilationContext.hpp` and `LibraryMetadata.hpp` itself, while the two missing framework headers still need to be added by hand. Do not define the two exported functions by hand: the macros in `<shard/LibraryMetadata.hpp>` produce them.
 
-  **Transitive includes.** Because `ShardScript.hpp`
-  is an umbrella header, it may include headers that your file does not directly use.
-  Do not rely on transitive includes for symbols you reference explicitly; include the
-  corresponding sub-header directly. This protects your library from breaking if the
-  umbrella header's internal include set changes.
+**C ABI headers.** `<ShardScriptLibrary.h>` and `<ShardScriptExtern.h>` are generated by `tools/capi` (`capigen`) from the C++ headers. The C header is a filtered view that contains the surface a native library needs plus the library entry-point definitions, using pointer parameters (`shard_lib_metadata_t*`, `shard_CompilationContext_t`) and object-like `SHARDLIB_GETMETADATA` / `SHARDLIB_ENTRYPOINT` macros. `<ShardScriptExtern.h>` is the complete flat C ABI: it declares `extern "C"` entry points for every public C++ entity and shields the boundary from C++ exceptions. Both headers share the same symbols and ABI.
 
-  **Include order.** There is no required order among ShardScript headers,
-  but place system headers such as `<cstdint>` or
-  `<string>` before ShardScript headers, and place project
-  headers last. Use `using namespace shard;` only after the
-  includes, or qualify names with the `shard::` prefix.
-
-<Info>
-Always include `<shard/ShardScriptLIB.hpp>` in addition to
-  the umbrella header. The macros it defines are not optional: they create the two
-  `extern &quot;C&quot;` exports that the ShardScript loader looks
-  for when it loads your shared library.
-</Info>
+**Engine linkage and third-party include directories.** A native library links against the ShardScript runtime shared library and compiles with both `ShardScript/include` and `ShardScript/third-party/string-intern/include` on its include path. The build setup for both in-tree and out-of-tree libraries is covered in [Library build setup](/library-building/how-to/library-build-setup).
 
 ## Examples
 
-  **Minimal library with only the umbrella and macro headers.** This is the
-  smallest include set that still produces a valid native library. It is suitable for a
-  library that defines a namespace and a few static methods whose callbacks only need
-  primitive arguments and boxed return values.
+**Minimal library using only the umbrella header.** This is the smallest include set that produces a valid native library: metadata, one handler, and one registration block.
 
 ```cpp
 #include <ShardScript.hpp>
 
 using namespace shard;
 
-SHARDLIB_GETMETADATA
+static void double_value_handler(FuncCallState& state)
 {
-    lib.Name        = L"shard.example";
+    std::int64_t value = state.get_integer_argument(0);
+    state.set_return_integer(value * 2);
+}
+
+SHARDLIB_GETMETADATA(lib)
+{
+    lib.Name = L"shard.example";
     lib.Description = L"Minimal header example";
-    lib.Version     = L"1.0.0";
+    lib.Version = L"1.0.0";
 }
 
-static ObjectInstance* double_value(const CallState& context)
+SHARDLIB_ENTRYPOINT(context)
 {
-    std::int64_t value = context.Args[0]->AsInteger();
-    return context.Collector.FromValue(value * 2);
-}
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
 
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> ns(context, L"example");
+    SymbolBuilder<NamespaceSymbol> example(context, L"example");
+    SymbolBuilder<StructSymbol> math = example.add_struct(L"Math", LINK_STATIC, ACS_PUBLIC);
 
-    ns.AddMethod(L"Double", TYPE_INT, LINK_STATIC)
-        .AddParameter(L"value", TYPE_INT)
-        .SetCallback(&double_value);
+    math.add_method(L"double_value", intType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"value", intType, ESC_BORROW)
+        .set_callback(&double_value_handler);
 }
 ```
 
-  **Typical library that works with objects and arrays.** The umbrella header
-  already covers `ObjectInstance` and
-  `GarbageCollector`, so the extra headers are only the ones that
-  are not transitively included.
+**Explicit includes for pinning and array iteration.** `ScopedPin` and `ArrayAdapter` must be included directly because the umbrella header does not pull them in.
 
 ```cpp
 #include <ShardScript.hpp>
+#include <shard/libframework/ScopedPin.hpp>
+#include <shard/libframework/adapters/ArrayAdapter.hpp>
 
 using namespace shard;
 
-SHARDLIB_GETMETADATA
-{
-    lib.Name        = L"shard.containers";
-    lib.Description = L"Collection helpers";
-    lib.Version     = L"1.0.0";
-}
+static StructSymbol* g_resultElementType = nullptr;
 
-static ObjectInstance* first_element(const CallState& context)
+static void copy_ints_handler(FuncCallState& state)
 {
-    ObjectInstance* array = context.Args[0];
+    ObjectInstance source = state.get_argument(0);
+    ArrayAdapter adapter(source);
 
-    if (array == nullptr || array == GarbageCollector::NullInstance)
+    std::int64_t count = 0;
+    for (ObjectInstance element : adapter)
     {
-        return context.Collector.FromValue(std::wstring());
+        count = count + 1;
     }
 
-    ObjectInstance* first = array->GetElement(0, context.Frame);
-    return first;
-}
+    ObjectInstance result = state.allocate_array(g_resultElementType, count);
 
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> ns(context, L"containers");
+    // Each store into the new array can allocate, so keep the result reachable for the loop.
+    ScopedPin pin(state.get_vm().get_collector(), result);
 
-    ns.AddMethod(L"First", TYPE_ANY, LINK_STATIC)
-        .AddParameter(L"source", TYPE_ANY)
-        .SetCallback(&first_element);
-}
-```
-
-  **Advanced library with async and generics.** Add the async and generic
-  headers explicitly because they are not pulled in by the umbrella header.
-
-```cpp
-#include <ShardScript.hpp>
-#include <shard/runtime/NativeAsync.hpp>
-#include <shard/semantic/symbols/GenericTypeSymbol.hpp>
-#include <shard/semantic/SymbolFactory.hpp>
-
-using namespace shard;
-
-SHARDLIB_GETMETADATA
-{
-    lib.Name        = L"shard.advanced";
-    lib.Description = L"Async and generic example";
-    lib.Version     = L"1.0.0";
-}
-
-static ObjectInstance* delayed_value(const CallState& context) noexcept
-{
-    return DoValueTask<std::int64_t>(context, [](AsyncValueScope<std::int64_t> async)
+    std::int64_t index = 0;
+    for (ObjectInstance element : adapter)
     {
-        async.Delay(500, [async]() mutable
-        {
-            // Complete the task after the requested delay.
-            async.Complete(42);
-        });
-    });
-}
+        state.array(result).set_at(index, element);
+        index = index + 1;
+    }
 
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> ns(context, L"advanced");
-
-    ns.AddMethod(L"DelayedValue", TYPE_ANY, LINK_STATIC)
-        .SetCallback(&delayed_value);
+    state.set_return(result);
 }
 ```
+
+**Flat C ABI.** A library written in C includes `<ShardScriptLibrary.h>`, assigns through the `lib` pointer, and receives a `shard_CompilationContext_t` handle in its entry point:
+
+- Declare the metadata with the bare `SHARDLIB_GETMETADATA` macro and assign `lib->Name`, `lib->Description`, `lib->Version`, `lib->Dependencies`, and `lib->DependenciesLength` on `shard_lib_metadata_t`.
+- Declare the entry point with the bare `SHARDLIB_ENTRYPOINT` macro and call the C registration functions using the `context` handle.
+
+The generated entry points for that surface are documented in [Flat C ABI](/library-building/reference/c-abi).
 
 ## See also
 
-  - [`library-building/shardlib-entrypoint`](/library-building/reference/shardlib-entrypoint) — library entry point macros.
-  - [`library-building/native-callback-helpers`](/library-building/reference/native-callback-helpers) — callback helper functions.
-  - [`library-building/async-helpers-reference`](/library-building/reference/async-helpers-reference) — async helper reference.
+- [SHARDLIB_GETMETADATA and SHARDLIB_ENTRYPOINT](/library-building/reference/shardlib-entrypoint)
+- [Accessibility and linking values](/library-building/reference/accessibility-and-linking)
+- [Flat C ABI](/library-building/reference/c-abi)
+- [Native library overview](/library-building/concepts/native-library-overview)
+- [Library build setup](/library-building/how-to/library-build-setup)
 
 ## Source
 
-  The native side of this API is implemented in `shard/runtime/NativeHelpers.hpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/runtime/NativeHelpers.hpp`.
+- [`ShardScript/include/ShardScript.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/ShardScript.hpp): umbrella header and its Windows guard.
+- [`ShardScript/include/shard/LibraryMetadata.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/LibraryMetadata.hpp): metadata types and entry-point macros.
+- [`ShardScript/include/ShardScriptLibrary.h`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/ShardScriptLibrary.h): C-dialect library surface.
+- [`ShardScript/include/ShardScriptExtern.h`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.h): full flat C ABI declarations.
+- [`ShardScript/include/shard/libframework/ScopedPin.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/ScopedPin.hpp): pinning helpers omitted from the umbrella.
+- [`ShardScript/include/shard/libframework/adapters/ArrayAdapter.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/adapters/ArrayAdapter.hpp): array iteration adapter omitted from the umbrella.

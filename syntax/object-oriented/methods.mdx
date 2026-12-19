@@ -5,7 +5,7 @@ description: Declare instance, static, generic, and async methods on a struct, u
 
 ## Summary
 
-A method is a named callable member declared with `func` inside a `struct` or an `interface`. Every method has a parameter list and a body: a braced block, a single expression introduced by `=>`, or — inside an interface only — no body at all. A method can be instance or `static`, generic, `async`, or an operator implementation. A struct can also declare a `drop` finalizer, which uses the `drop` keyword instead of `func`.
+A method is a named callable member declared with `func` inside a `struct` or an `interface`. Every method has a parameter list and a body: a braced block, a single expression introduced by `=>`, or (inside an interface only) no body at all. A method can be instance or `static`, generic, `async`, or an operator implementation. A struct can also declare a `drop` finalizer, which uses the `drop` keyword instead of `func`.
 
 At namespace scope the same `func` keyword declares a free function rather than a member. See [Functions and Delegates](/syntax/functional/functions-and-delegates).
 
@@ -47,13 +47,13 @@ Parameters are written as `name: Type` and separated by commas. The type is mand
 | Generic parameter list | `func Map<T>(value: T) -> T` | `T` is bound per call or instantiation. |
 | Constraint on generics | `func Map<T>(value: T) -> T where T : IHashable` | `T` must satisfy the listed constraints. |
 
-An instance method receives an implicit receiver named `this`. It is not written in the parameter list; the receiver occupies frame argument slot 0, and the first declared parameter occupies slot 1.
+An instance method receives an implicit receiver named `this`. It is not written in the parameter list.
 
-Overloads are distinguished by name and parameter list — parameter count and parameter types. The return type does not participate in overload resolution.
+Overloads are distinguished by name and parameter list: parameter count and parameter types. The return type does not participate in overload resolution.
 
 ## Returns
 
-The `-> ReturnType` clause is optional only when the body yields a value. When the clause is absent, the compiler infers the return type from the returned expressions of a block body or from the expression of an expression body. A method that returns nothing must declare `-> void`; leaving the clause off a body that never returns a value leaves the return type unresolved, and each call reports `Method 'Name' return type not resolved`.
+The `-> ReturnType` clause is optional only when the body yields a value. When the clause is absent, the compiler infers the return type from the returned expressions of a block body or from the expression of an expression body. A method that returns nothing must declare `-> void`; leaving the clause off a body that returns no value leaves the return type unresolved, and each call reports `Method 'Name' return type not resolved`.
 
 For an `async` method the declared type is the unwrapped result type. Callers do not see that type directly; the call expression is a task.
 
@@ -67,32 +67,32 @@ For an `async` method the declared type is the unwrapped result type. Callers do
 
 ## Exceptions / Errors
 
-- **Return type unresolved** — leaving off `-> ReturnType` on a body that never returns a value, then calling the method, reports `Method 'Name' return type not resolved`.
-- **Missing body** — a `func` declared in a struct (rather than an interface) without a body reports `Method should have a Body, as it's not marked as 'abstract'`.
-- **Body in an interface** — a `func` declared in an interface that has a body reports `Method should not have a Body, as it's declared inside interface`.
-- **Inaccessible method** — calling a `private` method from outside the declaring type reports `Method 'Name' is not accessible`.
-- **Instance method through the type** — calling an instance method as `Type.Method()` reports `Cannot call instance method 'Name' from type context`.
-- **`this` in a static method** — a `static` method has no receiver, so `this` reports `Symbol 'this' not found in current scope`.
-- **No matching overload** — a call whose arguments do not fit any overload reports `Method 'Name' does not have an overload that accepts the supplied arguments`.
-- **Ambiguous overload** — two candidates that score equally report `The call to 'Name' is ambiguous between multiple overloads`.
-- **Misplaced finalizer forms** — `drop` with a parameter list reports `'drop' takes no parameters`, `drop -> Type` reports `'drop' declares no return type`, and a `static drop` reports `'drop' is an instance member`.
-- **Unhandled throwing call** — a call that may throw must be handled or propagated with the `try` prefix. See [Exceptions](/syntax/control-flow/exceptions).
+- **Return type unresolved.** Leaving off `-> ReturnType` on a body that returns no value, then calling the method, reports `Method 'Name' return type not resolved`.
+- **Missing body.** A `func` declared in a struct (rather than an interface) without a body reports `Method should have a Body, as it's not marked as 'abstract'`.
+- **Body in an interface.** A `func` declared in an interface that has a body reports `Method should not have a Body, as it's declared inside interface`.
+- **Inaccessible method.** Calling a `private` method from outside the declaring type reports `Method 'Name' is not accessible`.
+- **Instance method through the type.** Calling an instance method as `Type.Method()` reports `Cannot call instance method 'Name' from type context`.
+- **`this` in a static method.** A `static` method has no receiver, so `this` reports `Symbol 'this' not found in current scope`.
+- **No matching overload.** A call whose arguments do not fit any overload reports `Method 'Name' does not have an overload that accepts the supplied arguments`.
+- **Ambiguous overload.** Two candidates that score equally report `The call to 'Name' is ambiguous between multiple overloads`.
+- **Misplaced finalizer forms.** `drop` with a parameter list reports `'drop' takes no parameters`, `drop -> Type` reports `'drop' declares no return type`, and a `static drop` reports `'drop' is an instance member`.
+- **Unhandled throwing call.** A call that may throw must be handled or propagated with the `try` prefix. See [Exceptions](/syntax/control-flow/exceptions).
 
 ## Remarks
 
-**Instance and static.** An instance method binds `this` to the receiver and is called through an object or interface reference. A `static` method binds no receiver; its first declared parameter uses argument slot 0 and it is called through the type name. `this` exists only inside instance methods.
+**Instance and static.** An instance method binds `this` to the receiver and is called through an object or interface reference. A `static` method binds no receiver: its parameters are the only arguments, and it is called through the type name. `this` exists only inside instance methods.
 
-**Overloading.** Several methods may share a name when their parameter lists differ. The compiler scores each candidate against the argument types and picks the lowest score; if two candidates score equally, the call reports `The call to 'Name' is ambiguous between multiple overloads`. Overloading is resolved at compile time — ShardScript has no dynamic dispatch and no `virtual` or `override` modifiers.
+**Overloading.** Several methods may share a name when their parameter lists differ. The compiler chooses the overload whose parameters match the arguments with the fewest conversions; if two candidates match equally well, the call reports `The call to 'Name' is ambiguous between multiple overloads`. Overloading is resolved at compile time. ShardScript has no dynamic dispatch and no `virtual` or `override` modifiers.
 
 **Generic methods.** A method may declare its own type parameters, independent of the enclosing type. Type arguments are usually inferred from the argument types, or written explicitly at the call (`c.Identity<int>(5)`). A `where` clause restricts the type parameters; see [Generic Constraints](/syntax/object-oriented/generic-constraints).
 
-**Expression bodies.** `func Name(...) -> ReturnType => expression;` evaluates `expression` and returns its value. If the return type is `void`, the expression is evaluated and its value discarded. An expression-bodied method is emitted exactly like a one-statement block body.
+**Expression bodies.** `func Name(...) -> ReturnType => expression;` evaluates `expression` and returns its value. If the return type is `void`, the expression is evaluated and its value discarded. An expression-bodied method behaves exactly like a single-statement block body.
 
-**Async methods.** `async` does not wrap the declared type — it marks the method as one whose calls produce a task. Write `async func Load() -> int`; a call evaluates to `Task<int>`. Write `async func Run() -> void`; a call evaluates to `Task`. There is no compiler-generated state machine: `await` suspends the live frame and the event loop resumes it. `await` is also valid in synchronous functions, including `Main`. `Main` itself cannot be `async`. See [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks).
+**Async methods.** `async` does not wrap the declared type. It marks the method as one whose calls produce a task. Write `async func Load() -> int`; a call evaluates to `Task<int>`. Write `async func Run() -> void`; a call evaluates to `Task`. `await` suspends the method and resumes it when the awaited task completes. `await` is also valid in synchronous functions, including `Main`. `Main` itself cannot be `async`. See [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks).
 
-**Drop finalizers.** `drop { ... }` and `drop => expression;` declare a finalizer. It runs when a value the frame owns goes out of scope or its slot is rebound, and when the collector reclaims a heap-owned instance. A returned value belongs to the caller, so the returning frame does not finalize it. An unnamed droppable temporary always travels as a heap object, because no scope would finalize it in place. See [Drop and Weak](/syntax/resource-management/drop-and-weak).
+**Drop finalizers.** `drop { ... }` and `drop => expression;` declare a finalizer. It runs when a variable that holds the value goes out of scope or is reassigned, and when the collector reclaims an instance that lives on the heap. A returned value belongs to the caller, so the returning function does not finalize it. An unnamed temporary with a finalizer is allocated on the heap, because no variable scope would finalize it in place. See [Drop and Weak](/syntax/resource-management/drop-and-weak).
 
-**Operators and extension methods.** Operators are declared with `operator` and are always `public` and `static`; see [Operator Overloading](/syntax/object-oriented/operator-overloading). A `static func` whose first parameter is the receiver can be called as an extension; see [Extension Methods](/syntax/object-oriented/extension-methods).
+**Operators and extension methods.** Operators are declared with `operator` and must be `public` and `static`; see [Operator Overloading](/syntax/object-oriented/operator-overloading). A `static func` whose first parameter is the receiver can be called as an extension; see [Extension Methods](/syntax/object-oriented/extension-methods).
 
 **Interface members.** A method declared in an interface has no body and is implicitly public and virtual. A struct implements it by declaring a method with a matching signature. See [Interfaces](/syntax/object-oriented/interfaces).
 
@@ -257,15 +257,15 @@ func Main() -> void
 
 ## See also
 
-- [Functions and Delegates](/syntax/functional/functions-and-delegates) — free functions and the `func` keyword outside a type.
-- [Constructors](/syntax/object-oriented/constructors) — the `new` member used to initialize an instance.
-- [Fields and Properties](/syntax/object-oriented/fields-and-properties) — data members and `Name -> Type` accessors.
-- [Interfaces](/syntax/object-oriented/interfaces) — bodyless method contracts and dispatch.
-- [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints) — type parameters and `where` clauses.
-- [Extension Methods](/syntax/object-oriented/extension-methods) — `static func` members called as extensions.
-- [Operator Overloading](/syntax/object-oriented/operator-overloading) — operators as static methods.
-- [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks) — the `async` modifier end to end.
-- [Drop and Weak](/syntax/resource-management/drop-and-weak) — finalizers and weak references.
+- [Functions and Delegates](/syntax/functional/functions-and-delegates): free functions and the `func` keyword outside a type.
+- [Constructors](/syntax/object-oriented/constructors): the `new` member used to initialize an instance.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties): data members and `Name -> Type` accessors.
+- [Interfaces](/syntax/object-oriented/interfaces): bodyless method contracts and dispatch.
+- [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints): type parameters and `where` clauses.
+- [Extension Methods](/syntax/object-oriented/extension-methods): `static func` members called as extensions.
+- [Operator Overloading](/syntax/object-oriented/operator-overloading): operators as static methods.
+- [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks): the `async` modifier end to end.
+- [Drop and Weak](/syntax/resource-management/drop-and-weak): finalizers and weak references.
 
 ## Source
 

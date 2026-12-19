@@ -1,11 +1,11 @@
 ---
 title: Closures
-description: How a ShardScript lambda keeps the outer values it uses, what a CaptureBox copies, and which captures the compiler rejects.
+description: How a ShardScript lambda keeps the outer values it uses, what is copied when it is created, and which captures the compiler rejects.
 ---
 
 ## Summary
 
-A **closure** is a [pipe lambda](/syntax/functional/lambda-expressions) together with the outer values it uses. ShardScript lowers a lambda into a compiler-generated, private `CaptureBox` struct: the captured values become fields of that box, the lambda body becomes the box's `Invoke` method, and capture itself is a **shallow by-value copy** made when the lambda expression is evaluated.
+A closure is a [pipe lambda](/syntax/functional/lambda-expressions) together with the outer values it uses. When a lambda refers to a local or parameter of the surrounding function, the lambda keeps its own copy of that value from the moment it is created. The resulting delegate value can be returned, stored, or passed around and keeps working after the original call has finished.
 
 ## What problem it solves
 
@@ -15,37 +15,16 @@ A delegate is a value, so it can outlive the call that created it. Without closu
 - A factory returns a function preconfigured with the arguments of the factory call.
 - A callback keeps the state it must update when the host raises an event.
 
-The copy is shallow and by value, which keeps the model predictable: the closure never observes a later write to an outer local, and the outer local never observes a write the closure makes.
+Capture is shallow and by value, which keeps the model predictable: a later write to an outer local does not reach the closure, and a write inside the closure does not reach the outer local.
 
 ## How it works
 
-While the declaration pass walks a lambda, it creates a synthetic `StructSymbol` named `CaptureBox` with private accessibility, owned by the enclosing declaration. It then adds one instance method named `Invoke` whose signature mirrors the delegate type the lambda is bound against, and binds the lambda body as the body of that method.
+When a lambda expression is evaluated, ShardScript records the outer variables the body refers to and copies their current values into the new delegate value:
 
-The expression binder then resolves each identifier used in the body. An identifier that is not declared inside the lambda and is not static is a capture. The emitter records the ordered capture list, gives the box one field per capture, and emits, at the point where the lambda expression is evaluated:
-
-1. Storage for the box — a heap cell, or a frame slot when the box cannot escape.
-2. One store per captured value, copying the value the outer local holds at that moment.
-3. A delegate value whose receiver is the box.
-
-The conceptual shape of the lowering is:
-
-```csharp
-// conceptual: the compiler synthesizes this for the lambda `|n| => n + amount`
-private struct CaptureBox
-{
-    public amount: int;
-
-    public func Invoke(n: int) -> int
-    {
-        return n + amount;
-    }
-}
-```
-
-Two consequences follow directly from that shape:
-
-- **Capture happens once.** The stores run when the lambda expression is evaluated, not when it is invoked. Assigning to the outer local later changes nothing the box has already copied.
-- **Placement is decided by escape analysis.** If the delegate cannot outlive the frame that creates it, `PlacementAnalyzer` gives the box a `Stack` verdict and the emitter hands out the slot address (`LOAD_SLOT_ADDR`) instead of allocating. A box that is stored into a field, returned, or captured by another lambda is placed on the `Heap`.
+1. Each referenced local or parameter that is not declared inside the lambda is captured.
+2. For a local holding a scalar (`int`, `float`, `bool`, `char`, enum), the scalar itself is copied.
+3. For a local holding a reference-shaped value (a `struct` instance, an array, an interface, a delegate), the reference is copied, so both sides keep using the same object.
+4. From then on, the lambda reads and writes its own copy; the outer local is not affected.
 
 ```csharp
 using stdio;
@@ -56,7 +35,6 @@ delegate IntFunc(n: int) -> int;
 
 func MakeAdder(amount: int) -> IntFunc
 {
-    // the box escapes through the return value, so it is heap-allocated
     return |n| => n + amount;
 }
 
@@ -71,27 +49,32 @@ func Main() -> void
 15
 ```
 
+Two consequences follow directly from those rules:
+
+- **Capture happens once, when the lambda is created.** Assigning to the outer local after the lambda expression has been evaluated changes nothing the lambda sees.
+- **The compiler chooses where the captured values live.** It decides whether a lambda can be kept in cheap call-local storage or must be allocated normally, based on whether it escapes the call. The source code is the same either way.
+
 ## Key ideas
 
-**Capture is shallow.** The box stores a copy of the *value* the outer local holds. Primitives (`int`, `float`, `bool`, `char`, …) are copied outright, so a `int` capture is an independent number. A struct, array, interface or delegate capture is a reference, so the box shares the object with the outer code — mutating a field through the captured reference is visible on both sides.
+**Capture is shallow.** The lambda stores a copy of the *value* the outer local holds. Primitives (`int`, `float`, `bool`, `char`, ...) are copied outright, so an `int` capture is an independent number. A struct, array, interface or delegate capture copies only the reference, so the lambda shares the object with the outer code. Mutating a field through the captured reference is visible on both sides.
 
-| Outer variable | What the box holds | Effect of mutation |
+| Outer variable | What the closure holds | Effect of mutation |
 | --- | --- | --- |
-| `int`, `float`, `bool`, `char`, enum | an independent copy of the scalar | box and outer local diverge |
+| `int`, `float`, `bool`, `char`, enum | an independent copy of the scalar | closure and outer local diverge |
 | `struct` instance, `T[]`, interface, delegate | a reference to the same object | both sides observe the change |
 
-**Writes stay inside the box.** A captured local is a field of the box, so assigning to it inside the lambda updates the box, not the frame slot the outer variable occupies. The box's copy survives between invocations of that same delegate, which makes a closure a small stateful object — but the outer local still reads its original value.
+**Writes stay inside the lambda's copy.** Assigning to a captured scalar inside the lambda updates the lambda's copy, not the outer variable. The copy survives between invocations of that same delegate, which makes a closure a small stateful object, but the outer local still reads its original value.
 
-**`this` and instance members cannot be captured.** A lambda that refers to an instance member of its enclosing struct — implicitly by bare name, or through `this` — is rejected at emission with an `unsupported` diagnostic. Move the value into a local first, or capture the object explicitly (for example `other.Name`, where the receiver is an expression rather than the implicit instance).
+**`this` and instance members cannot be captured.** A lambda that refers to an instance member of its enclosing struct or interface is rejected at compile time, whether by bare name or through `this`. Copy the value into a local first, or capture a second object explicitly (for example `other.Name`, where the receiver is an expression rather than the enclosing instance).
 
-**Generic type parameters cannot be captured.** If a capture field's type still mentions a type parameter of the enclosing declaration, emission fails: the box layout would have to vary per instantiation.
+**Generic type parameters cannot be captured.** If the enclosing declaration is generic, a lambda whose parameters, return type, or captured values mention a type parameter is rejected at compile time.
 
-**Static members are not captures.** A `static` field or function resolves through the type, so referring to it inside a lambda adds nothing to the box.
+**Static members are not captures.** A `static` field or function resolves through the type, so referring to it inside a lambda captures nothing.
 
-**A lambda without captures still has a box.** The box is synthesized for every lambda expression; with no captures it simply has no fields. Its cost is one empty object when it escapes, and often nothing at all when `PlacementAnalyzer` can put it in the frame.
+**A lambda that captures nothing is still a lambda.** It holds no outer values and behaves the same in every other respect.
 
-<Info title="Prefer one box over many">
-Every distinct lambda expression receives its own box. Reusing a single lambda value instead of writing the same body twice keeps one box alive rather than several, and lets the escape analysis stack-place it more often.
+<Info title="Reuse a lambda value">
+Each lambda expression creates a new delegate value with a fresh copy of its captured values every time it is evaluated. When several callers should share one copy, evaluate the lambda once and pass the resulting delegate value around.
 </Info>
 
 ## When to use / When not to use
@@ -151,7 +134,7 @@ func Main() -> void
     bump();
     bump();
 
-    // the closure incremented the box's copy; the frame slot never changed
+    // the closure incremented its own copy; count never changed
     println(count);
 }
 ```
@@ -185,7 +168,7 @@ func Main() -> void
     bump();
     bump();
 
-    // the box holds the same reference, so the mutation is visible here
+    // the closure holds the same reference, so the mutation is visible here
     println(shared.Total);
 }
 ```
@@ -209,7 +192,7 @@ func Main() -> void
 
     for i in 0..3
     {
-        // every iteration evaluates the lambda once, so each box holds its own i
+        // every iteration evaluates the lambda once, so each callback keeps its own i
         handlers[i] = | | => println(i);
     }
 
@@ -227,7 +210,7 @@ func Main() -> void
 ```
 
 <Warning title="Captures that do not compile">
-Referencing an instance member, `this`, or a generic type parameter from inside a lambda is rejected when the bytecode is emitted.
+Referencing an instance member, `this`, or a generic type parameter from inside a lambda is rejected when the program is compiled.
 
 ```csharp
 using stdio;
@@ -254,7 +237,7 @@ struct Greeter
 
 func Publish<T>(value: T) -> VoidFunc
 {
-    // rejected: the capture field would have type T
+    // rejected: the capture would have type T
     return | | => println(value);
 }
 ```
@@ -272,9 +255,9 @@ Read the member into a local before creating the lambda, and keep the captured t
     Declaring delegate types and storing callable values.
   </Card>
   <Card title="Garbage collection" href="/syntax/resource-management/garbage-collection">
-    Where an escaping capture box lives and when it is reclaimed.
+    When a delegate and the values it captured are reclaimed.
   </Card>
   <Card title="Object lifetime" href="/syntax/resource-management/object-lifetime">
-    Frame placement, return slots, and when a value is released.
+    When a value is released and how long a reference stays valid.
   </Card>
 </CardGroup>

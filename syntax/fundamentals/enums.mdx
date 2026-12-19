@@ -21,7 +21,7 @@ description: Named integer constants in ShardScript, including explicit values, 
 | Basic enum | `enum Name { A, B, C }` | Values start at `0` and increment by one |
 | Explicit values | `enum Name { A = 1, B = 5, C }` | `C` continues from the previous value as `6` |
 | Flags enum | `enum Name : flags { A, B, C }` | Values are `1 << i`; initializers are rejected |
-| Explicit underlying type | `enum Name : int { A, B }` | Accepted spelling; storage is always signed 64-bit |
+| Explicit underlying type | `enum Name : int { A, B }` | Accepted spelling; storage stays signed 64-bit |
 | Bodyless enum | `enum Name;` | Declares an enum with no constants |
 | Constant access | `Name.Field` | Static constant of the enum type |
 | Field shorthand | `Permissions.Read \| Write` | A bare constant name where the expected type is the enum |
@@ -55,12 +55,12 @@ enum inside a struct or interface reports `Enums can only be declared inside Nam
 
 ## Parameters / Arguments
 
-  - *Name* — the enum identifier. Constants are read as `Name.Field`.
-  - *Field* — an enum constant. A bare constant name is accepted wherever the compiler already knows
+  - *Name*: the enum identifier. Constants are read as `Name.Field`.
+  - *Field*: an enum constant. A bare constant name is accepted wherever the compiler already knows
     the expected type is this enum: in a variable initializer, assignment right-hand side, argument,
     return value, and on the right of `==`, `!=`, `and`, `or`, `&`, or `|` whose left operand has
     the enum type.
-  - *value* — for a non-flags enum, a single non-negative integer literal. Expressions such as
+  - *value*: for a non-flags enum, a single non-negative integer literal. Expressions such as
     `1 + 1`, casts, negative literals, and named constants are rejected.
 
 ## Returns
@@ -74,21 +74,21 @@ enum inside a struct or interface reports `Enums can only be declared inside Nam
 
 ## Exceptions / Errors
 
-  - **Wrong scope** — `Enums can only be declared inside Namespace` when an enum is nested in a
+  - **Wrong scope.** `Enums can only be declared inside Namespace` when an enum is nested in a
     struct or interface.
-  - **Generic enums** — `Enums cannot declare generic type parameters`.
-  - **Initializer in a flags enum** — `Flags enum fields cannot have initializers.`
-  - **Non-literal initializer** — `Enum field initializer must be a constant integer literal` for
+  - **Generic enums.** `Enums cannot declare generic type parameters`.
+  - **Initializer in a flags enum.** `Flags enum fields cannot have initializers.`
+  - **Non-literal initializer.** `Enum field initializer must be a constant integer literal` for
     `A = 1 + 1`, `A = -1`, a cast, or another constant.
-  - **Bitwise on a non-flags enum** — `Cannot combine values of non-flags enum 'NormalEnum'` for
+  - **Bitwise on a non-flags enum.** `Cannot combine values of non-flags enum 'NormalEnum'` for
     `NormalEnum.First | NormalEnum.Second`.
-  - **Mismatched enum types** — `Operator 'op_PipeOperator' cannot be applied to operands of type 'A' and 'B'` when `&` or `|` mixes two different enum types.
-  - **Cross-enum comparison** — comparing two different enum types reports
+  - **Mismatched enum types.** `Operator 'op_PipeOperator' cannot be applied to operands of type 'A' and 'B'` when `&` or `|` mixes two different enum types.
+  - **Cross-enum comparison.** Comparing two different enum types reports
     `Type mismatch in comparison: 'A' and 'B'`.
-  - **Member not found** — `color.ToString()` fails with `No method named 'ToString' exists in the current context`, and `access.HasFlag(Permissions.Read)` fails with `No method named 'HasFlag' exists in the current context`; neither member exists.
-  - **Ordering comparisons** — `<`, `<=`, `>`, and `>=` are not defined for enums and report
+  - **Member not found.** `color.ToString()` fails with `No method named 'ToString' exists in the current context`, and `access.HasFlag(Permissions.Read)` fails with `No method named 'HasFlag' exists in the current context`; neither member exists.
+  - **Ordering comparisons.** `<`, `<=`, `>`, and `>=` are not defined for enums and report
     `Operator 'op_LessOperator' is not defined for type 'Color'`. Only `==` and `!=` are supported.
-  - **Missing conversion from `int`** — assigning an `int` to an enum reports
+  - **Missing conversion from `int`.** Assigning an `int` to an enum reports
     `Type mismatch: expected 'Color' but got 'int'`; use a declared constant instead.
 
 ## Remarks
@@ -96,7 +96,7 @@ enum inside a struct or interface reports `Enums can only be declared inside Nam
   **Storage and widening.** A constant is stored as a signed 64-bit integer. Any enum value is
   implicitly assignable to `int`, so it can be passed to `int` parameters, stored in `int`
   variables, and compared with `int` values. There is no implicit conversion from `int` to an enum;
-  use the declared constants. Enums are value types and are never `null`; a nullable enum uses
+  use the declared constants. Enums are value types and cannot be `null`; a nullable enum uses
   `T?`.
 
   **Automatic values.** A regular enum starts at `0`. Each field without an initializer is one
@@ -116,7 +116,7 @@ enum inside a struct or interface reports `Enums can only be declared inside Nam
   prints the underlying integer, not the constant name. Write a helper function that compares the
   value against each constant and returns a `string` when you need the name.
 
-  **Bitwise rules.** `&` and `|` — and their keyword spellings `and` and `or` — are the only
+  **Bitwise rules.** `&` and `|` (and their keyword spellings `and` and `or`) are the only
   bitwise operators with an enum-specific path, and they require a `flags` enum plus identical
   operand types. There is no `~` complement operator, and `&=` / `|=` are not lexed, so a combined
   value is built with an explicit assignment: `access = access | Permissions.Write;`. To drop a
@@ -129,7 +129,7 @@ enum inside a struct or interface reports `Enums can only be declared inside Nam
   there.
 
   **Comparison.** Values of the same enum type compare with `==` and `!=`, by underlying integer.
-  Because enum values widen to `int`, an enum can also be compared with an `int` value. The
+  Because enum values widen to `int`, an enum value can also be compared with a plain `int` value. The
   relational operators `<`, `<=`, `>`, and `>=` are not defined for enums.
 
   **No arithmetic.** Enums are not numeric operands, so `-`, `*`, `/`, `%`, and `^` reject them.
@@ -137,7 +137,7 @@ enum inside a struct or interface reports `Enums can only be declared inside Nam
 
 ## Examples
 
-  **Explicit values and sequence continuation**
+  ### Explicit values and sequence continuation
 
 ```csharp
 using stdio;
@@ -159,7 +159,7 @@ func Main() -> void
 }
 ```
 
-  **Enum to `int`**
+  ### Enum to `int`
 
 ```csharp
 using stdio;
@@ -186,7 +186,7 @@ func Main() -> void
 }
 ```
 
-  **Printing a name with a helper**
+  ### Printing a name with a helper
 
 ```csharp
 using stdio;
@@ -221,7 +221,7 @@ func Main() -> void
 }
 ```
 
-  **Flags: combine, mask, and test**
+  ### Flags: combine, mask, and test
 
 ```csharp
 using stdio;
@@ -251,7 +251,7 @@ func Main() -> void
 }
 ```
 
-  **The first flags member is one**
+  ### The first flags member is one
 
 ```csharp
 using stdio;
@@ -271,7 +271,7 @@ func Main() -> void
 }
 ```
 
-  **Nullable enums**
+  ### Nullable enums
 
 ```csharp
 using stdio;
@@ -301,11 +301,11 @@ func Main() -> void
 
 ## See also
 
-  - [Operators](/syntax/fundamentals/operators) — precedence and the bitwise operator rules.
-  - [Primitive Types](/syntax/fundamentals/primitive-types) — `int` and the numeric primitives.
-  - [Nullability](/syntax/fundamentals/nullability) — `T?`, `nil`, and flow-sensitive checks.
-  - [Conditionals](/syntax/control-flow/conditionals) — `if` statements and `if` expressions.
-  - [Strings and Interpolation](/syntax/fundamentals/strings-and-interpolation) — building names for display.
+  - [Operators](/syntax/fundamentals/operators): precedence and the bitwise operator rules.
+  - [Primitive Types](/syntax/fundamentals/primitive-types): `int` and the numeric primitives.
+  - [Nullability](/syntax/fundamentals/nullability): `T?`, `nil`, and flow-sensitive checks.
+  - [Conditionals](/syntax/control-flow/conditionals): `if` statements and `if` expressions.
+  - [Strings and Interpolation](/syntax/fundamentals/strings-and-interpolation): building names for display.
 
 ## Source
 

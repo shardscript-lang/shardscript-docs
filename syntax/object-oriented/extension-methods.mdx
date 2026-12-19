@@ -5,7 +5,7 @@ description: Call a scope-visible static function as if it were an instance meth
 
 ## Summary
 
-An extension method is a static function whose first parameter is bound to the receiver of a dot invocation. Writing `receiver.Name(args)` calls `Name(receiver, args)`. The compiler resolves the call statically and emits an ordinary method call: there is no vtable slot lookup, no delegate allocation, and no wrapper object.
+An extension method is a static function whose first parameter is bound to the receiver of a dot invocation. Writing `receiver.Name(args)` calls `Name(receiver, args)`. The call is resolved at compile time and behaves exactly like calling the function directly: no delegate is allocated and no wrapper object is created.
 
 ## Syntax
 
@@ -20,7 +20,7 @@ public static func Name(receiver: ReceiverType, arg: ArgType) -> ReturnType
 receiverExpression.Name(otherArg)
 ```
 
-There is no dedicated modifier, attribute, or `this` parameter. Any static function visible to the binder whose first parameter can accept the receiver expression is an extension candidate.
+There is no dedicated modifier, attribute, or `this` parameter. Any static function visible at the call site whose first parameter can accept the receiver expression is an extension candidate.
 
 ## Parameters / Arguments
 
@@ -30,17 +30,17 @@ There is no dedicated modifier, attribute, or `this` parameter. Any static funct
 | Explicit arguments | The values inside the parentheses, matched against the remaining parameters in order. |
 | Type arguments (optional) | For generic extension methods, explicit type arguments may be written between the method name and the argument list, as in `value.Identity<int>()`. |
 
-The binder resolves `receiver.Name(args)` in this order:
+The compiler resolves `receiver.Name(args)` in this order:
 
 1. **Receiver members.** Instance and static members declared on the receiver type are searched first, including methods reached through the receiver's generic constraints when the receiver is a type parameter.
 2. **Current scope and imported namespaces.** Functions declared in the current scope, plus members of namespaces brought in with `using`, are matched with the receiver prepended to the argument list.
-3. **Root-namespace functions.** Functions registered in the root namespace are also candidates. The root namespace cannot be imported, so its functions act as globally visible extensions — this is how runtime-provided helpers such as `ContinueWith` on a `Task` are reachable.
+3. **Root-namespace functions.** Functions defined in the root namespace are also candidates. The root namespace cannot be imported, so its functions act as globally visible extensions. That is how runtime-provided helpers such as `ContinueWith` on a `Task` are reachable.
 
 All candidates gathered across these three steps go through the same overload scoring, generic type inference, and lambda binding.
 
 A static function qualifies as an extension candidate when:
 
-- It is declared `static` (its linking is `LINK_STATIC`).
+- It is declared `static`.
 - It has at least one parameter.
 - The receiver expression's type is assignable to the first parameter type.
 - The remaining parameters match the supplied arguments in count and type.
@@ -51,14 +51,14 @@ An extension method evaluates to its declared return type, exactly like a normal
 
 ## Exceptions / Errors
 
-- **No such method** — `No method named '<name>' exists in the current context`.
-- **No matching overload** — `Method '<name>' does not have an overload that accepts the supplied arguments (...)`.
-- **Wrong argument count** — `Method expects <N> arguments but got <M>`.
-- **Argument type mismatch** — `Argument type mismatch for parameter '<name>': expected '<T>' but got '<U>'`.
-- **Ambiguous name across imports** — `Ambiguous reference: '<name>' is defined in multiple imported namespaces`.
-- **Ambiguous overload** — `The call to '<name>' is ambiguous between multiple overloads`.
-- **Static member called on an instance** — `Cannot call static method '<name>' on instance reference`, reported when a static function is not usable as an extension for the given receiver.
-- **Constraint failure** — a generic extension's inferred type argument must satisfy the type parameter's `where` constraints, or the binder reports that it does not.
+- **No such method.** `No method named '<name>' exists in the current context`.
+- **No matching overload.** `Method '<name>' does not have an overload that accepts the supplied arguments (...)`.
+- **Wrong argument count.** `Method expects <N> arguments but got <M>`.
+- **Argument type mismatch.** `Argument type mismatch for parameter '<name>': expected '<T>' but got '<U>'`.
+- **Ambiguous name across imports.** `Ambiguous reference: '<name>' is defined in multiple imported namespaces`.
+- **Ambiguous overload.** `The call to '<name>' is ambiguous between multiple overloads`.
+- **Static member called on an instance.** `Cannot call static method '<name>' on instance reference`, reported when a static function is not usable as an extension for the given receiver.
+- **Constraint failure.** A generic extension's inferred type argument must satisfy the type parameter's `where` constraints, or the call reports that it does not.
 
 <Note>
 Return values that are non-nullable are non-nullable here too. A function returning `T?` is what makes `receiver.Something()` capable of producing `nil`, and the usual `??`, null checks, and flow narrowing apply.
@@ -66,20 +66,20 @@ Return values that are non-nullable are non-nullable here too. A function return
 
 ## Remarks
 
-**Static functions only.** Extension binding applies to static functions: their first parameter is the receiver, so they have no implicit `this` to conflict with. Instance members never participate in extension lookup because they are already reachable with dot syntax. At emission time the compiler treats a bound static callee as an extension exactly when its parameter count is one more than the number of explicit arguments.
+**Static functions only.** Extension binding applies to static functions: their first parameter is the receiver, so they have no implicit `this` to conflict with. Instance members do not participate in extension lookup because dot syntax already reaches them. A dot call binds to a static function when the function has exactly one more parameter than there are explicit arguments.
 
-**Zero-cost dispatch.** Resolution happens entirely at compile time. The emitter evaluates the arguments, then the receiver, and emits the same call-method opcode used for any static or instance call. The receiver occupies parameter slot 0. There is no runtime lookup by name and no heap object created for the binding.
+**No runtime cost.** Resolution happens entirely at compile time: `receiver.Name(args)` is exactly a call to `Name(receiver, args)`. Nothing is looked up by name at run time and no object is created for the binding.
 
 **Instance members win.** If the receiver type declares a matching member, that member is added to the candidate set first and is normally selected ahead of any extension. Extensions cannot override or hide instance members.
 
-**Visibility, not `using`, gates lookup.** Any static function the binder can see — in the current scope, in an imported namespace, or in the root namespace — is a candidate. This differs from languages that require a dedicated import to activate extensions.
+**Visibility, not `using`, gates lookup.** Any static function the compiler can see (in the current scope, in an imported namespace, or in the root namespace) is a candidate. This differs from languages that require a dedicated import to activate extensions.
 
 **No receiver distinction from ordinary parameters.** Inside the function the receiver is a plain first parameter; there is no `this`. A `null` receiver is legal whenever the parameter type is nullable, so guard the receiver before dereferencing it.
 
 **Generic extensions.** Type parameters are inferred from the receiver and the explicit arguments. Supply them explicitly when inference cannot determine them.
 
 <Warning title="Extension names participate in plain overload resolution">
-Because every visible matching static function is a candidate, a function whose first parameter happens to match a variable's type can be invoked with dot syntax accidentally. Keep extension names descriptive and avoid very generic names.
+Because every visible matching static function is a candidate, a function whose first parameter happens to match a variable's type can be invoked with dot syntax accidentally. Keep extension names descriptive and avoid generic ones.
 </Warning>
 
 ## Examples
@@ -224,7 +224,7 @@ func Main() -> void
 }
 ```
 
-**Root-namespace functions as extensions.** Runtime helpers such as `ContinueWith` are registered in the root namespace and reached without any `using`:
+**Root-namespace functions as extensions.** Runtime helpers such as `ContinueWith` are defined in the root namespace and reached without any `using`:
 
 ```csharp
 using stdio;
@@ -254,12 +254,12 @@ The `async`/`Task` example uses the root-namespace runtime types documented unde
 
 ## See also
 
-- [Methods](/syntax/object-oriented/methods) — how instance and static members are declared.
-- [Structs](/syntax/object-oriented/structs) — the receiver types extensions bind to.
-- [Generics](/syntax/object-oriented/generics) — declaring generic extension candidates.
-- [Generic Constraints](/syntax/object-oriented/generic-constraints) — constraining inferred type parameters.
-- [Functions and Delegates](/syntax/functional/functions-and-delegates) — plain static functions.
-- [Operator Overloading](/syntax/object-oriented/operator-overloading) — the other form of compile-time syntactic sugar over static functions.
+- [Methods](/syntax/object-oriented/methods): how instance and static members are declared.
+- [Structs](/syntax/object-oriented/structs): the receiver types extensions bind to.
+- [Generics](/syntax/object-oriented/generics): declaring generic extension candidates.
+- [Generic Constraints](/syntax/object-oriented/generic-constraints): constraining inferred type parameters.
+- [Functions and Delegates](/syntax/functional/functions-and-delegates): plain static functions.
+- [Operator Overloading](/syntax/object-oriented/operator-overloading): the other form of compile-time syntactic sugar over static functions.
 
 ## Source
 

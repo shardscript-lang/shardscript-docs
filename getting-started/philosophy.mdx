@@ -5,7 +5,7 @@ description: "Why ShardScript exists, the design trade-offs behind it, and how a
 
 ## Summary
 
-ShardScript is an **embeddable, compiled scripting language with strict static typing**, implemented in C++20. It aims at the ground between lightweight dynamically-typed embeddable languages and heavyweight statically-typed application languages: it keeps the small footprint and easy embedding of a script engine, while moving type, name, and contract errors to compile time.
+ShardScript is a **small, embeddable, compiled scripting language with strict static typing**, implemented in C++20. It aims at the ground between lightweight dynamically-typed embeddable languages and heavyweight statically-typed application languages. The design favors a small language that is simple to learn and a runtime that is easy to embed, while moving type, name, and contract errors to compile time.
 
 ## What problem it solves
 
@@ -13,29 +13,28 @@ Applications that expose scripting to users or mod authors usually pick between 
 
 ShardScript targets the gap. It is meant for hosts that want:
 
-- **Compile-time confidence in script code** — typos, missing members, type mismatches, null misuse, and unhandled exceptions are reported before the script runs.
-- **A small runtime footprint** — a custom stack-based virtual machine and a compact bytecode image, with no JIT and no compiler state machines in the runtime.
-- **Direct C++ interoperability** — a native library is an ordinary shared library that exports two well-known entry points, so hosts and third parties extend the language without touching the compiler.
-- **Familiar syntax** — a C-style grammar with structs, interfaces, generics, pipe lambdas, and `async`/`await`, which lowers the barrier for developers coming from C++, C#, or TypeScript.
+- **A simple language.** A small type vocabulary, a familiar C-style syntax, and one object model without class hierarchies. Script authors have few constructs to learn, and hosts have fewer rules to explain.
+- **Easy embedding.** The compiler and runtime are one C++20 library with no JIT and no separate runtime process. A host compiles and runs scripts in-process, and can add its own features through shared libraries.
+- **Compile-time confidence in script code.** Typos, missing members, type mismatches, null misuse, and unhandled exceptions are reported before the script runs.
+- **Runtime features from libraries.** Collections, LINQ, filesystem access, and host-specific services are available to scripts as namespaces and types. A host can add its own service as a library that scripts import and use like the rest of the language.
 
 ## How it works
 
-Source moves through a fixed pipeline, and each stage has one owner:
+Source moves through a fixed pipeline:
 
-1. **Lexing** — `LexicalAnalyzer` turns a source file into tokens.
-2. **Parsing** — `SourceParser` builds a `SyntaxTree` of `TranslationUnitSyntax` nodes.
-3. **Semantic analysis** — `SemanticAnalyzer` runs five passes in order: `DeclarationCollector`, `TypeBinder`, `ExpressionBinder`, `ControlFlowAnalyzer`, and `NullableFlowAnalyzer`. Together they produce the `SemanticModel` — a symbol table with resolved types, overloads, interface conformance, nullable flow facts, and exception effects.
-4. **Pragmatic analysis** — `PragmaticAnalyzer` assigns stable interface vtable slots, infers retention with `SinkAnalyzer`, decides where each value lives with `PlacementAnalyzer` (`Stack`, `ReturnSlot`, or `Heap`), and generates runtime type shapes with `LayoutGenerator`. The result is recorded in the `PragmaticModel`.
-5. **Bytecode emission** — `ByteCodeEmitter` consumes the semantic and pragmatic models and writes a `VirtualProgramImage`.
-6. **Execution** — an `ApplicationDomain` owns the `VirtualMachine`, which interprets the image against a single libuv `EventLoop`.
+1. **Lexing.** The source file is split into tokens.
+2. **Parsing.** The tokens are assembled into a syntax tree.
+3. **Semantic analysis.** The tree is checked in order for declared names, types, expressions and overloads, control flow and exception effects, and nullability. The result is a fully resolved program: every name, type, overload, interface implementation, nullability fact, and exception effect is known.
+4. **Code generation.** The compiler decides where values can live and turns the checked program into bytecode.
+5. **Execution.** The compiled program runs on the virtual machine, with a single event loop driving asynchronous work.
 
-A host drives compilation through `CompilationContext`: call `parse_file`, `analyze_tree`, and `emit_program`, then `compile()` into an `ApplicationDomain` and call `get_virtual_machine().run()`. For interactive work, the `shard` interpreter accepts `-i` / `--interactive` (also spelled `-r` / `--repl`) and drops into the `InteractiveConsole`, which reuses the same compiler so REPL input is checked exactly like a file.
+A host compiles through the public C++ API: call `parse_file` or `parse_source`, then `analyze_tree`, then `emit_program`, then `compile()` to get a ready-to-run `ApplicationDomain`, and call `get_virtual_machine().run()` to start it. For interactive work, the `shard` interpreter accepts `-i` / `--interactive` (also spelled `-r` / `--repl`) and drops into the interactive console, which reuses the same compiler so REPL input is checked exactly like a file.
 
 ## Key ideas
 
 **Compiled, not interpreted.** ShardScript pays the compile cost once and runs the resulting bytecode. That yields fast, predictable startup on hot paths, earlier error detection, and the option to validate scripts during a build step rather than in production.
 
-**Strict static typing over a small type vocabulary.** Every value has a compile-time type. The user-defined types are `struct`, `interface`, `enum`, and `delegate` — there is no `class` and no struct inheritance, so an object model has exactly one shape to reason about. Types are non-nullable by default, and `T?` plus flow-sensitive narrowing make null handling explicit.
+**Small and simple by design.** Every value has a compile-time type. The user-defined types are `struct`, `interface`, `enum`, and `delegate`. There is no `class` and no struct inheritance, so an object model has one shape to reason about. Types are non-nullable by default, and `T?` plus flow-sensitive narrowing make null handling explicit. The syntax stays close to C-style languages, so script authors have few new constructs to learn.
 
 ```csharp
 interface IMetric
@@ -62,33 +61,34 @@ struct Counter : IMetric
 }
 ```
 
-**Placement instead of annotation.** A struct has reference semantics, but the compiler, not the author, decides where an instance lives. The `PlacementAnalyzer` stack-places or return-slot-places values that do not escape and heap-allocates the rest. Authors write plain code and get automatic placement; the source never names a memory strategy.
+**Easy to embed.** The compiler and runtime are one C++20 library that runs inside the host process. There is no JIT and no separate runtime process. A host compiles source through the public API and runs it in-process, and can add its own features through shared libraries.
 
-**Pragmatic, not purist.** ShardScript offers more than one way to express the same intent when each has a real ergonomic payoff. `defer` gives scope-exit cleanup, `drop` is a placement-aware finalizer for values a frame owns, and `weak` fields break reference cycles the collector cannot. Properties, indexers, operator overloading, and extension methods are available where they make an API clearer, and `IDisposable` remains the convention for resources that must release deterministically.
+**Memory placement is automatic.** A struct has reference semantics, and you do not specify where an instance is stored. A value that cannot outlive the call creating it may stay in call-local storage; everything else is allocated normally. The source does not name a memory strategy.
 
-**Deterministic cleanup alongside a small collector.** Memory is managed with deferred reference counting over a non-moving slab allocator, so objects never move and native code can hold them across allocating calls with the right pinning. Because counting cannot see a strong cycle, cycles are expected to leak unless a `weak` field closes them — a deliberate trade for predictability and a small collector.
+**Pragmatic, not purist.** ShardScript offers more than one way to express the same intent when each has a real ergonomic payoff. Properties, indexers, operator overloading, and extension methods are available where they make an API clearer. `defer`, `drop`, and `weak` cover scoped cleanup, finalization, and reference cycles for programs that need them, while memory is reclaimed automatically in the common case.
 
-**Cooperative concurrency without state machines.** An `async func` reports its plain result type to callers as `Task<T>` (or `Task` for `-> void`), and `await` is valid in ordinary functions, including `Main`. The compiler does not synthesize state machines: the VM suspends live stack frames directly on an `AWAIT`, and structured concurrency auto-awaits unawaited child tasks when the spawning frame returns. Concurrency is cooperative and single-threaded, which keeps script code free of data races and the runtime free of locks in the hot path.
+**Cooperative concurrency.** An `async func` reports its plain result type to callers as `Task<T>` (or `Task` for `-> void`), and `await` is valid in ordinary functions, including `Main`. An `async func` suspends at `await` without blocking the thread, and structured concurrency automatically waits for unawaited child tasks before the async function returns. Concurrency is cooperative and single-threaded, so script code runs without data races.
 
-**First-class native interop.** Script code calls into C++ through native libraries, and native code can allocate script objects, read fields, and invoke methods. This is what makes ShardScript usable as an extension language for a C++ application that needs to share its own data structures with user code.
+**Runtime features come from libraries.** Scripts cannot call native code directly. Collections, LINQ, filesystem access, and host-specific services are exposed as libraries: a script imports a namespace and uses its types and functions like the rest of the language. A host adds its own services the same way, without changing ShardScript itself.
 
 ## When to use / When not to use
 
 | Use ShardScript when | Consider alternatives when |
 | --- | --- |
-| You need a sandboxed script layer inside a C++ host and want compile-time type, null, and exception checking for user-written code. | You need a mature package ecosystem, broad third-party tooling, or a large hiring market. ShardScript is a young, focused language. |
-| You want to validate scripts ahead of time, then ship bytecode that runs with no compile step. | You need dynamic typing, runtime code generation, or duck typing. ShardScript is compiled and statically typed. |
-| You want direct C++ interop: scripts call native libraries, and native libraries call back into script objects. | You need multiple floating-point widths or a decimal type. ShardScript names its single floating-point type `float`. |
-| You want cooperative, single-threaded concurrency plus deterministic cleanup (`drop`, `weak`, `defer`) next to a small collector. | You need multi-threaded parallelism inside script code. ShardScript concurrency is cooperative and runs on one event loop. |
+| You need a sandboxed script layer inside a C++ host and want compile-time type, null, and exception checking for user-written code. | You need a large collection of third-party packages, broad third-party tooling, or a large hiring market. ShardScript is a young, focused language. |
+| You want a small, simple language that is quick to learn and easy to embed in a C++ application. | You need dynamic typing, runtime code generation, or duck typing. ShardScript is compiled and statically typed. |
+| You want to validate scripts ahead of time, then ship bytecode that runs with no compile step. | You need multiple floating-point widths or a decimal type. ShardScript names its single floating-point type `float`. |
+| You want collections, LINQ, filesystem access, or your own services available to scripts as ordinary namespaces. | You need multi-threaded parallelism inside script code. ShardScript concurrency is cooperative and runs on one event loop. |
+| You want cooperative, single-threaded concurrency with `async`/`await`. | You need preemptive threads, a thread pool, or cancellation tokens. |
 
 ## Related articles
 
-- [Runtime Architecture](/getting-started/runtime-architecture) — how source becomes bytecode and how the VM executes it.
-- [Compiler Pipeline](/implementation-details/compiler-pipeline) — the passes that turn a syntax tree into a program image.
-- [Structs](/syntax/object-oriented/structs) — the unified reference-semantic type model.
-- [Nullability](/syntax/fundamentals/nullability) — non-nullable defaults, `T?`, and flow-sensitive narrowing.
-- [Drop and Weak](/syntax/resource-management/drop-and-weak) — deterministic finalizers and cycle breaking.
-- [Async Functions](/syntax/async/async-functions) — `async`/`await` without compiler state machines.
-- [Garbage Collection](/syntax/resource-management/garbage-collection) — deferred reference counting and the slab allocator.
-- [Native Library Overview](/library-building/concepts/native-library-overview) — extending ShardScript with C++ shared libraries.
-- [CLI and REPL](/getting-started/cli-and-repl) — running the `shard` interpreter and the interactive console.
+- [Runtime Architecture](/getting-started/runtime-architecture): how source becomes bytecode and how the VM executes it.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline): how source is parsed, checked, and turned into bytecode.
+- [Structs](/syntax/object-oriented/structs): the unified reference-semantic type model.
+- [Nullability](/syntax/fundamentals/nullability): non-nullable defaults, `T?`, and flow-sensitive narrowing.
+- [Drop and Weak](/syntax/resource-management/drop-and-weak): deterministic finalizers and cycle breaking.
+- [Async Functions](/syntax/async/async-functions): `async`/`await` and structured concurrency.
+- [Garbage Collection](/syntax/resource-management/garbage-collection): how memory is reclaimed and why strong cycles leak.
+- [Native Library Overview](/library-building/concepts/native-library-overview): adding runtime features for scripts with C++ libraries.
+- [CLI and REPL](/getting-started/cli-and-repl): running the `shard` interpreter and the interactive console.

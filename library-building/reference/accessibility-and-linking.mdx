@@ -1,303 +1,301 @@
 ---
-title: Accessibility & Linking Values
+title: Accessibility and Linking Values
+description: How native libraries declare SymbolAccesibility and SymbolLinking for namespaces, types, and members, where each value goes in the SymbolBuilder signatures, and how linking changes the callback argument layout.
 ---
 
 ## Summary
 
-  When a native C++ library registers symbols through `SHARDLIB_ENTRYPOINT`, every
-  namespace, type, field, method, property, indexer, and operator must declare an
-  **accessibility** level and a **linking** mode. Accessibility controls
-  which ShardScript code can see the symbol, and linking controls whether the symbol is bound to a type
-  instance or to the type itself.
+Every symbol a native library registers through `SymbolBuilder` carries an accessibility value (`ACS_PUBLIC` or `ACS_PRIVATE`) and, for members that can be bound to a type or an instance, a linking value (`LINK_STATIC` or `LINK_INSTANCE`). Accessibility decides which ShardScript code may reference the symbol. Linking decides whether the member belongs to the type itself or to an instance, which in turn decides whether the VM passes a receiver in argument slot `0`.
+
+The enums and constants are declared in `<shard/semantic/symbols/MemberSymbol.hpp>`, and the `SymbolBuilder` overloads that accept them are declared in `<shard/semantic/SymbolBuilder.hpp>`.
 
 ## Syntax
 
-  Accessibility and linking values are passed as positional arguments to the
-  `SymbolBuilder` fluent registration API.
+Accessibility and linking are positional enum arguments on the `SymbolBuilder` registration methods. Where a method takes both, the order is linking first, then accessibility. That includes `add_struct(name, linking, access)`. Constructors, accessors, interfaces, enums, and delegates take accessibility only, or take no flags at all.
 
 ```cpp
-// Namespace-level symbol.
-ns.AddMethod(L"Helper", TYPE_VOID, LINK_STATIC, ACS_PUBLIC)
-    .SetCallback(&helper);
+SymbolBuilder<NamespaceSymbol> sensors(context, L"sensors");
 
-// Type-level symbol.
-ns.AddClass(L"Sensor", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> sensor)
-{
-    sensor.AddField(L"_handle", TYPE_NINT, LINK_INSTANCE, ACS_PRIVATE);
+SymbolBuilder<StructSymbol> sensor = sensors.add_struct(L"Sensor", LINK_INSTANCE, ACS_PUBLIC);
 
-    sensor.AddMethod(L"Read", TYPE_DOUBLE, LINK_INSTANCE)
-        .SetCallback(&sensor_read);
+sensor.add_field(L"handle", intType, LINK_INSTANCE, ACS_PRIVATE);
 
-    sensor.AddMethod(L"Calibrate", TYPE_VOID, LINK_STATIC)
-        .SetCallback(&sensor_calibrate);
-});
+sensor.add_constructor(ACS_PUBLIC)
+    .add_parameter(L"id", intType, ESC_BORROW)
+    .set_callback(&sensor_ctor);
+
+sensor.add_method(L"read", floatType, LINK_INSTANCE, ACS_PUBLIC)
+    .set_callback(&sensor_read);
 ```
 
-| Value | Kind | Meaning |
-| --- | --- | ---
-| `ACS_PUBLIC` | Accessibility | Visible to any code that can reference the containing namespace. |
-| `ACS_PRIVATE` | Accessibility | Visible only inside the declaring type. |
-| `LINK_STATIC` | Linking | The member belongs to the type itself; no implicit `this` is passed. |
-| `LINK_INSTANCE` | Linking | The member belongs to an instance; `this` is passed as the first argument. |
+| Value | Enum value | Meaning |
+| --- | --- | --- |
+| `ACS_PUBLIC` | `SymbolAccesibility::Public` | Visible to ShardScript code that can reach the containing namespace or type. |
+| `ACS_PRIVATE` | `SymbolAccesibility::Private` | Visible only inside the declaring type. |
+| `LINK_STATIC` | `SymbolLinking::Static` | The member belongs to the type itself. No receiver slot is passed; the first declared parameter is argument `0`. |
+| `LINK_INSTANCE` | `SymbolLinking::Instance` | The member belongs to an instance. The receiver (`this` / `self`) is argument `0`; the first declared parameter is argument `1`. |
 
 ## Parameters / Arguments
 
-| Parameter | Applies to | Description |
-| --- | --- | ---
-| `ACS_PUBLIC` | Namespace, class, struct, interface, enum, member | Use for every symbol that external ShardScript code is expected to call or instantiate. |
-| `ACS_PRIVATE` | Field, method, property, indexer, operator | Use for implementation details such as backing fields, helper methods, and native handles that must not be touched by callers. |
-| `LINK_STATIC` | Method, property, indexer, operator, constructor | Use when the member does not read or write per-instance state. Static constructors (`AddInit`) also use this value. |
-| `LINK_INSTANCE` | Class, struct, field, method, property, indexer, operator | Use when the member operates on a specific instance. This is the required linking mode for instance fields and instance constructors. |
+**Where each value appears in the builder signatures**
+
+| Call | Signature (types omitted where not relevant) | Notes |
+| --- | --- | --- |
+| Namespace method | `add_method(name, returnType, linking, access = ACS_PUBLIC)` | Linking then accessibility. |
+| Namespace struct | `add_struct(name, linking = LINK_INSTANCE, access = ACS_PUBLIC)` | Linking before accessibility. |
+| Namespace interface | `add_interface(name, access = ACS_PUBLIC)` | Accessibility only; interfaces have no linking argument. |
+| Namespace delegate | `add_delegate(name, returnType, access = ACS_PUBLIC)` | Accessibility only. |
+| Namespace enum | `add_enum(name, isFlags = false, access = ACS_PUBLIC)` | No linking argument. |
+| Nested namespace | `add_namespace(name)` | No flags. |
+| Struct constructor | `add_constructor(access = ACS_PUBLIC)` | Accessibility only; no linking. Returns `SymbolBuilder<ConstructorSymbol>`. |
+| Struct method | `add_method(name, returnType, linking, access = ACS_PUBLIC)` | Linking then accessibility. |
+| Struct field | `add_field(name, type, linking, access = ACS_PUBLIC)` | Linking then accessibility. |
+| Struct property | `add_property(name, type, linking, access = ACS_PUBLIC)` | Linking then accessibility. |
+| Struct indexer | `add_indexator(type, linking, access = ACS_PUBLIC)` | Linking then accessibility; indexers have no name. |
+| Struct operator | `add_operator(token, returnType, linking, access = ACS_PUBLIC)` | Linking then accessibility. |
+| Cast operator | `add_cast_operator(targetType, linking = LINK_STATIC, access = ACS_PUBLIC)` | Defaults to static linking. |
+| Struct delegate | `add_delegate(name, returnType, access = ACS_PUBLIC)` | Accessibility only. |
+| Interface method / property / indexer | `add_method(name, returnType, linking, access = ACS_PUBLIC)`, `add_property(name, type, linking, access = ACS_PUBLIC)`, `add_indexator(type, linking, access = ACS_PUBLIC)` | Same order as struct members. |
+| Property / indexer accessor | `add_getter(access = ACS_PUBLIC)`, `add_setter(access = ACS_PUBLIC)` | Accessibility only. |
+| Global declaration | `declare_global()` | No flags; discouraged for library symbols. |
+
+**Which symbols accept which values**
+
+| Symbol | `ACS_PUBLIC` | `ACS_PRIVATE` | `LINK_STATIC` | `LINK_INSTANCE` |
+| --- | --- | --- | --- | --- |
+| Namespace | Visible to all script code | Not applicable | Not applicable | Not applicable |
+| Struct | Yes | Yes (type visibility) | Static type: no instances; members reached through the type name | Instantiable type |
+| Interface | Yes | Yes | Not applicable | Not applicable |
+| Enum | Yes | Yes | Not applicable | Not applicable |
+| Delegate | Yes | Yes | Not applicable | Not applicable |
+| Field | Yes | Yes | Type-level storage | Per-instance storage |
+| Method | Yes | Yes | No receiver slot | Receiver in slot `0` |
+| Property | Yes | Yes | Type-level property | Per-instance property |
+| Indexer | Yes | Yes | Type-level indexer | Per-instance indexer |
+| Operator | Yes | Yes | Static operator | Instance operator |
+| Constructor | Yes | Yes | Not accepted | Creates an instance |
+| Accessor | Yes | Yes | Inherits from its property or indexer | Inherits from its property or indexer |
 
 ## Returns
 
-  Accessibility and linking values are not expressions and do not return a value. They are compile-time
-  registration flags that the semantic model stores on the resulting `Symbol`. At
-  runtime the VM uses them to decide whether a call is allowed and whether to pass an implicit
-  `this` argument.
+Accessibility and linking values are enum constants stored on the resulting symbol (`set_accesibility`, `set_linking`). They are not expressions and produce no runtime value.
+
+The registration methods return builders:
+
+- `add_method`, `add_field`, `add_property`, `add_indexator`, `add_operator`, and `add_cast_operator` return a new `SymbolBuilder<T>` by value for the child symbol. `add_struct` likewise returns `SymbolBuilder<StructSymbol>` by value.
+- `add_constructor(access)` takes no linking argument and returns `SymbolBuilder<ConstructorSymbol>` by value. Its builder accepts `add_parameter`, `set_callback`, and effect setters; the registered handler has type `FuncHandler = void (*)(FuncCallState&)` and returns `void`.
+- `add_getter()` and `add_setter()` return `SymbolBuilder<AccessorSymbol>` by value. Call them on the property or indexator builder stored in a variable, not by chaining after a call that returns a different builder type.
+- `add_parameter`, `set_callback` / `set_handler`, and effect setters return `SymbolBuilder<T>&` for chaining.
 
 ## Exceptions / Errors
 
-  - **Symbol not found at compile time** — A member registered with `ACS_PRIVATE` cannot be referenced from ShardScript code outside the declaring type.
-  - **Static called on an instance, or instance called on a type**  — A method registered with `LINK_STATIC` must be invoked as  `Type.Method()`. A method registered with `LINK_INSTANCE`  must be invoked as `instance.Method()`. Mismatching the linking mode produces a semantic error.
-  - **Instance member in a static type** — A class registered without instance linking on its members but called as an instance type, or a static class that declares instance members, fails validation.
-  - **`this` argument misalignment** — For an instance callback, `context.Args[0]` is `this`. Treating it as the first real parameter causes incorrect reads or a crash.
-  - **Callback never invoked** — Forgetting  `.SetCallback(...)` leaves the symbol registered but without a native target. The call resolves but no code runs.
+- **Missing callback.** A member symbol registered without `set_callback` or `set_handler` keeps `CallingConvention::None`. When script code invokes it, the VM panics with `Method calling convention was 'None': <name>`. The failure surfaces at the first script call.
+
+- **Swapped linking and accessibility in `add_struct`.** `SymbolLinking` and `SymbolAccesibility` are distinct scoped enums, so writing `add_struct(name, access, linking)` is a compile error. The documented order is `add_struct(name, linking, access)`: linking first, accessibility second.
+
+- **Private symbol referenced from script.** A member or type registered with `ACS_PRIVATE` cannot be named from ShardScript code outside its declaring type; the script fails to compile with a resolution error.
+
+- **Static member called on an instance, or instance member called on the type.** A member registered with `LINK_STATIC` must be invoked through the type name; one registered with `LINK_INSTANCE` must be invoked on an instance. Mismatching the site produces a script semantic error.
+
+- **Receiver read as a parameter.** In a `LINK_INSTANCE` callback, `state.get_argument(0)` is the receiver, so the first declared parameter is at index `1`. In a constructor callback, argument `0` is the newly allocated instance, so the first declared parameter is also at index `1`. Reading index `0` as the first parameter silently reinterprets the receiver.
+
+- **Passing a linking value to `add_constructor`.** The constructor builder takes an accessibility argument only; there is no linking parameter to pass.
+
+- **Constructor handler returning an instance.** The handler signature is `void (*)(FuncCallState&)`. The VM allocates the instance before the callback and passes it in argument `0`; the callback initializes it and returns `void`.
 
 ## Remarks
 
-  **Accessibility boundaries.** `ACS_PUBLIC` is the only value that makes
-  a symbol visible to code outside the declaring type. If you intend a type or member to be consumed by
-  ShardScript programs, mark it `ACS_PUBLIC`. Implementation helpers, backing fields,
-  and native handles should be marked `ACS_PRIVATE` so they cannot be referenced by
-  callers.
+**Only two accessibility levels.** `SymbolAccesibility` has exactly `Private` and `Public`. `protected` and `internal` exist in ShardScript's own source syntax, but the native API exposes no equivalent: use `ACS_PUBLIC` for anything script code outside the type must reach and `ACS_PRIVATE` for everything else.
 
-  **Linking determines the call contract.** `LINK_INSTANCE` means the
-  runtime will pass the instance pointer as `context.Args[0]`. Real parameters start at
-  index `1`. `LINK_STATIC` means there is no implicit
-  `this`; the first real parameter is at index `0`. The same
-  callback signature is used for both modes, so the callback must read arguments at the correct offsets.
+**Linking determines the callback argument layout.** `FuncHandler` is the same type for both modes, so the layout is positional:
 
-  **Statics for utility types.** A class that contains only static members, such as
-  `shard.math`, is registered with static methods and no instance fields. Constants and
-  factory methods that do not depend on object state should also use `LINK_STATIC`.
+- `LINK_STATIC` member: declared parameters start at index `0`. `state.get_integer_argument(0)` is the first parameter.
+- `LINK_INSTANCE` member: index `0` is the receiver. `state.get_argument(0)` returns the receiver as an `ObjectInstance`; the first declared parameter is at index `1`.
+- Constructor: index `0` is the new instance; declared parameters start at index `1`. The handler writes into the instance rather than allocating it.
+- Property getter: receiver at `0`, no parameters. Property setter: receiver at `0`, value at `1`.
+- Static property getter: no receiver; no parameters on a getter, value at `0` on a setter.
 
-  **Instance state and native handles.** Types that wrap OS resources, such as file streams or
-  sockets, store native handles in `LINK_INSTANCE` fields with
-  `ACS_PRIVATE` accessibility. The callback then reads the handle from
-  `context.Args[0]` and performs the operation without exposing the handle to
-  ShardScript callers.
+**Struct-level linking.** `add_struct(name, linking, access)` defaults to `LINK_INSTANCE`. A struct registered with `LINK_STATIC` is a static type: script code cannot instantiate it and reaches its members through the type name. Register stateless utility types and constant holders this way.
 
-  **Constructors and initializers.** `AddInit` is the registration method
-  for constructors. It is registered with `LINK_STATIC` because the runtime calls it to
-  initialize a freshly allocated instance; the callback receives the new instance as
-  `context.Args[0]` and must return that same instance.
+**Choosing accessibility.** Mark the types and members script code is meant to use `ACS_PUBLIC`. Backing fields, native handles, and internal helper methods belong to `ACS_PRIVATE` so script callers cannot read or corrupt them. A private static helper on a public type is visible to other members of that type; namespaces themselves have no accessibility flag.
 
-<Info>
-Choose `LINK_STATIC` for anything that does not need `this`,
-  and `ACS_PUBLIC` for anything that callers outside the library must see. The most
-  common native-library bug is a mismatch between the registered linking mode and the call site.
-</Info>
+**Instance storage and native handles.** Types that wrap operating-system resources store the handle in a `LINK_INSTANCE` field with `ACS_PRIVATE` accessibility. Cache the field symbol or slot index during registration so callbacks do not look fields up by name at call time. Callbacks read and write the receiver through `state.get_argument(0)` and the field APIs on `ObjectInstance` (`get_field(fieldSymbol)`, `set_field(fieldSymbol, value)`, and the typed `write_*` helpers). For reference-typed fields, the field view and sink helpers express the lifetime the store establishes.
+
+**Constructors.** Register each constructor overload with `add_constructor(access)`. Constructors take accessibility but no linking flag because every constructor creates an instance. The builder returns `SymbolBuilder<ConstructorSymbol>`; chain `add_parameter(...)` for each parameter and finish with `set_callback(&handler)`. The handler returns `void` and initializes the preallocated instance in argument `0`.
+
+**Accessors and properties.** Property and indexer getters and setters are separate `AccessorSymbol` builders created with `add_getter(access)` and `add_setter(access)`. Store the property or indexator builder in a variable first, then call `add_getter()` / `add_setter()` on it and chain `set_callback(...)` on the returned accessor builder. For indexers, declare the index parameters with `add_parameter(...)` before creating the accessors.
+
+**Interface members.** Members added to an interface use the same linking and accessibility arguments as struct members. Interface slots are assigned by the pragmatic phase; the `implements(...)` call on a struct or interface links an implementation type to its interface.
 
 ## Examples
 
-  **Public static utility class.** This pattern is common for libraries such as
-  `shard.math`: only static methods and static properties are exposed.
+**Public static utility type.** A struct registered with `LINK_STATIC` exposes only static members.
 
 ```cpp
-SHARDLIB_ENTRYPOINT
+using namespace shard;
+
+static void abs_handler(FuncCallState& state)
 {
-    SymbolBuilder<NamespaceSymbol> math(context, L"math");
+    std::int64_t value = state.get_integer_argument(0);
 
-    math.AddClass(L"Math", ACS_PUBLIC, LINK_STATIC, [](SymbolBuilder<ClassSymbol> mathClass)
+    if (value < 0)
     {
-        mathClass.AddMethod(L"Abs", TYPE_INT, LINK_STATIC, ACS_PUBLIC)
-            .AddParameter(L"value", TYPE_INT)
-            .SetCallback([](const CallState& context)
-            {
-                std::int64_t value = context.Args[0]->AsInteger();
+        value = -value;
+    }
 
-                if (value < 0)
-                {
-                    value = -value;
-                }
+    state.set_return_integer(value);
+}
 
-                return context.Collector.FromValue(value);
-            });
-    });
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
+
+    SymbolBuilder<NamespaceSymbol> mathns(context, L"math");
+
+    SymbolBuilder<StructSymbol> math = mathns.add_struct(L"Math", LINK_STATIC, ACS_PUBLIC);
+
+    math.add_method(L"abs", intType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"value", intType, ESC_BORROW)
+        .set_callback(&abs_handler);
 }
 ```
-
-  ShardScript usage:
 
 ```csharp
 using stdio;
 using math;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    result: int = Math.Abs(-7);
-    println(result);   // 7
+    result: int = Math.abs(-7);
+
+    println(result);
 }
 ```
 
-  **Public instance type with a private native handle.** The handle is stored in an instance
-  field; callers use instance methods.
+**Public instantiable struct with a private handle field.** The handle field is instance-linked and private; constructors initialize it from argument `1`; instance methods read it from argument `0`.
 
 ```cpp
-static FieldSymbol* g_sensorHandle = nullptr;
+using namespace shard;
 
-static ObjectInstance* sensor_read(const CallState& context)
+static FieldSymbol* sensorHandleField = nullptr;
+static StructSymbol* sensorFloatType = nullptr;
+
+static void sensor_ctor(FuncCallState& state)
 {
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* handleObj = self->GetField(g_sensorHandle->SlotIndex);
-    std::int64_t handle = handleObj->AsInteger();
+    ObjectInstance self = state.get_argument(0);
+    std::int64_t id = state.get_integer_argument(1);
 
-    // Read from the hardware represented by the opaque handle.
+    self.get_field(sensorHandleField).write_integer(id);
+}
+
+static void sensor_read(FuncCallState& state)
+{
+    ObjectInstance self = state.get_argument(0);
+    std::int64_t handle = self.get_field(sensorHandleField).as_integer();
+
     double sample = static_cast<double>(handle) * 0.125;
 
-    return context.Collector.FromValue(sample);
+    state.set_return_float(sample);
 }
 
-SHARDLIB_ENTRYPOINT
+static void sensor_count(FuncCallState& state)
 {
+    state.set_return_integer(0);
+}
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
+    sensorFloatType = table.get_float_primitive();
+
     SymbolBuilder<NamespaceSymbol> sensors(context, L"sensors");
 
-    sensors.AddClass(L"Sensor", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> sensor)
-    {
-        g_sensorHandle = sensor.AddField(L"_handle", TYPE_INT, LINK_INSTANCE, ACS_PRIVATE);
+    SymbolBuilder<StructSymbol> sensor = sensors.add_struct(L"Sensor", LINK_INSTANCE, ACS_PUBLIC);
 
-        sensor.AddInit()
-            .AddParameter(L"id", TYPE_INT)
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                ObjectInstance* id = context.Args[1];
-                self->SetField(g_sensorHandle->SlotIndex, id);
-                return self;
-            });
+    sensorHandleField = sensor.add_field(L"handle", intType, LINK_INSTANCE, ACS_PRIVATE).get();
 
-        sensor.AddMethod(L"Read", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC)
-            .SetCallback(&sensor_read);
+    sensor.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"id", intType, ESC_BORROW)
+        .set_callback(&sensor_ctor);
 
-        sensor.AddMethod(L"Count", TYPE_INT, LINK_STATIC, ACS_PUBLIC)
-            .SetCallback([](const CallState& context)
-            {
-                // Static helper: no instance state is accessed.
-                return context.Collector.FromValue(0);
-            });
-    });
+    sensor.add_method(L"read", sensorFloatType, LINK_INSTANCE, ACS_PUBLIC)
+        .set_callback(&sensor_read);
+
+    sensor.add_method(L"count", intType, LINK_STATIC, ACS_PUBLIC)
+        .set_callback(&sensor_count);
 }
 ```
-
-  ShardScript usage:
 
 ```csharp
 using stdio;
 using sensors;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
     s: Sensor = new Sensor(1);
-    sample: double = s.Read();
+    sample: float = s.read();
     println(sample);
 
-    total: int = Sensor.Count();
+    total: int = Sensor.count();
     println(total);
 }
 ```
 
-  **Private helper inside a type.** A private static method is visible only to other members of
-  the same type. Namespace-level helpers cannot be hidden from the rest of the library, so keep sensitive
-  implementation details inside a private type.
+**Private helper inside a type.** A private static method is visible to other members of the same type and to no script code outside it.
 
 ```cpp
-static ObjectInstance* ensure_buffer_size(const CallState& context)
+static void helper_handler(FuncCallState& state)
 {
-    ObjectInstance* buffer = context.Args[0];
-    std::int64_t required = context.Args[1]->AsInteger();
-    std::size_t current = buffer->GetArrayLength();
-
-    if (current < static_cast<std::size_t>(required))
-    {
-        ObjectInstance* replacement = context.Collector.AllocateArray(TYPE_BYTE, required);
-        return replacement;
-    }
-
-    return buffer;
+    state.set_return_integer(42);
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
-    SymbolFactory factory(context.GetSemanticModel().Table.get());
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
+
     SymbolBuilder<NamespaceSymbol> buffers(context, L"buffers");
 
-    buffers.AddClass(L"BufferHelpers", ACS_PUBLIC, LINK_STATIC, [](SymbolBuilder<ClassSymbol> helpers)
-    {
-        ArrayTypeSymbol* byteArray = factory.Array(TYPE_BYTE);
-        helpers.AddMethod(L"EnsureBufferSize", byteArray, LINK_STATIC, ACS_PRIVATE)
-            .AddParameter(L"buffer", byteArray)
-            .AddParameter(L"required", TYPE_INT)
-            .SetCallback(&ensure_buffer_size);
-    });
+    SymbolBuilder<StructSymbol> helpers = buffers.add_struct(L"BufferHelpers", LINK_STATIC, ACS_PUBLIC);
+
+    helpers.add_method(L"private_helper", intType, LINK_STATIC, ACS_PRIVATE)
+        .set_callback(&helper_handler);
 }
 ```
 
-  **Common mistake: instance callback reading the wrong argument index.** Because
-  `context.Args[0]` is `this`, the first real parameter is at
-  index `1`.
+**Common mistake: reading the first parameter at index `0` in an instance callback.** For an instance method, argument `0` is the receiver.
 
 ```cpp
-sensor.AddMethod(L"Move", TYPE_VOID, LINK_INSTANCE, ACS_PUBLIC)
-    .AddParameter(L"distance", TYPE_DOUBLE)
-    .SetCallback([](const CallState& context)
-    {
-        // CORRECT: this is Args[0], distance is Args[1].
-        ObjectInstance* self = context.Args[0];
-        double distance = context.Args[1]->AsDouble();
-
-        // WRONG: this would read this as a double.
-        // double distance = context.Args[0]->AsDouble();
-
-        self->SetField(g_positionField->SlotIndex, context.Collector.FromValue(distance));
-        return nullptr;
-    });
-```
-
-  **Common mistake: registering a static member with instance linking.** If a method does not
-  use `this`, register it with `LINK_STATIC` and call it through
-  the type name.
-
-```csharp
-using stdio;
-using sensors;
-
-namespace demo;
-
-public static func Main() -> void
+static void move_handler(FuncCallState& state)
 {
-    // CORRECT: Count is static, so it is invoked on the type.
-    total: int = Sensor.Count();
-    println(total);
+    // Argument 0 is the receiver; the declared parameter is argument 1.
+    ObjectInstance self = state.get_argument(0);
 
-    // WRONG: Count is not an instance member.
-    // s: Sensor = new Sensor(1);
-    // total = s.Count();
+    if (self.is_null())
+    {
+        state.throw_argument_null(L"receiver");
+        return;
+    }
+
+    double distance = state.get_float_argument(1);
+
+    state.set_return_float(distance);
 }
 ```
 
 ## See also
 
-  - [`library-building/shardlib-entrypoint`](/library-building/reference/shardlib-entrypoint) — registering namespaces, types, and callbacks.
-  - [`library-building/method-symbol-builder`](/library-building/reference/method-symbol-builder) — registering methods and choosing a linking mode.
-  - [`library-building/reading-arguments`](/library-building/how-to/reading-arguments) — reading arguments in native callbacks.
-  - [`library-building/headers-quick-reference`](/library-building/reference/headers-quick-reference) — header locations for runtime helpers.
+- [Struct symbol builder](/library-building/reference/struct-symbol-builder)
+- [Method symbol builder](/library-building/reference/method-symbol-builder)
+- [Constructor symbol builder](/library-building/reference/constructor-symbol-builder)
+- [Reading arguments](/library-building/how-to/reading-arguments)
+- [SHARDLIB_GETMETADATA and SHARDLIB_ENTRYPOINT](/library-building/reference/shardlib-entrypoint)
+- [Headers quick reference](/library-building/reference/headers-quick-reference)
 
 ## Source
 
-  The native side of this API is implemented in `shard/semantic/SymbolBuilder.hpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`.
+- [`ShardScript/include/shard/semantic/symbols/MemberSymbol.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/symbols/MemberSymbol.hpp): `SymbolAccesibility`, `SymbolLinking`, `ACS_PUBLIC`, `ACS_PRIVATE`, `LINK_STATIC`, `LINK_INSTANCE`.
+- [`ShardScript/include/shard/semantic/SymbolBuilder.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp): builder methods that accept accessibility and linking arguments.
+- [`ShardScript/include/shard/semantic/symbols/MethodSymbol.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/symbols/MethodSymbol.hpp): `CallingConvention::None` comment describing the VM panic for a missing callback.

@@ -62,7 +62,7 @@ Include the umbrella header `<ShardScript.hpp>` first. It refuses to compile if 
 
 ### 2. Declare the metadata and the entry point
 
-`SHARDLIB_GETMETADATA` fills in the identity that the loader prints and matches dependencies against. `SHARDLIB_ENTRYPOINT` runs once per compilation with the registration context.
+`SHARDLIB_GETMETADATA` fills in the identity that the loader prints and matches dependencies against. `SHARDLIB_ENTRYPOINT` runs once per compilation with the registration context. The metadata block sets `Name`, `Description` and `Version`, and the entry point forwards to `register_example_io`.
 
 ```cpp
 #include <ShardScript.hpp>
@@ -75,12 +75,15 @@ Include the umbrella header `<ShardScript.hpp>` first. It refuses to compile if 
 #include <uv.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
 
 using namespace shard;
+
+void register_example_io(CompilationContext& context);
 
 namespace
 {
@@ -95,14 +98,14 @@ namespace
     StructSymbol* s_streamType = nullptr;
 }
 
-SHARDLIB_GETMETADATA
+SHARDLIB_GETMETADATA(lib)
 {
     lib.Name = L"shard.exampleio";
     lib.Description = L"Asynchronous byte streams for ShardScript";
     lib.Version = L"1.0.0";
 }
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
     register_example_io(context);
 }
@@ -154,7 +157,7 @@ An `async func` declared with a non-`void` return type is seen by callers as `Ta
 
 ### 4. Write a synchronous handler
 
-A `FuncHandler` has the signature `void(*)(FuncCallState&)`. It never returns a value: it writes results through the call state. Read arguments with the typed getters, and store an argument that must outlive the call with `store_field`.
+A `FuncHandler` has the signature `void(*)(FuncCallState&)`. It does not return a value; it writes results through the call state. Read arguments with the typed getters, and store an argument that must outlive the call with `store_field`.
 
 ```cpp
 void async_stream_ctor(FuncCallState& state)
@@ -226,7 +229,7 @@ void async_stream_read_async(AsyncFuncCallState& state)
 
 ### 6. Park the caller with `defer()`
 
-When the work really is asynchronous, call `state.defer()`. It returns an `AsyncToken` and leaves the caller suspended on the pending task. Nothing resumes until the token is completed or faulted.
+When the work is asynchronous, call `state.defer()`. It returns an `AsyncToken` and leaves the caller suspended on the pending task. Nothing resumes until the token is completed or faulted.
 
 Do the native I/O through the loop the runtime already runs. `VirtualMachine::get_async().get_event_loop().get_native_loop()` returns the engine's `uv_loop_t*`, which is the same loop that drives every suspension in the program.
 
@@ -327,7 +330,7 @@ The runtime has no thread-pool helper for native libraries. Do not complete an `
 
 Two rules cover almost every native async hazard:
 
-1. **A value read from a call state is valid only for the call.** If you hold an `ObjectInstance` after your handler returns — for example inside a `ReadOperation` that outlives the frame — root it with `GarbageCollector::add_root` and release it with `remove_root`.
+1. **A value read from a call state is valid only for the call.** If you hold an `ObjectInstance` after your handler returns (for example inside a `ReadOperation` that outlives the frame), root it with `GarbageCollector::add_root` and release it with `remove_root`.
 2. **A pinned local must not outlive its scope.** `ScopedPin` and `PinBatch` keep a value alive across allocations inside one handler and release it in their destructor. They are scope-bound by design and must not be stored in a longer-lived object.
 
 Roots and pins are summarized in [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules) and [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime).
@@ -374,7 +377,7 @@ shard app.shard -l build/libshard.exampleio.so
 
 ### 9. Exercise it from ShardScript
 
-`await` is valid inside a synchronous function, including `Main`. There is no `using async;` — `Task` and `Task<T>` live in the root namespace and need no import.
+`await` is valid inside a synchronous function, including `Main`. There is no `using async;`: `Task` and `Task<T>` live in the root namespace and need no import.
 
 ```csharp
 using stdio;

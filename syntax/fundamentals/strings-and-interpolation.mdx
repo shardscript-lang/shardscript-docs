@@ -95,7 +95,7 @@ func Main() -> void
 
 ### Concatenation
 
-The `+` operator concatenates when either operand is a `string`. The non-string operand is formatted by the runtime's display conversion: integers as decimal digits, `bool` as `true` or `false`, and `char` as the character itself. `+=` is implemented and accepts the same right-hand operands.
+The `+` operator concatenates when either operand is a `string`. The non-string operand is converted to text: integers as decimal digits, `bool` as `true` or `false`, and `char` as the character itself. `+=` accepts the same right-hand operands.
 
 ```csharp
 using stdio;
@@ -141,7 +141,7 @@ func Main() -> void
 
 ### Verbatim strings
 
-There is no verbatim-string literal. The lexer does not treat `@` as a string prefix, so `@"C:\path"` is a parse error, and doubling quotes is not an escape: a string ends at the first unescaped `"`. Escape each backslash and each embedded quote instead.
+There is no verbatim-string literal. `@` is not a string prefix, so `@"C:\path"` is a parse error, and doubling quotes is not an escape: a string ends at the first unescaped `"`. Escape each backslash and each embedded quote instead.
 
 <Warning>
 Writing `@"..."` does not compile, and `""` inside a string does not embed a quote. Use `\\` for a backslash and `\"` for a quotation mark.
@@ -183,9 +183,9 @@ func Main() -> void
 
 ## Parameters / Arguments
 
-- `other` — the right-hand `string` of `CompareTo` or `Equals`. `CompareTo` compares the code units lexicographically and returns `-1`, `0`, or `1`; `Equals` is defined as `left.CompareTo(right) == 0`.
-- `left`, `right` — the two operands of the root-namespace `Equals` function. Both must have the same type, and that type must satisfy `IComparable<T>`.
-- `+`, `+=` operands — when either side is a `string`, the result is a `string`; the other side may be a numeric primitive, `bool`, or `char`, rendered by the runtime's display conversion.
+- `other`: the right-hand `string` of `CompareTo` or `Equals`. `CompareTo` compares the code units lexicographically and returns `-1`, `0`, or `1`; `Equals` is defined as `left.CompareTo(right) == 0`.
+- `left`, `right`: the two operands of the root-namespace `Equals` function. Both must have the same type, and that type must satisfy `IComparable<T>`.
+- `+`, `+=` operands: when either side is a `string`, the result is a `string`; the other side may be a numeric primitive, `bool`, or `char`, which is converted to text.
 
 ## Returns
 
@@ -213,9 +213,9 @@ func Main() -> void
 
 ## Remarks
 
-**Runtime representation.** A string is a length-prefixed buffer of `wchar_t` code units. `wchar_t` is 16 bits on Windows and 32 bits on most Unix platforms, so do not assume UTF-16. Literals live in the image's data section, are indexed through the program's string-literal table, and are loaded by `LOADCONST_STRING`; the VM interns them, so equal literals share one instance. Concatenation allocates a fresh, non-interned string.
+**String representation.** A string is a sequence of `wchar_t` code units. `wchar_t` is 16 bits on Windows and 32 bits on most Unix platforms, so do not assume UTF-16. String literals with the same content share one immutable instance, while concatenation produces a fresh string. Compare text with `==` or `Equals`; `<`, `<=`, `>`, and `>=` are not implemented for strings.
 
-**Immutability.** No member mutates a string, and `text[0] = 'X'` does not compile because there is no indexer. `+=` rebinds the variable to a new string; it never edits the old one.
+**Immutability.** No member mutates a string, and `text[0] = 'X'` does not compile because there is no indexer. `+=` rebinds the variable to a new string; it does not edit the old one.
 
 **`char` is numeric, not text.** `char` is one code unit and participates in integer arithmetic. `'-' * 5` evaluates to the `int` `225`, and `'-' + 1` evaluates to `46`; `'-' + "start"` is string concatenation and yields `-start`. To print a `char` as text, pass it to `print` or `println`, which use its `ToString`.
 
@@ -257,10 +257,10 @@ func Main() -> void
 
 ## See also
 
-- [Variables and Types](/syntax/fundamentals/variables-and-types) — declaration forms and non-nullable defaults.
-- [Primitive Types](/syntax/fundamentals/primitive-types) — `int`, `float`, `char`, `byte`, and `nint`.
-- [Nullability](/syntax/fundamentals/nullability) — `T?`, `nil`, `??`, and flow narrowing.
-- [Operators](/syntax/fundamentals/operators) — `+`, `+=`, and the comparison operators.
+- [Variables and Types](/syntax/fundamentals/variables-and-types): declaration forms and non-nullable defaults.
+- [Primitive Types](/syntax/fundamentals/primitive-types): `int`, `float`, `char`, `byte`, and `nint`.
+- [Nullability](/syntax/fundamentals/nullability): `T?`, `nil`, `??`, and flow narrowing.
+- [Operators](/syntax/fundamentals/operators): `+`, `+=`, and the comparison operators.
 
 ## Source
 

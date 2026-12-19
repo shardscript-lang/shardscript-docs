@@ -1,0 +1,335 @@
+---
+title: ScopedPin and PinBatch
+description: Reference for the v0.7 pinning guards — how ScopedPin and PinBatch keep native-held objects alive across allocating calls, why the guards are strictly LIFO, and how to reproduce a missing pin with --gc-stress.
+---
+
+## Summary
+
+`ScopedPin` is a stack guard that keeps one `ObjectInstance` alive for as long as the guard lives, and releases it in its destructor. `PinBatch` does the same for a group of values accumulated in a C++ container across a loop that allocates.
+
+Either guard is required whenever native code keeps a freshly created or freshly fetched object in a C++ local across a call that can allocate. The collector cannot see C++ locals, C++ containers, or `ObjectInstance` values, so without a pin the object can be reclaimed and its storage reused while native code still holds the handle.
+
+## Syntax
+
+```cpp
+#include <ShardScript.hpp>
+#include <shard/libframework/ScopedPin.hpp>
+```
+
+```cpp
+// <shard/libframework/ScopedPin.hpp>
+namespace shard
+{
+    class ScopedPin
+    {
+    public:
+        ScopedPin(GarbageCollector& collector, ObjectInstance value);
+        ~ScopedPin();
+
+        ScopedPin(const ScopedPin&) = delete;
+        ScopedPin& operator=(const ScopedPin&) = delete;
+    };
+
+    class PinBatch
+    {
+    public:
+        explicit PinBatch(GarbageCollector& collector);
+        ~PinBatch();
+
+        PinBatch(const PinBatch&) = delete;
+        PinBatch& operator=(const PinBatch&) = delete;
+
+        void add(ObjectInstance value);
+    };
+}
+```
+
+The collector comes from the call state, and the guard is a local in the handler's scope:
+
+```cpp
+void fill(FuncCallState& state)
+{
+    ObjectInstance result = state.allocate_array(elementType, count);
+
+    // Every later allocation may reclaim unreachable values; nothing else keeps `result` alive yet.
+    ScopedPin pinned(state.get_vm().get_collector(), result);
+
+    // ...
+}
+```
+
+```cpp
+void collect(FuncCallState& state)
+{
+    GarbageCollector& collector = state.get_vm().get_collector();
+    PinBatch batch(collector);
+
+    for (ObjectInstance element : ArrayAdapter(source))
+    {
+        ObjectInstance copy = duplicate(state, element);
+        batch.add(copy);
+        // ...
+    }
+}
+```
+
+`<shard/libframework/ScopedPin.hpp>` is not included by `<ShardScript.hpp>`; include it explicitly.
+
+## Parameters / Arguments
+
+| Member | Parameter | Meaning |
+| --- | --- | --- |
+| `ScopedPin` constructor | `GarbageCollector& collector` | The collector the guard registers with. Use `state.get_vm().get_collector()`. The guard releases through this reference. |
+| `ScopedPin` constructor | `ObjectInstance value` | The value to root. A null value is accepted and occupies one entry, so the stack stays balanced. |
+| `PinBatch` constructor | `GarbageCollector& collector` | The collector the batch releases to. Explicit, so a batch cannot be built from an implicit conversion. |
+| `PinBatch::add` | `ObjectInstance value` | Pushes one more entry and increments the batch's count. Null values are accepted. |
+
+Both classes are non-copyable. Neither declares a move constructor or move assignment, so both are also non-movable: a guard cannot be returned from a helper or stored in a container.
+
+## Returns
+
+No member returns a value. The constructors and `add` register entries and the destructors release them. The destructors are implicitly `noexcept`, so a guard is safe to hold across an exception unwind.
+
+An empty `PinBatch` releases nothing.
+
+## Exceptions / Errors
+
+- **Neither guard throws for contract violations.** The only possible exception is C++ allocation failure when the collector records a new pin.
+- **A missing pin does not throw; it corrupts.** The collector reclaims the object, its storage is reused for another object, and later reads and writes through the stale handle produce wrong values. The memory stays mapped, so a crash is not guaranteed and AddressSanitizer does not detect it.
+- **A release out of order releases the wrong pin.** A guard's destructor releases the most recently registered pin, not necessarily its own. Guards whose lifetimes overlap without nesting silently leave one value protected and another exposed.
+- **A release with too many pins clears everything.** If a release asks to drop more pins than are currently registered, every pin loses its effect without an error.
+- **A guard cannot be copied or moved.** Copying is rejected at compile time; an attempt to return a guard from a helper fails to compile because no move constructor exists.
+
+## Remarks
+
+### Why a pin is required
+
+The v0.7 collector is deferred reference counting.
+
+- The runtime keeps objects reachable from live call arguments, static fields, pinned values, and registered roots alive. Reference counts between heap objects are maintained for you on field and element stores.
+- A C++ local, a `std::vector` element, and an `ObjectInstance` variable are none of those. The collector has no record of a value that exists only in a C++ variable or container.
+- A newly allocated object that nothing roots can be reclaimed on a later allocation, after which its storage is reused for another object.
+
+Because the collector does not move an object, a raw address or view stays valid for as long as you keep the object alive. A pin extends that lifetime; it does not change the address.
+
+<Note>
+The collector's internal structures and collection passes are covered in
+[Virtual Machine](/implementation-details/virtual-machine). For library code, the contract
+above is all that matters.
+</Note>
+
+### Pin before the next allocating call
+
+Construct the guard immediately after the value, before any call that can allocate. Allocations are easy to miss:
+
+| Call | What it allocates |
+| --- | --- |
+| `state.allocate_array`, `state.allocate_byte_array` | The array block itself. |
+| `state.new_object(...)` | The instance, plus whatever its constructor allocates. |
+| `GarbageCollector::allocate_string`, `intern_string` | The string object. |
+| `ArrayView::set_at` on a non-packed value slot | The element's cell, the first time the slot is filled. |
+| `state.try_invoke_method`, `DelegateRef::operator()`, `state.invoke_native` | Anything the callee does, including allocation. |
+| `EnumerableAdapter` steps | A managed `MoveNext` and `Current` call per element. |
+| Any store that drops the last reference to a `drop`-bearing object | The finalizer body, which may allocate. |
+
+Pin too late and the object is already exposed:
+
+```cpp
+ObjectInstance first = state.allocate_array(elementType, 16);
+
+// This allocation can reclaim `first` before anything pins it.
+ObjectInstance second = state.allocate_array(elementType, 32);
+
+ScopedPin tooLate(state.get_vm().get_collector(), first);
+```
+
+### The guards are strictly LIFO
+
+Pins are released last-in-first-out. A `ScopedPin` therefore must be destroyed before any guard created earlier, and after any guard created later. C++ block scoping gives that order automatically when guards are locals declared in nesting order.
+
+The order breaks when guards are not nested (for example when an earlier guard is reset while a later one is still alive, or when a guard is constructed in a branch and the matching release happens through a different path). A wrong pop leaves the wrong value rooted and exposes the intended one.
+
+### `PinBatch` is the loop form
+
+`PinBatch` handles the case the framework libraries hit most: a loop appends newly allocated values to a `std::vector`, so each value needs a root and the number is not known up front. `add` pins one value; the destructor releases every entry it added, in reverse insertion order. A batch obeys the same rule as a single guard: destroy it before any guard created earlier and after any guard created later.
+
+### What pinning is not
+
+- **It is not a reference count.** A pin adds no count, only makes the object reachable to the collector for the guard's lifetime. The object's children stay alive through the object's own counted fields, not through the pin.
+- **It does not break cycles.** A strong reference cycle still leaks; break it with a `weak` field.
+- **It does not outlive its scope.** A guard is a stack object. Async continuations, detached callbacks, and values stored in instance fields need a different mechanism: `GarbageCollector::add_root` and `remove_root`, or `Heaped<ObjectInstance>` from `state.heaped`.
+- **It does not revive a value the collector has already reclaimed.** The pin has to be in place before the allocation that would reclaim the object.
+- **It is not a handle registry.** Pinning keeps the object alive; it does not give the pin a name that another call can look up. Use a `nint` field or a static symbol lookup for that.
+
+`GarbageCollector` also exposes raw `pin` and `unpin` calls, but every library call site should use the guards: they pair the registration and release in one place and stay correct during exception unwinding.
+
+### Interaction with `--gc-stress`
+
+`--gc-stress` makes the runtime run a collection before every allocation. A missing pin that survives an ordinary run on allocation-budget luck then fails deterministically, on the first run or the one after it.
+
+The framework's own test runner relies on exactly that: `tests/libraries/run.sh` runs each script twice, once plainly and once with `--gc-stress`, and diffs the program output. The counters differ by design and are stripped.
+
+```bash
+shard app.shard -l build/libdemo.so --gc-stress
+```
+
+<Info>
+AddressSanitizer cannot replace this check. The collector recycles reclaimed memory inside its own allocator, so the memory stays mapped and every access is legal as far as the system is concerned; corruption appears as wrong values, not as a fault.
+</Info>
+
+## Examples
+
+### Pin a fresh array while a fill loop allocates
+
+```cpp
+#include <ShardScript.hpp>
+#include <shard/libframework/ScopedPin.hpp>
+
+#include <cstdint>
+#include <string_view>
+
+using namespace shard;
+
+namespace
+{
+    void rebuild_items(FuncCallState& state)
+    {
+        GarbageCollector& collector = state.get_vm().get_collector();
+        SymbolTable& table = state.get_vm().get_model().get_table();
+
+        ArrayView source = state.array(state.get_argument(0));
+        ObjectInstance result = state.allocate_array(table.get_string_primitive(), source.length());
+
+        // Each allocate_string may trigger a collection, and nothing else holds the array yet.
+        ScopedPin resultPin(collector, result);
+
+        ArrayView destination = state.array(result);
+
+        for (std::int64_t index = 0; index < source.length(); ++index)
+        {
+            std::wstring_view text = source.at_as<std::wstring_view>(index);
+            ObjectInstance copy = collector.allocate_string(text);
+            destination.set_at(index, copy);
+        }
+
+        state.set_return(result);
+    }
+}
+```
+
+### Batch-pin accumulated values
+
+```cpp
+#include <ShardScript.hpp>
+#include <shard/libframework/ScopedPin.hpp>
+#include <shard/libframework/adapters/ArrayAdapter.hpp>
+
+#include <cstdint>
+#include <vector>
+
+using namespace shard;
+
+namespace
+{
+    enum ListSlot : std::uint32_t
+    {
+        ItemsSlot = 0
+    };
+
+    ObjectInstance duplicate(FuncCallState& state, ObjectInstance element)
+    {
+        return state.get_vm().get_collector().allocate_string(element.as_string());
+    }
+
+    void replace_items(FuncCallState& state)
+    {
+        GarbageCollector& collector = state.get_vm().get_collector();
+        SymbolTable& table = state.get_vm().get_model().get_table();
+
+        ArrayView source = state.array(state.get_argument(0));
+
+        // One pin for the whole accumulation: the vector is invisible to the collector,
+        // and each duplicate allocates.
+        PinBatch batch(collector);
+        std::vector<ObjectInstance> copies;
+
+        for (ObjectInstance element : ArrayAdapter(source))
+        {
+            ObjectInstance copy = duplicate(state, element);
+            batch.add(copy);
+            copies.push_back(copy);
+        }
+
+        ObjectInstance result = state.allocate_array(table.get_string_primitive(),
+            static_cast<std::int64_t>(copies.size()));
+
+        // Pinned after every entry of the batch, so its destructor runs first.
+        ScopedPin resultPin(collector, result);
+
+        ArrayView destination = state.array(result);
+
+        for (std::size_t index = 0; index < copies.size(); ++index)
+        {
+            destination.set_at(static_cast<std::int64_t>(index), copies[index]);
+        }
+
+        state.store_field(ItemsSlot, result);
+    }
+}
+```
+
+### The same code without a pin
+
+```cpp
+void append_broken(FuncCallState& state)
+{
+    GarbageCollector& collector = state.get_vm().get_collector();
+    SymbolTable& table = state.get_vm().get_model().get_table();
+
+    ObjectInstance items = state.allocate_array(table.get_string_primitive(), 4);
+
+    // Nothing keeps `items` alive across these allocations; the collector can reclaim it
+    // and reuse its storage. Under --gc-stress that happens on the next allocation.
+    ObjectInstance first = collector.allocate_string(L"first");
+    ObjectInstance second = collector.allocate_string(L"second");
+
+    // The storage may already belong to another object; this writes into recycled memory.
+    state.array(items).set_at(0, first);
+    state.array(items).set_at(1, second);
+}
+```
+
+<Warning>
+A stale write like the one above can corrupt an unrelated object that the collector has since placed in the same block. The symptom is usually a wrong field value or a wrong array element elsewhere in the program, which is why the first debugging step for native library misbehavior is a `--gc-stress` run.
+</Warning>
+
+### Prove the fix with the stress pass
+
+```bash
+shard scripts/collect_test.shard -l build/libdemo.so
+shard scripts/collect_test.shard -l build/libdemo.so --gc-stress
+```
+
+The two runs must print identical program output. A difference means a native local was held across an allocation without a root.
+
+## See also
+
+- [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules): the collector model, the six rules, and the lifetime of native handles.
+- [ArrayView and FieldView](/library-building/reference/array-and-field-views): the views whose fill loops need a pin.
+- [FuncCallState](/library-building/reference/func-call-state): `get_vm()`, `allocate_array`, and the invocation helpers that can allocate.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `Borrowed`, `Bounded`, `Heaped`, and when a store replaces a pin.
+- [AsyncFuncCallState](/library-building/reference/async-func-call-state): why a stack guard cannot span a suspension.
+- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime): `nint` handles, `NativeWrapper`, and storing native state.
+- [Garbage Collection](/syntax/resource-management/garbage-collection): the language-level view of the same collector.
+- [CLI and REPL](/getting-started/cli-and-repl): `--gc-stress` and the rest of the interpreter flags.
+- [Troubleshooting Native Libraries](/library-building/how-to/troubleshooting): diagnosing a fault that only appears under stress.
+
+## Source
+
+- [`ShardScript/include/shard/libframework/ScopedPin.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/ScopedPin.hpp): the `ScopedPin` and `PinBatch` declarations and their lifetime comments.
+- [`ShardScript/include/shard/libframework/ScopedPin.impl.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/ScopedPin.impl.hpp): the pin on construction, the `unpin(1)` on destruction, and the batch count.
+- [`ShardScript/include/shard/runtime/GarbageCollector.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/runtime/GarbageCollector.hpp): the public `pin`, `unpin`, `add_root`, `remove_root`, `collect`, and stress-mode entry points.
+- [`ShardScript/src/runtime/GarbageCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/runtime/GarbageCollector.cpp): the pinned list as a root set, the mark pass, the zero-count and young tables, and the stress-mode reconcile in `allocate_block`.
+- [`ShardScript/include/shard/runtime/ObjectHeader.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/runtime/ObjectHeader.hpp): the 16-byte header, the 24-bit reference count, and the `YOUNG` / `LISTED_IN_ZCT` / `MARKED` / `STACK_PINNED` flags.
+- [`ShardScript.Interpreter/ShardScript.Interpreter.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript.Interpreter/ShardScript.Interpreter.cpp): the `--gc-stress` flag and its call to `set_stress_mode`.
+- [`tests/libraries/run.sh`](https://github.com/Rikitav/ShardScript/blob/main/tests/libraries/run.sh): the two-run, output-diffing stress check.

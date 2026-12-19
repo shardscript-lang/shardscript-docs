@@ -1,299 +1,275 @@
 ---
 title: InterfaceSymbol Builder
+description: Reference for SymbolBuilder<InterfaceSymbol> — registering ShardScript interface contracts, marking members virtual, adding base interfaces, generic type parameters, and indexers.
 ---
 
 ## Summary
 
-  `SymbolBuilder<InterfaceSymbol>` registers an interface contract into the
-  ShardScript semantic model inside `SHARDLIB_ENTRYPOINT`. An interface declares
-  a set of abstract methods, properties, indexers, type parameters, and base interfaces that classes
-  and structs must satisfy. The runtime resolves calls through an interface reference to the matching
-  implementation on the concrete type.
+`SymbolBuilder<InterfaceSymbol>` registers an interface contract in the ShardScript semantic model. An interface declares the instance members and base interfaces that implementing structs must satisfy. Interface members have no implementation: they are bodyless symbols whose methods, property accessors, and indexer accessors must be marked virtual so that calls through an interface reference are emitted as vtable dispatch.
 
 ## Syntax
 
-  Obtain an interface builder from a `NamespaceSymbol` builder, then add members
-  and base interfaces with the fluent `SymbolBuilder<InterfaceSymbol>` API.
+Obtain the builder from a namespace builder, or construct it from the compilation context or symbol table. The parent symbol is required, because an interface is declared inside a namespace or type.
 
-// interface_registration.cpp
+```cpp
+// <shard/semantic/SymbolBuilder.hpp>
+template<>
+class SHARD_API SymbolBuilder<InterfaceSymbol> : public SymbolBuilderBase<InterfaceSymbol>
+{
+public:
+    SymbolBuilder(CompilationContext& context, std::wstring_view name, SyntaxSymbol* parent);
+    SymbolBuilder(SymbolTable& table, std::wstring_view name, SyntaxSymbol* parent);
+
+    SymbolBuilder<MethodSymbol> add_method(std::wstring_view name, StructSymbol* returnType, SymbolLinking linking, SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<PropertySymbol> add_property(std::wstring_view name, StructSymbol* type, SymbolLinking linking, SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<IndexatorSymbol> add_indexator(StructSymbol* type, SymbolLinking linking, SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<TypeParameterSymbol> add_type_parameter(std::wstring_view name);
+
+    SymbolBuilder<InterfaceSymbol>& implements(StructSymbol* interface);
+    SymbolBuilder<InterfaceSymbol>& declare_global();
+};
+```
+
+| Method | Parameters | Returns | Description |
+| --- | --- | --- | --- |
+| `add_method` | `name`, `returnType`, `linking`, `access` | `SymbolBuilder<MethodSymbol>` | Declares a method contract. Mark it virtual with `get()->set_is_virtual(true)`. |
+| `add_property` | `name`, `type`, `linking`, `access` | `SymbolBuilder<PropertySymbol>` | Declares a property contract. Create accessors with `add_getter` / `add_setter` and mark each virtual. |
+| `add_indexator` | `type`, `linking`, `access` | `SymbolBuilder<IndexatorSymbol>` | Declares an indexer contract. Add index parameters, then accessors, then mark the accessors virtual. |
+| `add_type_parameter` | `name` | `SymbolBuilder<TypeParameterSymbol>` | Declares a generic parameter used in member signatures. |
+| `implements` | `interface` | `SymbolBuilder<InterfaceSymbol>&` | Adds a base interface to this interface. |
+| `declare_global` | none | `SymbolBuilder<InterfaceSymbol>&` | Registers the interface in the root namespace so it can be named without an import. |
+
+## Parameters / Arguments
+
+**Constructor arguments**
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `context` | `CompilationContext&` | The context passed to `SHARDLIB_ENTRYPOINT(context)`. |
+| `table` | `SymbolTable&` | The semantic symbol table from `context.get_semantic_model().get_table()`. |
+| `name` | `std::wstring_view` | Interface name, conventionally prefixed with `I`. |
+| `parent` | `SyntaxSymbol*` | Enclosing namespace or type. Required; `add_interface` supplies the namespace. |
+
+**Registration arguments**
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `name` | `std::wstring_view` | Method, property, or type-parameter identifier. |
+| `returnType` / `type` | `StructSymbol*` | Contract return type. May be a primitive from the symbol table, a type parameter, or an interned constructed type. |
+| `linking` | `SymbolLinking` | Use `LINK_INSTANCE`: interface members describe per-instance behavior and receive the implementing receiver at argument `0`. |
+| `access` | `SymbolAccesibility` | `ACS_PUBLIC` (default) or `ACS_PRIVATE`. |
+| `interface` | `StructSymbol*` | Base interface. `InterfaceSymbol*` converts implicitly; a constructed `GenericTypeSymbol*` is also accepted. |
+
+Indexer contracts take no name; `add_indexator` registers a symbol named `index`. Declare its index parameters with `add_parameter(name, type, escapeContract = EscapeContract::GLOBAL)` on the returned builder before creating accessors; each accessor copies the parameter list that exists when it is created.
+
+## Returns
+
+| Call | Return type |
+| --- | --- |
+| `add_method` | `SymbolBuilder<MethodSymbol>` |
+| `add_property` | `SymbolBuilder<PropertySymbol>` |
+| `add_indexator` | `SymbolBuilder<IndexatorSymbol>` |
+| `add_type_parameter` | `SymbolBuilder<TypeParameterSymbol>` |
+| `implements` / `declare_global` | `SymbolBuilder<InterfaceSymbol>&` |
+
+Accessors are created on the property or indexer builder and return `SymbolBuilder<AccessorSymbol>`. `get()` on any builder returns the underlying symbol pointer; `SymbolBuilder<T>` also converts implicitly to `T*`. Builders are move-only.
+
+Because `InterfaceSymbol` derives from `StructSymbol`, an `InterfaceSymbol*` can be passed anywhere a `StructSymbol*` type or base-interface argument is expected.
+
+## Exceptions / Errors
+
+- **Members left non-virtual**: `add_method`, `add_property`, and `add_indexator` do not set `is_virtual`. Without `get()->set_is_virtual(true)`, the emitter treats a call through the interface as a direct call to a bodyless member, and the shape binds no vtable entry for it. Every interface method and every interface accessor must be marked virtual explicitly.
+- **Accessor not marked virtual**: marking only the property is not enough; the getter and the setter are separate `AccessorSymbol` (a `MethodSymbol`) instances and each needs its own `set_is_virtual(true)`.
+- **Callback attached to an interface member**: interface members are contracts, not implementations. Do not call `set_callback` on them. (`set_callback(nullptr)` would also throw `std::invalid_argument`.)
+- **Static linking on an interface member**: interfaces are dispatched per instance. Register members with `LINK_INSTANCE`; a static member has no receiver for dispatch.
+- **Non-interface base**: `implements` only appends to the interface's base list. Structs cannot be base types; pass another interface (or a constructed generic interface).
+- **Unimplemented contract**: a struct that implements the interface must expose a matching public member for every method, property accessor, and indexer accessor in the interface and all its base interfaces. The compiler reports `Type '<name>' does not implement member '<member>' of interface '<interface>'`.
+- **Signature mismatch**: conformance is structural and compares name, return type, and parameter types. A parameter count or type mismatch leaves the contract unimplemented.
+- **Type parameter used before declaration**: declare type parameters with `add_type_parameter` before referencing them in member signatures.
+- **Duplicate interface name**: the builder creates a new `InterfaceSymbol` on every call; it does not reuse an existing declaration with the same name. Register each interface once.
+
+## Remarks
+
+**Interfaces are types derived from `StructSymbol`.** `InterfaceSymbol` derives from `StructSymbol` and shares its member storage (`methods`, `properties`, `indexators`, `type_parameters`, `interfaces`). v0.7 has no inheritance between structs; a struct or another interface names an interface in its base list and nothing else.
+
+**Virtual is the dispatch switch.** The bytecode emitter checks `MethodSymbol::get_is_virtual()`. When it is set, the emitted call carries the interface slot and the VM resolves the implementation from the receiver's shape vtable. When it is not set, the call goes straight to the symbol. The pragmatic phase reserves slots for interface members and fills each shape's vtable by matching contract members against the implementing type, but it cannot compensate for a member that was not marked virtual.
+
+Source-declared interfaces are marked for you: the declaration collector sets `is_virtual` on every method and on every property and indexer accessor. Native registration does not go through that collector, so the builder caller sets the flag.
+
+**Vtable membership.** Slots are reserved for interface members reachable from the root namespace and from declared interface nodes. Register the interface inside a namespace (or call `declare_global`) so it is part of that tree; an interface created and then dropped without being attached to a namespace is not dispatchable.
+
+**Structural conformance.** Implementing types do not receive an `is_implementation_of` link. The conformance pass looks up each contract member by name and compares its return type and parameter types after substituting type arguments; the resolved member is written into the type's vtable entry. Contracts of generic interfaces are matched against the constructed interface (`IComparable<Score>`), not the open definition.
+
+**Base interfaces.** `implements` appends a base interface, so a derived interface requires everything from its bases too. Conformance walks base interfaces recursively and de-duplicates them.
+
+**Generic interfaces.** Add type parameters before the members that use them. In the C++ signature, a type parameter is a `StructSymbol*`, so it can be passed directly as a parameter or return type. In script code the implementing type names a constructed interface, for example `struct Score : IComparable<Score>`.
+
+**Interface members can be called from script.** A call through an interface-typed variable runs the implementation found in the vtable; the interface symbol itself holds no native handler.
+
+**`declare_global` is a naming shortcut.** It registers the interface in the root namespace's declared symbols, so script code can reference it without importing its namespace. Use it for widely used contracts such as `IDisposable`, and keep the name stable across versions.
+
+## Examples
+
+**Method and read-only property, implemented in script.** The interface declares one method and one property getter; both are marked virtual before registration finishes.
+
 ```cpp
 #include <ShardScript.hpp>
 
 using namespace shard;
 
-SHARDLIB_ENTRYPOINT
+SHARDLIB_ENTRYPOINT(context)
 {
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* voidType = table.get_void_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
+
     SymbolBuilder<NamespaceSymbol> demo(context, L"demo");
+    SymbolBuilder<InterfaceSymbol> printable = demo.add_interface(L"IPrintable", ACS_PUBLIC);
 
-    SymbolBuilder<InterfaceSymbol> printable = demo.AddInterface(L"IPrintable", ACS_PUBLIC);
+    SymbolBuilder<MethodSymbol> print = printable.add_method(L"Print", voidType, LINK_INSTANCE, ACS_PUBLIC);
+    print.get()->set_is_virtual(true);
 
-    SymbolBuilder<MethodSymbol> printMethod = printable.AddMethod(L"Print", TYPE_VOID, LINK_INSTANCE, ACS_PUBLIC);
-    printMethod.AddParameter(L"message", TYPE_STRING);
-
-    SymbolBuilder<PropertySymbol> labelProp = printable.AddProperty(L"Label", TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC);
-    labelProp.AddGetter();
-
-    SymbolBuilder<IndexatorSymbol> indexer = printable.AddIndexer(TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC);
-    indexer.AddParameter(L"key", TYPE_STRING);
-    indexer.AddGetter();
-
-    TypeParameterSymbol* t = printable.AddTypeParameter(L"T");
-
-    printable.Implements(otherInterface);
-    printable.DeclareGlobal();
+    SymbolBuilder<PropertySymbol> label = printable.add_property(L"Label", stringType, LINK_INSTANCE, ACS_PUBLIC);
+    label.add_getter().get()->set_is_virtual(true);
 }
 ```
 
-| Method | Parameters | Returns | Description |
-| --- | --- | --- | ---
-| `AddInterface` | `name`, `access = ACS_PUBLIC` | `SymbolBuilder<InterfaceSymbol>` | Creates a new interface symbol under the namespace and returns a builder for it. |
-| `AddMethod` | `name`, `returnType`, `linking`, `access = ACS_PUBLIC` | `SymbolBuilder<MethodSymbol>` | Declares an abstract method on the interface. Use `LINK_INSTANCE` because interface methods operate on an instance. |
-| `AddProperty` | `name`, `type`, `linking`, `access = ACS_PUBLIC` | `SymbolBuilder<PropertySymbol>` | Declares a property contract. Call `AddGetter` and/or `AddSetter` to define required accessors. |
-| `AddIndexer` | `returnType`, `linking`, `access = ACS_PUBLIC` | `SymbolBuilder<IndexatorSymbol>` | Declares an indexer contract. Add one or more index parameters and required accessors. |
-| `AddTypeParameter` | `name` | `SymbolBuilder<TypeParameterSymbol>` | Declares a generic type parameter for the interface. The returned builder converts to `TypeParameterSymbol*` for use in signatures. |
-| `Implements` | `baseInterface` | `SymbolBuilder<InterfaceSymbol>&` | Adds a base interface. Accepts `InterfaceSymbol*` or a constructed `GenericTypeSymbol*`. |
-| `DeclareGlobal` | None | `SymbolBuilder<InterfaceSymbol>&` | Makes the interface resolvable without a full namespace qualifier, such as `IDisposable`. |
+ShardScript implementation and usage:
 
-## Parameters / Arguments
-
-| Parameter | Type | Description |
-| --- | --- | ---
-| `name` | `const std::wstring&` | A wide-character identifier. Conventionally prefix interface names with `I`. Applies to the interface, method, property, indexer, and type parameter. |
-| `returnType / type` | `TypeSymbol*` | A `TypeSymbol*` such as `TYPE_VOID`, `TYPE_STRING`, or a type parameter. Applies to methods, properties, and indexers. |
-| `linking` | `SymbolLinking` | Use `LINK_INSTANCE` for interface members because they describe per-instance contracts. Applies to methods, properties, and indexers. |
-| `access` | `SymbolAccesibility` | Defaults to `ACS_PUBLIC`. Interface members must be public to be implemented by external code. Applies to the interface, method, property, and indexer. |
-| `baseInterface` | `InterfaceSymbol*` or `GenericTypeSymbol*` | The parent interface symbol. Store it with `.Get()` or a global static pointer if other types need to inherit from it. |
-
-## Returns
-
-  `AddInterface`, `AddMethod`, `AddProperty`,
-   `AddIndexer`, and `AddTypeParameter` return
-  `SymbolBuilder` instances. Call `.Get()` on any builder
-  to retrieve the underlying symbol pointer. Accessor builders (`AddGetter`,
-  `AddSetter`) return `SymbolBuilder<AccessorSymbol>`.
-  `Implements` and `DeclareGlobal` return the interface
-  builder reference so calls can be chained.
-
-## Exceptions / Errors
-
-  - **Static member on an interface** — Interface members describe instance contracts. Registering a method, property, or indexer with  `LINK_STATIC` produces a semantic error.
-  - **Missing implementation** — A class or struct that calls  `Implements` must expose a matching public member for every abstract method, property, and indexer declared by the interface and its base interfaces.
-  - **Signature mismatch** — The implementing member must match the interface member by name, parameter count, parameter types, and return type.
-  - **Invalid base interface** —  `Implements` on an interface accepts only other interface symbols. Classes and structs cannot be used as base interfaces.
-  - **Type parameter used before declaration** — Declare type parameters with `AddTypeParameter` before using them in member signatures.
-  - **Callback registered on an interface member** — Interfaces declare contracts, not implementations. Do not call `SetCallback` on interface methods, getters, or setters.
-
-## Remarks
-
-<Info title="Native library shape">
-A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see `native-library-overview.mdx`.
-</Info>
-
-  **Abstract contracts.** Interface members have no implementation in the native library.
-  Declare methods, properties, and indexers without setting a callback. The runtime records them as
-  abstract requirements and matches them against members on implementing classes and structs. In the
-  framework source you will sometimes see `method.Get()->IsAbstract = true`,
-  which explicitly marks the method as abstract, but a callback is never attached.
-
-  **Instance linking.** Every interface member uses
-  `LINK_INSTANCE`. When the VM dispatches a call through an interface reference,
-  it passes the instance pointer as `context.Args[0]` to the implementing callback.
-
-  **Generic interfaces.** Declare type parameters before any member that references them.
-  At runtime, generic interface calls use `context.Frame->TypeArguments` in the
-  same order as the `AddTypeParameter` calls. Classes that implement a generic
-  interface must satisfy the constructed signature, such as
-  `IComparable<int>`.
-
-  **Interface inheritance.** A derived interface inherits every requirement from its base
-  interfaces. A class that implements the derived interface must therefore implement the entire chain.
-  Use `DeclareGlobal` sparingly, only for interfaces that are expected to be
-  referenced without their namespace, such as widely-used contracts like `IDisposable`.
-
-  **Cross-library references.** If one native library needs to implement an interface from
-  another library, look up the interface symbol lazily inside an `EnsureSymbols`
-  helper rather than caching a pointer during static initialization. Load order between libraries is not
-  guaranteed until the loader resolves declared dependencies.
-
-## Examples
-
-  **Register an interface and implement it from a native class.** This example declares
-  `IPrintable` with a method and a read-only property, then registers a
-  `Document` class that provides concrete implementations.
-
-// printable_interface.cpp
-```cpp
-static InterfaceSymbol* g_IPrintable = nullptr;
-static FieldSymbol* g_DocumentLabelField = nullptr;
-
-static ObjectInstance* document_Print(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* label = self->GetField(g_DocumentLabelField->SlotIndex);
-
-    if (label == nullptr || label == GarbageCollector::NullInstance)
-    {
-        return nullptr;
-    }
-
-    const wchar_t* text = label->AsString();
-    // A real library would forward text to stdio.println; omitted for clarity.
-    return nullptr;
-}
-
-static ObjectInstance* document_Label_get(const CallState& context)
-{
-    ObjectInstance* self = context.Args[0];
-    return self->GetField(g_DocumentLabelField->SlotIndex);
-}
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> demo(context, L"demo");
-
-    SymbolBuilder<InterfaceSymbol> printable = demo.AddInterface(L"IPrintable", ACS_PUBLIC);
-    g_IPrintable = printable.Get();
-
-    SymbolBuilder<MethodSymbol> printMethod = printable.AddMethod(L"Print", TYPE_VOID, LINK_INSTANCE, ACS_PUBLIC);
-    printMethod.AddParameter(L"message", TYPE_STRING);
-
-    SymbolBuilder<PropertySymbol> labelProp = printable.AddProperty(L"Label", TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC);
-    labelProp.AddGetter();
-
-    printable.DeclareGlobal();
-
-    demo.AddClass(L"Document", ACS_PUBLIC, LINK_INSTANCE, [](SymbolBuilder<ClassSymbol> document)
-    {
-        document.Implements(g_IPrintable);
-
-        g_DocumentLabelField = document.AddField(L"_label", TYPE_STRING, LINK_INSTANCE, ACS_PRIVATE);
-
-        SymbolBuilder<ConstructorSymbol> init = document.AddInit();
-        init.AddParameter(L"label", TYPE_STRING)
-            .SetCallback([](const CallState& context)
-            {
-                ObjectInstance* self = context.Args[0];
-                ObjectInstance* label = context.Args[1];
-                self->SetField(g_DocumentLabelField->SlotIndex, label);
-                return self;
-            });
-
-        document.AddMethod(L"Print", TYPE_VOID, LINK_INSTANCE, ACS_PUBLIC)
-            .SetCallback(&document_Print);
-
-        SymbolBuilder<PropertySymbol> docLabel = document.AddProperty(L"Label", TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC);
-        docLabel.AddGetter().SetCallback(&document_Label_get);
-    });
-}
-```
-
-ShardScript usage of the registered interface:
-
-// printable_usage.shard
 ```csharp
 using stdio;
 using demo;
 
-namespace app;
-
-public class Document : IPrintable
+struct Document : IPrintable
 {
     private _label: string;
 
-    public init(label: string)
+    public new(label: string)
     {
         this._label = label;
     }
 
-    public Label: string
+    public Label -> string
     {
-        get { return this._label; }
+        get
+        {
+            return this._label;
+        }
     }
 
-    public func Print(message: string) -> void
+    public func Print() -> void
     {
-        println(message + " from " + this._label);
+        println("document: " + this._label);
     }
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    doc: IPrintable = new Document("archive");
-    doc.Print("hello");   // hello from archive
+    document: IPrintable = new Document("archive");
+    document.Print();              // document: archive
+    println(document.Label);       // archive
 }
 ```
 
-  **Register a generic interface.** This declares `IComparable<T>`
-  and uses the type parameter as the parameter type for `CompareTo`.
+**Generic interface with a type parameter.** `T` becomes both the parameter type of `CompareTo` and the type argument the implementing struct supplies.
 
-// icomparable_interface.cpp
 ```cpp
-SHARDLIB_ENTRYPOINT
+#include <ShardScript.hpp>
+
+using namespace shard;
+
+SHARDLIB_ENTRYPOINT(context)
 {
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
+
+    SymbolBuilder<NamespaceSymbol> demo(context, L"demo");
+    SymbolBuilder<InterfaceSymbol> comparable = demo.add_interface(L"IComparable", ACS_PUBLIC);
+
+    TypeParameterSymbol* element = comparable.add_type_parameter(L"T").get();
+
+    SymbolBuilder<MethodSymbol> compare = comparable.add_method(L"CompareTo", intType, LINK_INSTANCE, ACS_PUBLIC);
+    compare.add_parameter(L"other", element, ESC_GLOBAL);
+    compare.get()->set_is_virtual(true);
+}
+```
+
+ShardScript usage:
+
+```csharp
+using stdio;
+using demo;
+
+struct Score : IComparable<Score>
+{
+    public Value: int;
+
+    public new(value: int)
+    {
+        this.Value = value;
+    }
+
+    public func CompareTo(other: Score) -> int
+    {
+        return this.Value - other.Value;
+    }
+}
+
+func Main() -> void
+{
+    left: Score = new Score(40);
+    right: Score = new Score(2);
+    println(left.CompareTo(right));   // 38
+}
+```
+
+**Derived interface with an indexer.** `IIndexable` extends `INamed` and adds a string indexer. The index parameter is declared before the accessor is created, and the accessor is then marked virtual.
+
+```cpp
+#include <ShardScript.hpp>
+
+using namespace shard;
+
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* stringType = table.get_string_primitive();
+
     SymbolBuilder<NamespaceSymbol> demo(context, L"demo");
 
-    SymbolBuilder<InterfaceSymbol> comparable = demo.AddInterface(L"IComparable", ACS_PUBLIC);
-    TypeParameterSymbol* t = comparable.AddTypeParameter(L"T");
+    SymbolBuilder<InterfaceSymbol> named = demo.add_interface(L"INamed", ACS_PUBLIC);
+    SymbolBuilder<PropertySymbol> name = named.add_property(L"Name", stringType, LINK_INSTANCE, ACS_PUBLIC);
+    name.add_getter().get()->set_is_virtual(true);
 
-    SymbolBuilder<MethodSymbol> compare = comparable.AddMethod(L"CompareTo", TYPE_INT, LINK_INSTANCE, ACS_PUBLIC);
-    compare.AddParameter(L"other", t);
+    SymbolBuilder<InterfaceSymbol> indexable = demo.add_interface(L"IIndexable", ACS_PUBLIC);
+    indexable.implements(named.get());
 
-    comparable.DeclareGlobal();
+    SymbolBuilder<IndexatorSymbol> indexer = indexable.add_indexator(stringType, LINK_INSTANCE, ACS_PUBLIC);
+    indexer.add_parameter(L"key", stringType, ESC_GLOBAL);
+    indexer.add_getter().get()->set_is_virtual(true);
 }
 ```
 
-  **Register an interface with an indexer and inheritance.**
-  `IIndexable` extends `INamed` and adds a string indexer.
-
-// indexable_interface.cpp
-```cpp
-static InterfaceSymbol* g_INamed = nullptr;
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> demo(context, L"demo");
-
-    SymbolBuilder<InterfaceSymbol> named = demo.AddInterface(L"INamed", ACS_PUBLIC);
-    named.AddProperty(L"Name", TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC).AddGetter();
-    g_INamed = named.Get();
-
-    SymbolBuilder<InterfaceSymbol> indexable = demo.AddInterface(L"IIndexable", ACS_PUBLIC);
-    indexable.Implements(g_INamed);
-
-    SymbolBuilder<IndexatorSymbol> indexer = indexable.AddIndexer(TYPE_STRING, LINK_INSTANCE, ACS_PUBLIC);
-    indexer.AddParameter(L"key", TYPE_STRING);
-    indexer.AddGetter();
-
-    indexable.DeclareGlobal();
-}
-```
-
-  **Build the native library.** A library that registers interfaces is compiled as a normal
-  shared-library target. It links against the ShardScript runtime and includes
-  `ShardScript/include`.
-
-// CMakeLists.txt
-```cmake
-file(GLOB MY_LIB_SOURCES CONFIGURE_DEPENDS "*.cpp")
-
-foreach(SOURCE_FILE IN LISTS MY_LIB_SOURCES)
-    get_filename_component(TARGET_NAME "\${SOURCE_FILE}" NAME_WLE)
-    add_library("\${TARGET_NAME}" SHARED "\${SOURCE_FILE}")
-
-    target_include_directories("\${TARGET_NAME}" PRIVATE
-        "\${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript/include")
-
-    target_link_libraries("\${TARGET_NAME}" PRIVATE ShardScript)
-endforeach()
-```
+A struct that implements `IIndexable` must expose a public `Name` property with a getter and a public `[key: string]` indexer with a getter; both are matched structurally by the conformance pass.
 
 ## See also
 
-  - [`library-building/class-symbol-builder`](/library-building/reference/class-symbol-builder) — implementing interfaces on classes.
-  - [`library-building/method-symbol-builder`](/library-building/reference/method-symbol-builder) — registering interface methods.
-  - [`library-building/headers-quick-reference`](/library-building/reference/headers-quick-reference) — required headers.
+- [StructSymbol Builder](/library-building/reference/struct-symbol-builder): `implements(...)` and the members that satisfy a contract.
+- [MethodSymbol Builder](/library-building/reference/method-symbol-builder): method parameters, effects, and `set_is_virtual`.
+- [PropertySymbol Builder](/library-building/reference/property-symbol-builder): accessor registration for properties.
+- [IndexerSymbol Builder](/library-building/reference/indexer-symbol-builder): index parameters and accessor order.
+- [Accessibility and Linking Values](/library-building/reference/accessibility-and-linking): argument order for `LINK_*` and `ACS_*`.
+- [Interfaces](/syntax/object-oriented/interfaces): the language-level view of interfaces and conformance.
+- [Compiler Pipeline](/implementation-details/compiler-pipeline): where interface vtable slots and type shapes are produced.
+- [Callback Contract Overview](/library-building/concepts/callback-contract-overview): how native handlers and call states fit together.
 
 ## Source
 
-  The native side of this API is implemented in `shard/semantic/SymbolBuilder.hpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`.
+- `ShardScript/include/shard/semantic/SymbolBuilder.hpp`: `SymbolBuilder<InterfaceSymbol>` declaration.
+- `ShardScript/src/semantic/SymbolBuilder.cpp`: implementations of `add_method`, `add_property`, `add_indexator`, `implements`, and `declare_global`.
+- `ShardScript/include/shard/semantic/symbols/InterfaceSymbol.hpp`: `InterfaceSymbol`, derived from `StructSymbol`.
+- `ShardScript/include/shard/semantic/symbols/MethodSymbol.hpp`: `get_is_virtual` / `set_is_virtual`.
+- `ShardScript/src/pragmatic/PragmaticModel.cpp`: interface slot reservation and vtable filling.
+
+View the source on GitHub:
+`https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`

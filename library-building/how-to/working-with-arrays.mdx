@@ -1,295 +1,347 @@
 ---
 title: Working with Arrays
+description: Allocate, fill, read, and traverse ShardScript arrays from a native v0.7 library using ArrayView, ArrayAdapter, ScopedPin, and FuncCallState.
 ---
 
-Native libraries frequently need to allocate, fill, read, and traverse ShardScript arrays from C++.
-  The runtime exposes four operations for this: `AllocateArray`,
-  `SetElement`, `GetElement`, and
-  `GetArrayLength`. This guide shows how to use them in a standalone shared
-  library that is built outside the ShardScript repository.
+Native libraries that accept or return `T[]` work with the runtime's array instances directly. The v0.7 API gives you four tools for that:
+
+- `FuncCallState::allocate_array(elementType, length)` and `FuncCallState::allocate_byte_array(length)` create arrays.
+- `FuncCallState::array(value)` wraps an array instance in an `ArrayView`.
+- `ArrayView` reads and writes elements by index, exposes a byte array's storage, and reports the length.
+- `ArrayAdapter` makes an array iterable with a C++ range-for loop.
+
+Within a view, `at` returns an element as an `ObjectInstance`, `at_as<T>` reads a scalar cell by value, `set_at` stores a reference, `set_at_as<T>` writes a scalar cell, and `clear_at` empties a reference element and drops what it held. `bytes()` exposes the shared storage of a byte array.
+
+The array type a method accepts or returns is registered once, during `SHARDLIB_ENTRYPOINT`, through `SymbolTable::find_or_create_array_type`.
 
 ## Prerequisites
 
-  - A built ShardScript runtime shared library and the headers in  `ShardScript/include`.
-  - A C++20 toolchain and CMake 3.20 or later.
-  - Basic familiarity with `SHARDLIB_GETMETADATA` and  `SHARDLIB_ENTRYPOINT`.
+- A built ShardScript v0.7 runtime shared library and the headers in `ShardScript/include`.
+- The `string-intern` headers from `ShardScript/third-party/string-intern/include`.
+- A C++20 toolchain and CMake 3.30 or later.
+- Familiarity with `SHARDLIB_GETMETADATA`, `SHARDLIB_ENTRYPOINT`, and `FuncCallState` handlers. See [Native Library Overview](/library-building/concepts/native-library-overview).
 
 ## Goal
 
-  Build a native shared library called `array_helpers` that exposes three static
-  helpers on the `arrayhelpers.ArrayHelpers` class: one that allocates and fills
-  an `int[]`, one that sums the elements of an `int[]`, and
-  one that returns a reversed copy of an `int[]`.
+Build a standalone native library named `array_helpers` that registers a static struct `arrayhelpers.ArrayHelpers` with these members:
+
+| Member | Signature | Work |
+| --- | --- | --- |
+| `FillRange` | `(start: int, count: int) -> int[]` | Allocates an `int[]` and writes consecutive values. |
+| `Sum` | `(values: int[]) -> int` | Reads every element by index. |
+| `Reverse` | `(values: int[]) -> int[]` | Allocates a second array and copies elements in reverse order. |
+| `Concatenate` | `(values: string[]) -> string` | Traverses the array with `ArrayAdapter`. |
+| `CopyBytes` | `(data: byte[]) -> byte[]` | Allocates a byte array and copies raw storage through `bytes()`. |
 
 ## Step-by-Step Instructions
 
-  **1. Understand the array API.**
+1. **Create the library source file.**
 
-  The garbage collector creates arrays through `context.Collector.AllocateArray`.
-  Once allocated, elements are read or written with `GetElement` and
-  `SetElement`, both of which accept the current frame so generic array types can
-  be resolved. `GetArrayLength` returns the number of elements as a scalar count.
+   The handlers use `FuncCallState&` and write results through `state.set_return*`. `ArrayView` is available through `<ShardScript.hpp>` because `FuncCallState` includes it; `ScopedPin` and `ArrayAdapter` need their own includes.
 
-| Operation | C++ call | Purpose |
-| --- | --- | ---
-| Allocate | context.Collector.AllocateArray(TYPE_INT, length) | Creates a new array of the given element type and length. |
-| Write | arr-&gt;SetElement(index, value, context.Frame) | Stores a boxed value at the specified index. |
-| Read | arr-&gt;GetElement(index, context.Frame) | Returns the boxed value at the specified index. |
-| Length | arr-&gt;GetArrayLength() | Returns the number of elements as std::size_t. |
-
-  **2. Create the library source file.**
-
-  Make a new directory for the project and add `array_helpers.cpp`. This file is a
-  normal C++ translation unit; the resulting shared library exports the two required C-linkage symbols
-  through the `SHARDLIB_GETMETADATA` and `SHARDLIB_ENTRYPOINT`
-  macros.
-
-// array_helpers.cpp
 ```cpp
 #include <ShardScript.hpp>
 
+#include <shard/libframework/ScopedPin.hpp>
+#include <shard/libframework/adapters/ArrayAdapter.hpp>
+
+#include <cstring>
+#include <string>
+
 using namespace shard;
 
-// Allocates a new int[] and fills it with start, start+1, ..., start+count-1.
-ObjectInstance* ArrayHelpers_FillRange(const CallState& context)
+namespace
 {
-    std::int64_t start = context.Args[0]->AsInteger();
-    std::int64_t count = context.Args[1]->AsInteger();
-
-    // Reject negative sizes instead of silently underflowing.
-    if (count < 0)
+    StructSymbol* integer_type(FuncCallState& state)
     {
-        return context.Collector.AllocateArray(TYPE_INT, 0);
+        SymbolTable& table = state.get_vm().get_model().get_table();
+        return table.get_integer_primitive();
     }
 
-    std::size_t length = static_cast<std::size_t>(count);
-    ObjectInstance* arr = context.Collector.AllocateArray(TYPE_INT, length);
-
-    for (std::size_t i = 0; i < length; i++)
+    void fill_range(FuncCallState& state)
     {
-        std::int64_t value = start + static_cast<std::int64_t>(i);
-        arr->SetElement(i, context.Collector.FromValue(value), context.Frame);
-    }
+        std::int64_t start = state.get_integer_argument(0);
+        std::int64_t count = state.get_integer_argument(1);
 
-    return arr;
-}
-
-// Sums every element of the incoming int[] using GetElement.
-ObjectInstance* ArrayHelpers_Sum(const CallState& context)
-{
-    ObjectInstance* arr = context.Args[0];
-
-    // Treat null as an empty array so the caller gets a defined result.
-    if (arr == nullptr || arr == GarbageCollector::NullInstance)
-    {
-        return context.Collector.FromValue(0);
-    }
-
-    std::int64_t sum = 0;
-    std::size_t length = arr->GetArrayLength();
-
-    for (std::size_t i = 0; i < length; i++)
-    {
-        ObjectInstance* element = arr->GetElement(i, context.Frame);
-        if (element != nullptr)
+        if (count < 0)
         {
-            sum += element->AsInteger();
+            state.throw_argument_out_of_range(L"count must be non-negative");
+            return;
         }
+
+        ObjectInstance result = state.allocate_array(integer_type(state), count);
+
+        // Nothing in the frame slot holds the new array yet, and a later allocation
+        // can reconcile, so pin it while native code fills it.
+        ScopedPin resultPin(state.get_vm().get_collector(), result);
+
+        ArrayView view = state.array(result);
+        std::int64_t length = view.length();
+
+        for (std::int64_t index = 0; index < length; ++index)
+        {
+            view.set_at_as<std::int64_t>(index, start + index);
+        }
+
+        state.set_return(result);
     }
 
-    return context.Collector.FromValue(sum);
-}
-
-// Returns a new int[] containing the elements of the source array in reverse order.
-ObjectInstance* ArrayHelpers_Reverse(const CallState& context)
-{
-    ObjectInstance* source = context.Args[0];
-
-    if (source == nullptr || source == GarbageCollector::NullInstance)
+    void sum(FuncCallState& state)
     {
-        return context.Collector.AllocateArray(TYPE_INT, 0);
+        // A null array has length 0, so the loop handles it without a separate guard.
+        ArrayView view = state.array(state.get_argument(0));
+        std::int64_t length = view.length();
+        std::int64_t total = 0;
+
+        for (std::int64_t index = 0; index < length; ++index)
+        {
+            total += view.at_as<std::int64_t>(index);
+        }
+
+        state.set_return_integer(total);
     }
 
-    std::size_t length = source->GetArrayLength();
-    ObjectInstance* result = context.Collector.AllocateArray(TYPE_INT, length);
-
-    for (std::size_t i = 0; i < length; i++)
+    void reverse(FuncCallState& state)
     {
-        std::size_t sourceIndex = length - i - 1;
-        ObjectInstance* value = source->GetElement(sourceIndex, context.Frame);
-        result->SetElement(i, value, context.Frame);
+        ArrayView source = state.array(state.get_argument(0));
+        std::int64_t length = source.length();
+
+        ObjectInstance result = state.allocate_array(integer_type(state), length);
+        ScopedPin resultPin(state.get_vm().get_collector(), result);
+
+        ArrayView destination = state.array(result);
+
+        for (std::int64_t index = 0; index < length; ++index)
+        {
+            std::int64_t sourceIndex = length - index - 1;
+            destination.set_at_as<std::int64_t>(index, source.at_as<std::int64_t>(sourceIndex));
+        }
+
+        state.set_return(result);
     }
 
-    return result;
-}
-
-SHARDLIB_GETMETADATA
-{
-    lib.Name        = L"shard.arrayhelpers";
-    lib.Description = L"Array manipulation helpers";
-    lib.Version     = L"1.0.0";
-}
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolFactory factory(context.GetSemanticModel().Table.get());
-    TypeSymbol* intArrayType = factory.Array(TYPE_INT);
-
-    SymbolBuilder<NamespaceSymbol> arrayHelpers(context, L"arrayhelpers");
-
-    arrayHelpers.AddClass(L"ArrayHelpers", ACS_PUBLIC, LINK_STATIC, [intArrayType](SymbolBuilder<ClassSymbol> type)
+    void concatenate(FuncCallState& state)
     {
-        type.AddMethod(L"FillRange", intArrayType, LINK_STATIC, ACS_PUBLIC)
-            .AddParameter(L"start", TYPE_INT)
-            .AddParameter(L"count", TYPE_INT)
-            .SetCallback(&ArrayHelpers_FillRange);
+        std::wstring combined;
+        ObjectInstance value = state.get_argument(0);
 
-        type.AddMethod(L"Sum", TYPE_INT, LINK_STATIC, ACS_PUBLIC)
-            .AddParameter(L"values", intArrayType)
-            .SetCallback(&ArrayHelpers_Sum);
+        // ArrayAdapter reads length and elements without a call state or virtual
+        // dispatch, which is exactly how script for-in walks an array.
+        for (ObjectInstance element : ArrayAdapter(value))
+        {
+            if (!element.is_null())
+            {
+                combined.append(element.as_string());
+            }
+        }
 
-        type.AddMethod(L"Reverse", intArrayType, LINK_STATIC, ACS_PUBLIC)
-            .AddParameter(L"values", intArrayType)
-            .SetCallback(&ArrayHelpers_Reverse);
-    });
+        state.set_return_string(combined);
+    }
+
+    void copy_bytes(FuncCallState& state)
+    {
+        ArrayView source = state.array(state.get_argument(0));
+        std::int64_t length = source.length();
+
+        ObjectInstance result = state.allocate_byte_array(length);
+        ScopedPin resultPin(state.get_vm().get_collector(), result);
+
+        ArrayView destination = state.array(result);
+
+        if (length > 0)
+        {
+            std::memcpy(destination.bytes(), source.bytes(), static_cast<std::size_t>(length));
+        }
+
+        state.set_return(result);
+    }
 }
 ```
 
-<Info title="Why pass context.Frame to GetElement and SetElement">
-The frame carries generic type arguments. Even for a concrete `int[]` the runtime
-  uses the frame to validate the array shape, so always pass `context.Frame` unless
-  the underlying API explicitly defaults it.
-</Info>
+2. **Register the array types and the handlers.**
 
-  **3. Add a standalone CMake build script.**
+   The element type is a `StructSymbol*`, not a `TYPE_*` constant. Register each array type once in the entry point with `table.find_or_create_array_type`, then use that symbol as the parameter or return type of the methods.
 
-  Because a native library is just a shared library with the two exported symbols, you can build it with a
-  normal CMake target. The example below locates the ShardScript runtime, adds the include directory, and
-  links the library. Adjust `SHARDSCRIPT_ROOT` to point at your ShardScript checkout
-  or install prefix.
+```cpp
+SHARDLIB_GETMETADATA(lib)
+{
+    lib.Name = L"shard.arrayhelpers";
+    lib.Description = L"Array manipulation helpers";
+    lib.Version = L"1.0.0";
+}
 
-// CMakeLists.txt
+SHARDLIB_ENTRYPOINT(context)
+{
+    SymbolTable& table = context.get_semantic_model().get_table();
+
+    StructSymbol* integerType = table.get_integer_primitive();
+    StructSymbol* stringType = table.get_string_primitive();
+    StructSymbol* byteType = table.get_byte_primitive();
+
+    ArrayTypeSymbol* integerArrayType = table.find_or_create_array_type(integerType);
+    ArrayTypeSymbol* stringArrayType = table.find_or_create_array_type(stringType);
+    ArrayTypeSymbol* byteArrayType = table.find_or_create_array_type(byteType);
+
+    SymbolBuilder<NamespaceSymbol> arrayHelpers(context, L"arrayhelpers");
+
+    SymbolBuilder<StructSymbol> helpers = arrayHelpers.add_struct(L"ArrayHelpers", LINK_STATIC, ACS_PUBLIC);
+
+    helpers.add_method(L"FillRange", integerArrayType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"start", integerType, ESC_BORROW)
+        .add_parameter(L"count", integerType, ESC_BORROW)
+        .set_callback(&fill_range);
+
+    helpers.add_method(L"Sum", integerType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"values", integerArrayType, ESC_BORROW)
+        .set_callback(&sum);
+
+    helpers.add_method(L"Reverse", integerArrayType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"values", integerArrayType, ESC_BORROW)
+        .set_callback(&reverse);
+
+    helpers.add_method(L"Concatenate", stringType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"values", stringArrayType, ESC_BORROW)
+        .set_callback(&concatenate);
+
+    helpers.add_method(L"CopyBytes", byteArrayType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"data", byteArrayType, ESC_BORROW)
+        .set_callback(&copy_bytes);
+}
+```
+
+<Warning title="Escape contracts on array arguments">
+An array argument is a reference. `ESC_BORROW` says the handler uses it only for the duration of the call, which is true for these handlers: they read the input and allocate new arrays. Use `ESC_BOUNDED` only when the handler may store the argument itself in the receiver or return that same instance. See [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts).
+</Warning>
+
+3. **Add the CMake build script.**
+
+   A native library is an ordinary shared library. It links the ShardScript runtime and needs both public include roots.
+
 ```cmake
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.30)
 project(ArrayHelpers CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(SHARDSCRIPT_ROOT "\${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
+set(SHARDSCRIPT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../ShardScript"
     CACHE PATH "Root of the ShardScript repository or install prefix")
 
 find_library(SHARDSCRIPT_LIB
-    NAMES ShardScript libShardScript
-    PATHS "\${SHARDSCRIPT_ROOT}/build/bin" "\${SHARDSCRIPT_ROOT}/lib"
+    NAMES ShardScript
+    PATHS
+        "${SHARDSCRIPT_ROOT}/build/bin"
+        "${SHARDSCRIPT_ROOT}/build/bin/Release"
+        "${SHARDSCRIPT_ROOT}/lib"
     NO_DEFAULT_PATH
     REQUIRED
 )
 
 add_library(array_helpers SHARED array_helpers.cpp)
 
-set_target_properties(array_helpers PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
+target_include_directories(array_helpers PRIVATE
+    "${SHARDSCRIPT_ROOT}/ShardScript/include"
+    "${SHARDSCRIPT_ROOT}/ShardScript/third-party/string-intern/include"
 )
 
-target_include_directories(array_helpers PRIVATE "\${SHARDSCRIPT_ROOT}/ShardScript/include")
-target_link_libraries(array_helpers PRIVATE \${SHARDSCRIPT_LIB})
+target_link_libraries(array_helpers PRIVATE ${SHARDSCRIPT_LIB})
 ```
 
-  **4. Build the shared library.**
+4. **Build the shared library.**
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+cmake --build build
 ```
 
-  The build emits a shared library next to the build tree:
+The build emits `array_helpers.dll` on Windows, `libarray_helpers.so` on Linux, or `libarray_helpers.dylib` on macOS.
 
-  - On Windows: `build/array_helpers.dll`
-  - On Linux: `build/libarray_helpers.so`
-  - On macOS: `build/libarray_helpers.dylib`
+5. **Consume the library from ShardScript.**
 
-  **5. Write a ShardScript program that consumes the library.**
+   Pass the shared library with `-l`. Arrays expose `Length` and indexers; iteration uses `for value in values` with a braced body.
 
-  Create `app.shard` in the same directory. Import the namespace, call each helper,
-  and print the results.
-
-// app.shard
 ```csharp
 using stdio;
 using arrayhelpers;
 
-namespace demo;
-
-public static func PrintArray(label: string, values: int[]) -> void
+func print_values(label: string, values: int[]) -> void
 {
     print(label + ": [");
 
-    for (i: int = 0; i < values.Length; i = i + 1)
+    index: int = 0;
+
+    for value in values
     {
-        if (i > 0)
+        if index > 0
         {
             print(", ");
         }
 
-        print(values[i]);
+        print(value);
+        index = index + 1;
     }
 
     println("]");
 }
 
-public static func Main() -> void
+func Main() -> void
 {
-    int[] numbers = ArrayHelpers.FillRange(1, 5);
-    int total = ArrayHelpers.Sum(numbers);
-    int[] reversed = ArrayHelpers.Reverse(numbers);
+    numbers: int[] = ArrayHelpers.FillRange(1, 5);
+    total: int = ArrayHelpers.Sum(numbers);
+    reversed: int[] = ArrayHelpers.Reverse(numbers);
+    joined: string = ArrayHelpers.Concatenate(["alpha", "beta", "gamma"]);
 
-    PrintArray("Numbers", numbers);
-    println("Sum: " + total);
-    PrintArray("Reversed", reversed);
+    print_values("Numbers", numbers);
+    print("Sum: ");
+    println(total);
+    print_values("Reversed", reversed);
+    println(joined);
 }
 ```
 
-  **6. Run the program with the new library.**
-
-  Pass the compiled shared library to the interpreter with the `-l` flag.
+6. **Run the program.**
 
 ```bash
-# Windows
 shard app.shard -l build/array_helpers.dll
-
-# Linux
-shard app.shard -l build/libarray_helpers.so
-
-# macOS
-shard app.shard -l build/libarray_helpers.dylib
 ```
+
+On Linux or macOS, pass `build/libarray_helpers.so` or `build/libarray_helpers.dylib` instead.
 
 ## Verification
 
-  The program should print the filled array, its sum, and the reversed copy.
+The program prints the filled array, its sum, the reversed copy, and the concatenated string:
 
-  `Numbers: [1, 2, 3, 4, 5]`
+```text
+Numbers: [1, 2, 3, 4, 5]
+Sum: 15
+Reversed: [5, 4, 3, 2, 1]
+alphabetagamma
+```
 
-  `Sum: 15`
+If all four lines appear, the handlers allocated arrays, wrote and read elements, and returned the new arrays to ShardScript. The `Concatenate` line confirms that `ArrayAdapter` walked a `string[]` without a call state.
 
-  `Reversed: [5, 4, 3, 2, 1]`
-
-<Tip title="Success criteria">
-If all three lines appear, the native callbacks correctly allocated the array, wrote each element, read
-  elements with `GetElement`, and returned the new arrays to ShardScript.
-</Tip>
+<Note>
+The standard library is not documented yet. This page stays at the `FuncCallState` and `ArrayView` level and does not depend on any framework library.
+</Note>
 
 ## Troubleshooting
 
-  - **Index out of range.**  `SetElement` and `GetElement` do not grow the array. Always allocate the target length with `AllocateArray` first, or guard the index with  `GetArrayLength`.
-  - **Null pointer in callback.** Arguments can be  `GarbageCollector::NullInstance` when the caller passes `null`. Guard reference arguments before dereferencing them.
-  - **Generic array type mismatch.** For arrays of a generic type parameter, register the parameter type with `factory.Array(typeParam)` and use  `context.Frame->TypeArguments` at runtime to resolve the concrete element type before allocating.
-  - **Library fails to load.** Confirm the shared library exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. On Windows, either set `WINDOWS_EXPORT_ALL_SYMBOLS ON` or mark the two macro blocks with explicit dllexport attributes.
+- **The process reads or writes outside the array.** `ArrayView` performs no bounds checking; `at`, `set_at`, `clear_at`, and `at_as<T>` trust the index, exactly as the engine's own array opcodes do, so an out-of-range index is undefined behaviour. Validate the index against `length()` before touching an element.
+- **`bytes()` returns a pointer that must not be used on a non-byte array.** Byte arrays share one storage block; other element types do not. Only call `bytes()` on a `byte[]` view, and do not use it after the array may have been released.
+- **The returned array is corrupted after a later allocation.** A freshly allocated array is unreachable until it is stored in a frame slot, a field, or the return slot. Hold it with `ScopedPin` while the handler fills it, as in `fill_range`.
+- **A null argument is read as an element.** `ArrayView` treats a null array as length 0, so loops are safe; element access and `bytes()` are not. Guard with `length() > 0` before dereferencing an element or copying storage.
+- **Compilation fails on `ScopedPin` or `ArrayAdapter`.** Neither is pulled in by `<ShardScript.hpp>`. Include `<shard/libframework/ScopedPin.hpp>` and `<shard/libframework/adapters/ArrayAdapter.hpp>` explicitly.
+- **The method fails to register.** Register array parameter and return types with `table.find_or_create_array_type(elementType)` during `SHARDLIB_ENTRYPOINT`, after the symbol table exists. There are no `TYPE_*` array constants and no `SymbolFactory::Array`.
+- **An element write does not stick.** `set_at` stores a reference and counts it. `set_at_as<T>` writes an inline cell and supports `bool`, `std::int64_t`, `double`, `wchar_t`, and `std::uintptr_t`; string and other reference elements go through `at`/`set_at` with an `ObjectInstance`.
+- **The library fails to load.** Confirm that the shared library exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`, which the macros generate.
 
 ## See also
 
-  - `library-building/reading-arguments` — reading arguments.
-  - `library-building/returning-values` — returning values.
-  - `library-building/example-generic-collections` — collection implementation example.
-  - `library-building/generic-types-and-type-parameters` — generic array types.
+- [Array and Field Views](/library-building/reference/array-and-field-views) documents the complete `ArrayView` API.
+- [ScopedPin](/library-building/reference/scoped-pin) covers pinning values across allocations.
+- [Reading Arguments](/library-building/how-to/reading-arguments) covers typed and nullable argument accessors.
+- [Returning Values](/library-building/how-to/returning-values) covers `set_return*` and return destinations.
+- [Generic Types and Type Parameters](/library-building/how-to/generic-types-and-type-parameters) covers array types over a type parameter.
+- [Working with Fields](/library-building/how-to/working-with-fields) covers storing arrays in instance fields.
+- [Arrays](/syntax/fundamentals/arrays) covers the language-level array type.
+- [Example: Generic Collections](/library-building/tutorials/example-generic-collections) walks through a library that allocates and resizes arrays internally.

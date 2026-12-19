@@ -1,309 +1,373 @@
 ---
 title: OperatorSymbol Builder
+description: Reference for SymbolBuilder<OperatorSymbol> — registering operator and cast overloads on a ShardScript struct, with the full overloadable token table, operand layout, and effect setters.
 ---
 
 ## Summary
 
-  The `OperatorSymbol` builder registers custom operator and cast behavior for a
-  `ClassSymbol` or `StructSymbol`. Inside
-  `SHARDLIB_ENTRYPOINT` you call `AddOperator` to bind a
-  ShardScript operator token&mdash;such as `+`, `-`, or
-  `==`&mdash;to a native C++ callback, or `AddCastOperator` to
-  implement the `as` cast. The runtime invokes the callback whenever ShardScript code
-  applies that operator to values of the registered type.
+`SymbolBuilder<OperatorSymbol>` registers an operator overload on a struct. `add_operator` binds a ShardScript operator token to a native `FuncHandler`, and `add_cast_operator` is the shorthand for an `as` conversion whose result is a given target type. The compiler selects an overload from the static types of the operands, so the declared parameter list must match the operand types exactly.
 
 ## Syntax
 
-  Operator symbols are created from a `SymbolBuilder<ClassSymbol>` or
-  `SymbolBuilder<StructSymbol>`. The returned
-  `SymbolBuilder<OperatorSymbol>` is then configured with parameters and a
-  callback.
+Operators are created from `SymbolBuilder<StructSymbol>`; interfaces have no operator members.
 
 ```cpp
-SymbolBuilder<OperatorSymbol> AddOperator(
-    TokenType opToken,
-    TypeSymbol* returnType,
+// <shard/semantic/SymbolBuilder.hpp>
+SymbolBuilder<OperatorSymbol> add_operator(
+    TokenType operatorToken,
+    StructSymbol* returnType,
     SymbolLinking linking,
-    SymbolAccesibility access = SymbolAccesibility::Public);
+    SymbolAccesibility access = ACS_PUBLIC);
 
-SymbolBuilder<OperatorSymbol> AddCastOperator(
-    TypeSymbol* targetType,
+SymbolBuilder<OperatorSymbol> add_cast_operator(
+    StructSymbol* targetType,
     SymbolLinking linking = LINK_STATIC,
-    SymbolAccesibility access = SymbolAccesibility::Public);
+    SymbolAccesibility access = ACS_PUBLIC);
 
-SymbolBuilder<OperatorSymbol>& AddParameter(
-    const std::wstring& name,
-    TypeSymbol* type);
+template<>
+class SHARD_API SymbolBuilder<OperatorSymbol> : public SymbolBuilderBase<OperatorSymbol>
+{
+public:
+    SymbolBuilder<OperatorSymbol>& add_parameter(std::wstring_view name, StructSymbol* type, EscapeContract escapeContract = EscapeContract::GLOBAL);
+    SymbolBuilder<OperatorSymbol>& set_callback(FuncHandler callback);
 
-SymbolBuilder<OperatorSymbol>& SetCallback(
-    MethodSymbolDelegate callback);
+    SymbolBuilder<OperatorSymbol>& set_may_throw(bool value = true);
+    SymbolBuilder<OperatorSymbol>& set_throws_type(StructSymbol* type);
+    SymbolBuilder<OperatorSymbol>& set_mutates_instance(bool value = true);
+    SymbolBuilder<OperatorSymbol>& set_mutates_static(bool value = true);
+    SymbolBuilder<OperatorSymbol>& set_mutates_arguments(bool value = true);
+    SymbolBuilder<OperatorSymbol>& set_has_unknown_side_effects(bool value = true);
+    SymbolBuilder<OperatorSymbol>& set_instance_escape(EscapeContract escapeContract);
+    SymbolBuilder<OperatorSymbol>& promise_pure_function(bool value = true);
+};
 ```
 
-  A typical registration chain looks like this:
+A binary overload declares two parameters, a unary overload one, and a conversion one source parameter.
 
 ```cpp
-type.AddOperator(shard::TokenType::AddOperator, myType, LINK_STATIC)
-    .AddParameter(L"left", myType)
-    .AddParameter(L"right", myType)
-    .SetCallback(&my_add_callback);
-
-type.AddCastOperator(TYPE_STRING, LINK_STATIC)
-    .AddParameter(L"value", myType)
-    .SetCallback(&my_cast_callback);
+vec.add_operator(TokenType::AddOperator, vecType, LINK_STATIC, ACS_PUBLIC)
+    .add_parameter(L"left", vecType, ESC_GLOBAL)
+    .add_parameter(L"right", vecType, ESC_GLOBAL)
+    .promise_pure_function()
+    .set_callback(&vec2_add);
 ```
 
 ## Parameters / Arguments
 
+**Registration arguments**
+
 | Parameter | Type | Description |
-| --- | --- | ---
-| `opToken` | `shard::TokenType` | The operator token to overload, such as TokenType::AddOperator or TokenType::EqualsOperator. |
-| `returnType` | `TypeSymbol*` | The type the operator expression evaluates to. |
-| `targetType` | `TypeSymbol*` | For AddCastOperator, the destination type of the as cast. |
-| `linking` | `SymbolLinking` | LINK_STATIC for static operators; LINK_INSTANCE when context.Args[0] is this. |
-| `access` | `SymbolAccesibility` | Visibility of the operator. Defaults to ACS_PUBLIC. |
+| --- | --- | --- |
+| `operatorToken` | `TokenType` | The overloaded token, for example `TokenType::AddOperator` or `TokenType::EqualsOperator`. |
+| `returnType` | `StructSymbol*` | Type the operator expression evaluates to. For comparisons this is conventionally `bool`, but the compiler uses the declared type. |
+| `targetType` | `StructSymbol*` | For `add_cast_operator`, the destination type of the conversion; the registered return type. |
+| `linking` | `SymbolLinking` | `LINK_STATIC` for every overload except the access operator `.`, which uses `LINK_INSTANCE`. |
+| `access` | `SymbolAccesibility` | `ACS_PUBLIC` (default) or `ACS_PRIVATE`. |
 
-  **OperatorSymbol chain methods**
+**Operator builder methods**
 
-| Method | Description |
-| --- | ---
-| `AddParameter(name, type)` | Adds one operand parameter. The order must match the operand order in ShardScript source. |
-| `SetCallback(callback)` | Attaches the native callback that implements the operator. Required for the operator to run. |
-| `SetMayThrow(value)` | Marks the operator as potentially throwing an exception. Defaults to `true`. |
-| `SetMutatesInstance(value)` | Marks the operator as writing instance state of `this`. Defaults to `true`. |
-| `SetMutatesStatic(value)` | Marks the operator as writing static state of the enclosing type. Defaults to `true`. |
-| `SetMutatesArguments(value)` | Marks the operator as writing through by-ref/out parameters (reserved). Defaults to `true`. |
-| `SetHasUnknownSideEffects(value)` | Marks the operator as having side effects the compiler cannot analyze. Defaults to `true`. |
+| Method | Parameters | Returns | Description |
+| --- | --- | --- | --- |
+| `add_parameter` | `name`, `type`, `escapeContract = EscapeContract::GLOBAL` | `SymbolBuilder<OperatorSymbol>&` | Adds one operand in source order. The count and the exact types take part in overload resolution. |
+| `set_callback` | `callback` (`FuncHandler`) | `SymbolBuilder<OperatorSymbol>&` | Binds `void (*)(FuncCallState&)` and sets the calling convention to `NativeSync`. Marks the effects as computed. |
+| `set_may_throw` | `value = true` | `SymbolBuilder<OperatorSymbol>&` | Sets the `mayThrow` effect flag. |
+| `set_throws_type` | `type` | `SymbolBuilder<OperatorSymbol>&` | Sets `mayThrow` and records the thrown type. |
+| `set_mutates_instance` | `value = true` | `SymbolBuilder<OperatorSymbol>&` | Sets the `mutatesInstance` effect flag. |
+| `set_mutates_static` | `value = true` | `SymbolBuilder<OperatorSymbol>&` | Sets the `mutatesStatic` effect flag. |
+| `set_mutates_arguments` | `value = true` | `SymbolBuilder<OperatorSymbol>&` | Sets the `mutatesArguments` effect flag. |
+| `set_has_unknown_side_effects` | `value = true` | `SymbolBuilder<OperatorSymbol>&` | Sets the `hasUnknownSideEffects` effect flag. |
+| `set_instance_escape` | `escapeContract` | `SymbolBuilder<OperatorSymbol>&` | Declares how far a receiver escapes; relevant to the instance-linked `.` operator. |
+| `promise_pure_function` | `value = true` | `SymbolBuilder<OperatorSymbol>&` | Clears all five effect flags and marks the effects as computed; pass `false` to set every flag instead. |
 
-  **Common operator token constants**
+**Overloadable tokens**
 
-| ShardScript operator | TokenType constant |
-| --- | ---
-| `+` | `TokenType::AddOperator` |
-| `-` | `TokenType::SubOperator` |
-| `*` | `TokenType::MultOperator` |
-| `/` | `TokenType::DivOperator` |
-| `%` | `TokenType::ModOperator` |
-| `==` | `TokenType::EqualsOperator` |
-| `!=` | `TokenType::NotEqualsOperator` |
-| `<` | `TokenType::LessOperator` |
-| `>` | `TokenType::GreaterOperator` |
-| `.` | `TokenType::Delimeter` |
-| `as` | `TokenType::AsOperator` |
+`SyntaxFacts.cpp` recognizes exactly these 29 tokens as overloadable. The method name is the symbol name the builder registers (`get_operator_method_name`).
+
+| ShardScript form | `TokenType` | Registered symbol name | Operands |
+| --- | --- | --- | --- |
+| `+` | `AddOperator` | `op_AddOperator` | 2 for binary, 1 for unary plus |
+| `-` | `SubOperator` | `op_SubOperator` | 2 for binary, 1 for unary minus |
+| `*` | `MultOperator` | `op_MultOperator` | 2 |
+| `/` | `DivOperator` | `op_DivOperator` | 2 |
+| `%` | `ModOperator` | `op_ModOperator` | 2 |
+| `^` | `PowOperator` | `op_PowOperator` | 2 |
+| `+=` | `AddAssignOperator` | `op_AddAssignOperator` | 2 |
+| `-=` | `SubAssignOperator` | `op_SubAssignOperator` | 2 |
+| `*=` | `MultAssignOperator` | `op_MultAssignOperator` | 2 |
+| `/=` | `DivAssignOperator` | `op_DivAssignOperator` | 2 |
+| `%=` | `ModAssignOperator` | `op_ModAssignOperator` | 2 |
+| `^=` | `PowAssignOperator` | `op_PowAssignOperator` | 2 |
+| `or` | `OrOperator` | `op_OrOperator` | 2 |
+| `and` | `AndOperator` | `op_AndOperator` | 2 |
+| `\|` | `PipeOperator` | `op_PipeOperator` | 2 |
+| `&` | `AmpersandOperator` | `op_AmpersandOperator` | 2 |
+| `>>` | `RightShiftOperator` | `op_RightShiftOperator` | 2 |
+| `<<` | `LeftShiftOperator` | `op_LeftShiftOperator` | 2 |
+| `==` | `EqualsOperator` | `op_EqualsOperator` | 2 |
+| `!=` | `NotEqualsOperator` | `op_NotEqualsOperator` | 2 |
+| `>` | `GreaterOperator` | `op_GreaterOperator` | 2 |
+| `>=` | `GreaterOrEqualsOperator` | `op_GreaterOrEqualsOperator` | 2 |
+| `<` | `LessOperator` | `op_LessOperator` | 2 |
+| `<=` | `LessOrEqualsOperator` | `op_LessOrEqualsOperator` | 2 |
+| `++` | `IncrementOperator` | `op_IncrementOperator` | 1; script increments remain built-in |
+| `--` | `DecrementOperator` | `op_DecrementOperator` | 1; script decrements remain built-in |
+| `!` | `NotOperator` | `op_NotOperator` | 1 |
+| `.` | `Delimeter` | `op_DotOperator` | 1 `string` member name, instance-linked |
+| `as` | `AsOperator` | `op_AsOperator` | 1 source operand |
+
+`=` is plain assignment, `is` is a type test, and `&&`, `||`, `&=`, `|=` are not lexed at all. Compound assignment tokens are resolved as their own overloads, separate from the non-assigning operator. On primitive operands `and` and `or` short-circuit for `bool`, while `&` and `|` do not apply to `bool`; the script-side rules are in [Operator Overloading](/syntax/object-oriented/operator-overloading).
 
 ## Returns
 
 | Call | Return type | Description |
-| --- | --- | ---
-| `AddOperator` | `SymbolBuilder<OperatorSymbol>` | A builder for the new operator symbol. |
-| `AddCastOperator` | `SymbolBuilder<OperatorSymbol>` | A builder for an as cast operator symbol. |
-| `AddParameter` | `SymbolBuilder<OperatorSymbol>&` | The same builder, for fluent chaining. |
-| `SetCallback` | `SymbolBuilder<OperatorSymbol>&` | The same builder, for fluent chaining. |
-| `SetMayThrow` | `SymbolBuilder<OperatorSymbol>&` | The same builder, for fluent chaining. |
-| `SetMutatesInstance` | `SymbolBuilder<OperatorSymbol>&` | The same builder, for fluent chaining. |
-| `SetMutatesStatic` | `SymbolBuilder<OperatorSymbol>&` | The same builder, for fluent chaining. |
-| `SetMutatesArguments` | `SymbolBuilder<OperatorSymbol>&` | The same builder, for fluent chaining. |
-| `SetHasUnknownSideEffects` | `SymbolBuilder<OperatorSymbol>&` | The same builder, for fluent chaining. |
-| `callback` | `shard::ObjectInstance*` | The native callback must return the boxed operator result. |
+| --- | --- | --- |
+| `add_operator` | `SymbolBuilder<OperatorSymbol>` | Builder for the new operator symbol. |
+| `add_cast_operator` | `SymbolBuilder<OperatorSymbol>` | Builder for an `AsOperator` symbol whose return type is the target type. |
+| `add_parameter` | `SymbolBuilder<OperatorSymbol>&` | The same builder, for adding further operands. |
+| `set_callback` and the effect setters | `SymbolBuilder<OperatorSymbol>&` | The same builder, for chaining. |
+
+Handlers return `void`; the operator result is written with a `set_return_*` method.
 
 ## Exceptions / Errors
 
-  - **Missing callback** — An operator registered without  `SetCallback(...)` resolves at compile time but has no native implementation. The call runs but does nothing useful and may return null.
-  - **Parameter count mismatch** — The number of  `AddParameter` calls must match the arity of the ShardScript operator. Binary operators need two parameters; cast operators need one source parameter.
-  - **Linking mismatch** — For `LINK_INSTANCE`  operators, `context.Args[0]` is the left-hand instance and the first real operand is at `context.Args[1]`. Reading the wrong index produces wrong results or a crash.
-  - **Return type mismatch** — The operator&apos;s registered return type must match what the callback actually returns. Returning a string when the operator is declared to return `int` causes a runtime type error.
-  - **Ambiguous overload** — Two operators with the same token and the same operand types produce a semantic overload-resolution error.
-  - **Private operator called externally** — Operators registered with `ACS_PRIVATE` cannot be invoked from ShardScript code outside the visibility boundary.
+- **Instance-linked binary, unary, or cast operator**: Operator calls pass the operands only. The only operator whose call includes a receiver is the instance-linked access operator `.`. Register every overload except `.` with `LINK_STATIC`; instance linking shifts the callback's expected arguments and produces wrong results.
+- **Wrong operand count**: Binary operators must declare exactly two parameters, unary operators exactly one, and a conversion one source parameter. Resolution compares the parameter count with the operand count, and a mismatched overload is not selected; conversion lookup accepts an `AsOperator` with an empty parameter list as well.
+- **Wrong operand type**: Resolution compares each declared parameter type with the operand's static type for exact type equality. A near-miss such as `int` versus `float` does not select the overload.
+- **`.`, `as`, and cast ambiguity**: A conversion may be declared on the source type or on the target type, but not both: the compiler reports `Ambiguous cast from 'X' to 'Y'` when two candidates match. The access operator `.` is limited to one per type, must take a single `string` parameter, must not return `void`, and the declaring type cannot expose public fields. These rules are enforced on script declarations; native registrations should follow the same shape.
+- **Increment and decrement do not dispatch**: `++` and `--` are handled as built-in operations even for non-primitive operands. Registering those tokens does not affect script increment or decrement expressions.
+- **Duplicate overloads**: Two operators with the same token and identical parameter types are indistinguishable to resolution; the first match in declaration order wins, with no diagnostic.
+- **Null callback**: `set_callback(nullptr)` throws `std::invalid_argument` from the entry point.
+- **Missing callback**: An operator without `set_callback` keeps `CallingConvention::None`; applying it panics the VM with `Method calling convention was 'None'`.
+- **Result kind mismatch**: Write the result with the setter that matches the declared return type (`set_return_integer`, `set_return_float`, `set_return_boolean`, `set_return`, and so on). A different kind in the return slot faults at runtime.
 
 ## Remarks
 
-  **Static versus instance operators.** A static operator has no implicit
-  `this`; both operands are passed as real arguments. An instance operator binds to the
-  type of the left-hand operand, so `context.Args[0]` is the left-hand instance and the
-  right-hand operand follows. Most binary operators are registered as static because the compiler can resolve
-  them from either operand&apos;s type; instance linking is useful when the operator logically mutates or reads
-  instance state.
-
-  **Cast operators.** `AddCastOperator(targetType)` is a convenience that
-  creates an operator using `TokenType::AsOperator` with the given return type. The
-  callback receives the source value as `context.Args[0]` and must return a value of the
-  target type. You can also call `AddOperator(TokenType::AsOperator, targetType, ...)`
-  directly.
-
-  **Effect summary setters.** Native operator callbacks are opaque to the ShardScript
-  flow analyzer, so you can declare side effects explicitly with `SetMayThrow`,
-  `SetMutatesInstance`, `SetMutatesStatic`,
-  `SetMutatesArguments`, and `SetHasUnknownSideEffects`. These bits are
-  merged into callers' effect summaries and influence compiler diagnostics. All five setters default
-  to `true` and return the same operator builder for chaining.
-
 <Info title="Native library shape">
-A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see `native-library-overview.mdx`.
+A ShardScript native library is any shared library (`.dll` on Windows, `.so` on Linux, `.dylib` on macOS) that exports the two C-linkage symbols `ShardLib_GetMetadata` and `ShardLib_EntryPoint`. It can be built from one or many C++ source files, live inside `ShardScript.Framework` or in a completely separate project, and links against the ShardScript runtime shared library using headers from `ShardScript/include`. For the full registration contract, see [Native Library Overview](/library-building/concepts/native-library-overview).
 </Info>
 
-<Info>
-Match operand order exactly. The compiler maps `left + right` to the parameter list in
-  the order you registered it. Swapping `AddParameter(L&quot;left&quot;, ...)` and
-  `AddParameter(L&quot;right&quot;, ...)` changes the semantic meaning of the operator.
-</Info>
+**Resolution order.** For a binary operator the compiler searches the left operand's type and then the right operand's type. For a unary operator it searches the operand's type. For a conversion it searches the source type and then the target type, accepting an `AsOperator` whose return type equals the target and whose parameter list is empty or a single parameter of the source type. Generic receivers are unwrapped to their underlying definition before the search, so an operator on a generic struct is registered once on the definition rather than per instantiation; operand types are compared exactly against the declared parameters.
 
-<Warning title="Delimeter overloads are for dynamic member access">
-Overloading `TokenType::Delimeter` lets a static type intercept dot access, such as
-  reading environment variables by name. Ordinary field and property access does not require a delimeter
-  operator.
-</Warning>
+**Operand layout.** The handler receives the operands in source order:
+
+| Operator kind | Argument order |
+| --- | --- |
+| Binary | `0` = left, `1` = right |
+| Unary | `0` = operand |
+| Cast | `0` = source value |
+| `.` (instance) | `0` = receiver, `1` = member name |
+
+A static `.` operator receives the member name at argument `0`. Runtime faults are raised with `state.throw_runtime(...)` or the argument helpers and then `return;`; see [FuncCallState](/library-building/reference/func-call-state).
+
+**Effects and escape contracts.** All five effect flags start as `false`. Native bodies are opaque to the analyzer, so declare what the operator does: `set_may_throw`, `set_mutates_instance`, `set_mutates_static`, `set_mutates_arguments`, and `set_has_unknown_side_effects`. `set_throws_type` records a thrown type as well. `promise_pure_function()` clears all five flags and is the right choice for arithmetic that allocates nothing and cannot fail; `set_callback` and `promise_pure_function` both mark the effect summary as computed.
+
+**Cast operators.** `add_cast_operator(targetType, linking, access)` is exactly `add_operator(TokenType::AsOperator, targetType, linking, access)`; `linking` defaults to `LINK_STATIC`. In v0.7.0, `value as Target` is emitted as a runtime shape test (`CAST_AS`): analysis binds the conversion symbol, but the emitted instruction checks whether the value's shape is the target type and yields null otherwise, so a native conversion callback is not invoked. Register the conversion symbol for the contract and verify the call path before depending on the callback's result.
+
+**Access operator.** Overloading `TokenType::Delimeter` lets a type intercept dot access when ordinary member lookup finds nothing, receiving the member name as a `string`. The declaring type must not have public fields. This is the only operator registered with `LINK_INSTANCE`; it is an instance member of the type whose members are being accessed.
+
+**Interface and generic restrictions.** Interfaces cannot declare operators, and the interface builder has no `add_operator`. Operators cannot declare generic type parameters of their own; on a generic struct, use the struct's type parameters in the operand and return types.
 
 ## Examples
 
-  **Vector2 operators and cast.** The following library registers a `Vector2`
-  type with addition, subtraction, equality, and a cast to `string`. The subtraction
-  operator uses instance linking so `context.Args[0]` is the left-hand vector.
+**Struct with arithmetic, comparison, unary, and equality operators.** `Vec2` is an integer pair; every operator allocates a result with `new_object` and returns it through `set_return`.
 
-// math.shard.cpp
 ```cpp
 #include <ShardScript.hpp>
 
 using namespace shard;
 
-static ClassSymbol* g_vectorClass = nullptr;
-static FieldSymbol* g_xField = nullptr;
-static FieldSymbol* g_yField = nullptr;
-
-static ObjectInstance* vector_add(const CallState& context)
+namespace
 {
-    ObjectInstance* left = context.Args[0];
-    ObjectInstance* right = context.Args[1];
+    StructSymbol* g_vecType = nullptr;
+    FieldSymbol* g_vecX = nullptr;
+    FieldSymbol* g_vecY = nullptr;
 
-    double x1 = left->GetField(g_xField->SlotIndex)->AsDouble();
-    double y1 = left->GetField(g_yField->SlotIndex)->AsDouble();
-    double x2 = right->GetField(g_xField->SlotIndex)->AsDouble();
-    double y2 = right->GetField(g_yField->SlotIndex)->AsDouble();
+    void vec2_ctor(FuncCallState& state)
+    {
+        ObjectInstance self = state.get_argument(0);
+        self.get_field(g_vecX).write_integer(state.get_integer_argument(1));
+        self.get_field(g_vecY).write_integer(state.get_integer_argument(2));
+    }
 
-    ObjectInstance* result = context.Collector.AllocateInstance(g_vectorClass);
-    result->SetField(g_xField->SlotIndex, context.Collector.FromValue(x1 + x2));
-    result->SetField(g_yField->SlotIndex, context.Collector.FromValue(y1 + y2));
-    return result;
+    void vec2_add(FuncCallState& state)
+    {
+        ObjectInstance left = state.get_argument(0);
+        ObjectInstance right = state.get_argument(1);
+
+        ObjectInstance result = state.new_object(g_vecType).get_value();
+        result.get_field(g_vecX).write_integer(left.get_field(g_vecX).as_integer() + right.get_field(g_vecX).as_integer());
+        result.get_field(g_vecY).write_integer(left.get_field(g_vecY).as_integer() + right.get_field(g_vecY).as_integer());
+
+        state.set_return(result);
+    }
+
+    void vec2_subtract(FuncCallState& state)
+    {
+        ObjectInstance left = state.get_argument(0);
+        ObjectInstance right = state.get_argument(1);
+
+        ObjectInstance result = state.new_object(g_vecType).get_value();
+        result.get_field(g_vecX).write_integer(left.get_field(g_vecX).as_integer() - right.get_field(g_vecX).as_integer());
+        result.get_field(g_vecY).write_integer(left.get_field(g_vecY).as_integer() - right.get_field(g_vecY).as_integer());
+
+        state.set_return(result);
+    }
+
+    void vec2_negate(FuncCallState& state)
+    {
+        ObjectInstance value = state.get_argument(0);
+
+        ObjectInstance result = state.new_object(g_vecType).get_value();
+        result.get_field(g_vecX).write_integer(-value.get_field(g_vecX).as_integer());
+        result.get_field(g_vecY).write_integer(-value.get_field(g_vecY).as_integer());
+
+        state.set_return(result);
+    }
+
+    void vec2_equals(FuncCallState& state)
+    {
+        ObjectInstance left = state.get_argument(0);
+        ObjectInstance right = state.get_argument(1);
+
+        bool equal = left.get_field(g_vecX).as_integer() == right.get_field(g_vecX).as_integer();
+        equal = equal && (left.get_field(g_vecY).as_integer() == right.get_field(g_vecY).as_integer());
+
+        state.set_return_boolean(equal);
+    }
 }
 
-static ObjectInstance* vector_subtract(const CallState& context)
+SHARDLIB_ENTRYPOINT(context)
 {
-    // LINK_INSTANCE: this is Args[0], the right operand is Args[1].
-    ObjectInstance* self = context.Args[0];
-    ObjectInstance* other = context.Args[1];
+    SymbolTable& table = context.get_semantic_model().get_table();
+    StructSymbol* intType = table.get_integer_primitive();
+    StructSymbol* boolType = table.get_boolean_primitive();
 
-    double x1 = self->GetField(g_xField->SlotIndex)->AsDouble();
-    double y1 = self->GetField(g_yField->SlotIndex)->AsDouble();
-    double x2 = other->GetField(g_xField->SlotIndex)->AsDouble();
-    double y2 = other->GetField(g_yField->SlotIndex)->AsDouble();
+    SymbolBuilder<NamespaceSymbol> shapes(context, L"shapes");
+    SymbolBuilder<StructSymbol> vec = shapes.add_struct(L"Vec2", LINK_INSTANCE, ACS_PUBLIC);
 
-    ObjectInstance* result = context.Collector.AllocateInstance(g_vectorClass);
-    result->SetField(g_xField->SlotIndex, context.Collector.FromValue(x1 - x2));
-    result->SetField(g_yField->SlotIndex, context.Collector.FromValue(y1 - y2));
-    return result;
-}
+    g_vecType = vec.get();
+    g_vecX = vec.add_field(L"X", intType, LINK_INSTANCE, ACS_PUBLIC).get();
+    g_vecY = vec.add_field(L"Y", intType, LINK_INSTANCE, ACS_PUBLIC).get();
 
-static ObjectInstance* vector_equals(const CallState& context)
-{
-    ObjectInstance* left = context.Args[0];
-    ObjectInstance* right = context.Args[1];
+    vec.add_constructor(ACS_PUBLIC)
+        .add_parameter(L"x", intType, ESC_BORROW)
+        .add_parameter(L"y", intType, ESC_BORROW)
+        .set_callback(&vec2_ctor);
 
-    double x1 = left->GetField(g_xField->SlotIndex)->AsDouble();
-    double y1 = left->GetField(g_yField->SlotIndex)->AsDouble();
-    double x2 = right->GetField(g_xField->SlotIndex)->AsDouble();
-    double y2 = right->GetField(g_yField->SlotIndex)->AsDouble();
+    vec.add_operator(TokenType::AddOperator, g_vecType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"left", g_vecType, ESC_GLOBAL)
+        .add_parameter(L"right", g_vecType, ESC_GLOBAL)
+        .promise_pure_function()
+        .set_callback(&vec2_add);
 
-    bool equal = (x1 == x2) && (y1 == y2);
-    return context.Collector.FromValue(equal);
-}
+    vec.add_operator(TokenType::SubOperator, g_vecType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"left", g_vecType, ESC_GLOBAL)
+        .add_parameter(L"right", g_vecType, ESC_GLOBAL)
+        .promise_pure_function()
+        .set_callback(&vec2_subtract);
 
-static ObjectInstance* vector_to_string(const CallState& context)
-{
-    ObjectInstance* value = context.Args[0];
+    vec.add_operator(TokenType::SubOperator, g_vecType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"value", g_vecType, ESC_GLOBAL)
+        .promise_pure_function()
+        .set_callback(&vec2_negate);
 
-    double x = value->GetField(g_xField->SlotIndex)->AsDouble();
-    double y = value->GetField(g_yField->SlotIndex)->AsDouble();
+    vec.add_operator(TokenType::EqualsOperator, boolType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"left", g_vecType, ESC_GLOBAL)
+        .add_parameter(L"right", g_vecType, ESC_GLOBAL)
+        .promise_pure_function()
+        .set_callback(&vec2_equals);
 
-    std::wstring text = L"(" + std::to_wstring(x) + L", " + std::to_wstring(y) + L")";
-    return context.Collector.FromValue(text);
-}
-
-SHARDLIB_ENTRYPOINT
-{
-    SymbolBuilder<NamespaceSymbol> math(context, L"math");
-
-    SymbolBuilder<ClassSymbol> vectorClass = math.AddClass(L"Vector2", ACS_PUBLIC, LINK_INSTANCE);
-    g_vectorClass = vectorClass.Get();
-
-    g_xField = vectorClass.AddField(L"X", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
-    g_yField = vectorClass.AddField(L"Y", TYPE_DOUBLE, LINK_INSTANCE, ACS_PUBLIC);
-
-    vectorClass.AddInit()
-        .AddParameter(L"x", TYPE_DOUBLE)
-        .AddParameter(L"y", TYPE_DOUBLE)
-        .SetCallback([](const CallState& context)
+    vec.add_operator(TokenType::NotEqualsOperator, boolType, LINK_STATIC, ACS_PUBLIC)
+        .add_parameter(L"left", g_vecType, ESC_GLOBAL)
+        .add_parameter(L"right", g_vecType, ESC_GLOBAL)
+        .promise_pure_function()
+        .set_callback([](FuncCallState& state)
         {
-            ObjectInstance* self = context.Args[0];
-            self->SetField(g_xField->SlotIndex, context.Args[1]);
-            self->SetField(g_yField->SlotIndex, context.Args[2]);
-            return self;
+            ObjectInstance left = state.get_argument(0);
+            ObjectInstance right = state.get_argument(1);
+
+            bool equal = left.get_field(g_vecX).as_integer() == right.get_field(g_vecX).as_integer();
+            equal = equal && (left.get_field(g_vecY).as_integer() == right.get_field(g_vecY).as_integer());
+
+            state.set_return_boolean(!equal);
         });
-
-    vectorClass.AddOperator(shard::TokenType::AddOperator, g_vectorClass, LINK_STATIC)
-        .AddParameter(L"left", g_vectorClass)
-        .AddParameter(L"right", g_vectorClass)
-        .SetCallback(&vector_add);
-
-    vectorClass.AddOperator(shard::TokenType::SubOperator, g_vectorClass, LINK_INSTANCE)
-        .AddParameter(L"other", g_vectorClass)
-        .SetCallback(&vector_subtract);
-
-    vectorClass.AddOperator(shard::TokenType::EqualsOperator, TYPE_BOOL, LINK_STATIC)
-        .AddParameter(L"left", g_vectorClass)
-        .AddParameter(L"right", g_vectorClass)
-        .SetCallback(&vector_equals);
-
-    vectorClass.AddCastOperator(TYPE_STRING, LINK_STATIC)
-        .AddParameter(L"value", g_vectorClass)
-        .SetCallback(&vector_to_string);
 }
 ```
 
-  ShardScript usage:
+ShardScript usage:
 
 ```csharp
 using stdio;
-using math;
+using shapes;
 
-namespace demo;
-
-public static func Main() -> void
+func Main() -> void
 {
-    a: Vector2 = new Vector2(1.0, 2.0);
-    b: Vector2 = new Vector2(3.0, 4.0);
+    a: Vec2 = new Vec2(3, 7);
+    b: Vec2 = new Vec2(1, 2);
 
-    c: Vector2 = a + b;
-    d: Vector2 = a - b;
+    sum: Vec2 = a + b;
+    difference: Vec2 = a - b;
+    negated: Vec2 = -a;
 
-    text: string = c as string;
-    println(text);
+    println(sum.X);          // 4
+    println(sum.Y);          // 9
+    println(difference.X);   // 2
+    println(difference.Y);   // 5
+    println(negated.X);      // -3
+    println(negated.Y);      // -7
 
-    if (c == d)
+    if (a == b)
     {
         println("equal");
     }
     else
     {
-        println("different");
+        println("different");   // different
     }
 }
 ```
 
+**Cast operator registration.** Convert to `string` with `add_cast_operator`; the callback receives the source value at argument `0` and writes the result with `set_return_string`.
+
+```cpp
+void vec2_to_string(FuncCallState& state)
+{
+    ObjectInstance value = state.get_argument(0);
+    std::int64_t x = value.get_field(g_vecX).as_integer();
+    std::int64_t y = value.get_field(g_vecY).as_integer();
+
+    std::wstring text = L"(" + std::to_wstring(x) + L", " + std::to_wstring(y) + L")";
+    state.set_return_string(text);
+}
+
+// inside SHARDLIB_ENTRYPOINT of the previous example, with the symbol table in scope
+StructSymbol* stringType = table.get_string_primitive();
+
+vec.add_cast_operator(stringType, LINK_STATIC, ACS_PUBLIC)
+    .add_parameter(L"value", g_vecType, ESC_GLOBAL)
+    .set_callback(&vec2_to_string);
+```
+
+See Remarks for the v0.7.0 emission behavior of `as` before relying on the callback's result.
+
 ## See also
 
-  - [`library-building/class-symbol-builder`](/library-building/reference/class-symbol-builder) — registering the operand type.
-  - [`library-building/method-symbol-builder`](/library-building/reference/method-symbol-builder) — registering named methods.
-  - [`library-building/working-with-objects`](/library-building/how-to/working-with-objects) — allocating objects in operator callbacks.
+- [StructSymbol Builder](/library-building/reference/struct-symbol-builder): `add_operator` and `add_cast_operator` on a struct.
+- [MethodSymbol Builder](/library-building/reference/method-symbol-builder): parameters, effects, and native callbacks.
+- [PropertySymbol Builder](/library-building/reference/property-symbol-builder): accessor registration and argument layout.
+- [FuncCallState](/library-building/reference/func-call-state): operand getters, `new_object`, and return setters.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `ESC_BORROW`, `ESC_BOUNDED`, and `ESC_GLOBAL`.
+- [Accessibility and Linking Values](/library-building/reference/accessibility-and-linking): `LINK_STATIC`, `LINK_INSTANCE`, and visibility values.
+- [Operator Overloading](/syntax/object-oriented/operator-overloading): the script declaration forms and overload rules.
 
 ## Source
 
-  The native side of this API is implemented in `shard/semantic/SymbolBuilder.hpp`.
-  View the source on GitHub: `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`.
+- `ShardScript/include/shard/semantic/SymbolBuilder.hpp`: `SymbolBuilder<OperatorSymbol>` declaration.
+- `ShardScript/src/semantic/SymbolBuilder.cpp`: `add_operator`, `add_cast_operator`, `add_parameter`, and effect setters.
+- `ShardScript/src/lexical/SyntaxFacts.cpp`: `get_operator_method_name`, `is_overloadable_operator`, and the 29-token table.
+- `ShardScript/include/shard/semantic/symbols/OperatorSymbol.hpp`: `get_operator_token` and symbol identity.
+- `ShardScript/src/semantic/ExpressionBinder_Binary.cpp`: binary and unary overload resolution.
+- `ShardScript/src/semantic/ExpressionBinder_Types.cpp`: conversion-operator lookup and ambiguity diagnostics.
+
+View the source on GitHub:
+`https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`
