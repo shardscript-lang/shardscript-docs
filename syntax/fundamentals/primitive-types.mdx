@@ -29,10 +29,10 @@ ShardScript has eight built-in types: `int`, `float`, `bool`, `char`, `byte`, `n
 | `int` | `42`, `-7`, `1000000`, `0xA1`, `0b1010`, `2MB` | `count: int = 42;` |
 | `float` | `3.5`, `-0.5`, `1.0e3`, or an integer literal in a `float` context | `ratio: float = 3.5;` |
 | `bool` | `true`, `false` | `flag: bool = true;` |
-| `char` | `'A'`, `'\n'`, `'\t'`, `'\r'`, `'\0'`, `'\\'`, `'\''`, or an integer literal in a `char` context | `letter: char = 'A';` |
+| `char` | `'A'`, `'\n'`, `'\t'`, `'\r'`, `'\0'`, `'\\'`, `'\''`, `'\u0041'`, or an integer literal in a `char` context | `letter: char = 'A';` |
 | `byte` | integer literal in a `byte` context | `channel: byte = 255;` |
 | `nint` | integer literal in an `nint` context | `handle: nint = 0;` |
-| `string` | `"hello"`, `"line\nbreak"`, `"C:\\tools"` | `name: string = "ShardScript";` |
+| `string` | `"hello"`, `"line\nbreak"`, `"C:\\tools"`, `"\u00E9"` | `name: string = "ShardScript";` |
 | `void` | no literal | `func Reset() -> void` |
 
 ```csharp
@@ -101,7 +101,7 @@ func Main() -> void
 
 ## Character and string literals
 
-A character literal holds exactly one code unit and may use a character escape. A string literal is double-quoted, supports `\n`, `\"`, and `\\`, and produces an immutable string.
+A character literal holds exactly one code unit and may use a character escape. A string literal is double-quoted and produces an immutable string. Both support `\n`, `\t`, `\r`, `\0`, `\\`, and `\uXXXX` escapes; strings also support `\"`, and characters support `\'`. See [Strings](/syntax/fundamentals/strings) for the full escape table.
 
 ```csharp
 using stdio;
@@ -115,6 +115,8 @@ func Main() -> void
     newline: char = '\n';
     tab: char = '\t';
     backslash: char = '\\';
+    letter: char = '\u0041';
+    unicode: string = "\u00E9";
 
     println(text);
     println(quoted);
@@ -122,6 +124,8 @@ func Main() -> void
     println(newline as int);
     println(tab as int);
     println(backslash as int);
+    println(letter);
+    println(unicode == "é");
 }
 ```
 
@@ -133,6 +137,8 @@ C:\tools\shard
 10
 9
 92
+A
+true
 ```
 
 ## Sizes and value or reference kinds
@@ -332,5 +338,5 @@ A
 - [Type Inference](/syntax/fundamentals/type-inference)
 - [Operators](/syntax/fundamentals/operators)
 - [Nullability](/syntax/fundamentals/nullability)
-- [Strings and Interpolation](/syntax/fundamentals/strings-and-interpolation)
+- [Strings](/syntax/fundamentals/strings)
 - [Exceptions](/syntax/control-flow/exceptions)

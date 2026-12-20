@@ -5,7 +5,7 @@ description: Run, lint, and decompile ShardScript programs from the command line
 
 ## Prerequisites
 
-- ShardScript 0.7.0 on your `PATH`, so that `shard --help` prints `ShardScript interpreter v0.7.0`. If your install prints a different version, reinstall from the 0.7.0 archive first.
+- ShardScript v0.7 on your `PATH`, so that `shard --help` prints `ShardScript interpreter v0.7.0`. If your install reports a different version, reinstall it from [Installation](/getting-started/installation).
 - A `.shard` source file to run. [Hello World](/getting-started/hello-world) builds one.
 - For `--library`, the absolute or relative path of a native library that already exists on disk.
 
@@ -110,7 +110,7 @@ Each line starts with `SS_` and the hexadecimal offset of the instruction, then 
 By default the interpreter adds every `.dll` (Windows) or `.so` (Linux) file that sits directly inside a `system` folder next to the executable, then adds each path given with `--library`:
 
 ```bash
-shard --library ./system/Collections.dll --library ./system/Linq.dll hello.shard
+shard --library ./system/libCollections.dll --library ./system/libLinq.dll hello.shard
 ```
 
 `-l` is the short form and may be repeated. A path that does not exist aborts the run with `Library not found: <path>` and exit code `1`.
@@ -118,7 +118,7 @@ shard --library ./system/Collections.dll --library ./system/Linq.dll hello.shard
 `--no-std` and `--exclude-std` are two names for the same switch: they skip the `system` scan entirely, leaving only what `--library` names. Combine them when a script must be limited to an explicit set of libraries:
 
 ```bash
-shard --no-std -l ./system/Collections.dll hello.shard
+shard --no-std -l ./system/libCollections.dll hello.shard
 ```
 
 The `stdio` namespace is registered by the interpreter itself rather than loaded from disk, so `print`, `println`, `eprint`, `eprintln`, `input`, `input_or_null`, `read_char`, `flush`, and `clear` remain available even under `--no-std`.

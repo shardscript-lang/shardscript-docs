@@ -4,7 +4,7 @@
 
 - This is the documentation site for **ShardScript**, built on [Mintlify](https://mintlify.com).
 - Pages are MDX files with YAML front matter. Navigation is configured in `docs.json`.
-- The source repository for the language and runtime is at `https://github.com/Rikitav/ShardScript`.
+- The source repository for the language and runtime is at `https://github.com/shardscript-lang/ShardScript`.
 - Existing pages were migrated from a custom React/MDX site. New articles should follow the conventions below.
 
 ## Documentation framework

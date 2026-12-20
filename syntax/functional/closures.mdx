@@ -188,7 +188,7 @@ delegate VoidFunc() -> void;
 
 func Main() -> void
 {
-    handlers: VoidFunc[] = new VoidFunc[3];
+    handlers: VoidFunc?[] = new VoidFunc?[3];
 
     for i in 0..3
     {
@@ -198,7 +198,11 @@ func Main() -> void
 
     for handler in handlers
     {
-        handler();
+        if (handler != null)
+        {
+            callback: VoidFunc = handler;
+            try callback();
+        }
     }
 }
 ```

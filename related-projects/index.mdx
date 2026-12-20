@@ -27,7 +27,7 @@ garbage collector (it lives in the runtime).
 ## How it works
 
 Every component is built from one CMake project rooted at
-[`Rikitav/ShardScript`](https://github.com/Rikitav/ShardScript). The top-level `CMakeLists.txt`
+[`shardscript-lang/ShardScript`](https://github.com/shardscript-lang/ShardScript). The top-level `CMakeLists.txt`
 declares the project version and adds three subdirectories, which correspond to three build targets.
 
 | Build target | Location | Produces | Role |
@@ -41,7 +41,7 @@ Two further pieces are not separate targets:
 - **`tools/capi`** is the `capigen` generator, built with Clang libTooling. It reads the C++ API
   headers and emits the flat C surface (`ShardScriptLibrary.h` and `ShardScriptExtern.h`) that
   non-C++ hosts consume.
-- **This documentation site** is `Rikitav/shardscript-docs`, a Mintlify project. Pages are MDX files
+- **This documentation site** is `shardscript-lang/shardscript-docs`, a Mintlify project. Pages are MDX files
   with YAML front matter, and navigation lives in `docs.json`.
 
 The runtime library exposes its C++ surface through the umbrella header `ShardScript.hpp` in

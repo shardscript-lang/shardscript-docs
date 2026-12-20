@@ -5,8 +5,8 @@ description: Inventory of the repositories, build targets, and generated surface
 
 ## Summary
 
-The official ShardScript projects are all part of the `Rikitav/ShardScript` repository, plus this
-documentation site in `Rikitav/shardscript-docs`. This page lists each one, what it produces, and
+The official ShardScript projects are all part of the `shardscript-lang/ShardScript` repository, plus this
+documentation site in `shardscript-lang/shardscript-docs`. This page lists each one, what it produces, and
 what it is responsible for at version **0.7.0**.
 
 ## What problem it solves
@@ -23,11 +23,11 @@ include, and the build target you invoke.
 
 | Project | Location | Artifact | Responsibility |
 | --- | --- | --- | --- |
-| ShardScript language and runtime | [`Rikitav/ShardScript`](https://github.com/Rikitav/ShardScript) `ShardScript/` | Shared library | Lexer, parser, five-pass semantic analysis, `PragmaticAnalyzer`, bytecode emitter, virtual machine, deferred-RC/slab garbage collector, async runtime |
-| ShardScript.Interpreter | [`Rikitav/ShardScript`](https://github.com/Rikitav/ShardScript) `ShardScript.Interpreter/` | Executable named `shard` | Host process that loads libraries, registers host `stdio` functions, runs scripts, and provides the interactive console |
-| ShardScript.Framework | [`Rikitav/ShardScript`](https://github.com/Rikitav/ShardScript) `ShardScript.Framework/` | Native library shared libraries | Libraries built against the native C++ API and loaded at run time |
-| C API generator (`tools/capi`) | [`Rikitav/ShardScript`](https://github.com/Rikitav/ShardScript) `tools/capi/` | `capigen` executable and generated headers | Walks the C++ API with Clang libTooling and emits the flat C surface |
-| Documentation site | [`Rikitav/shardscript-docs`](https://github.com/Rikitav/shardscript-docs) | Mintlify site | MDX pages, navigation in `docs.json`; this site |
+| ShardScript language and runtime | [`shardscript-lang/ShardScript`](https://github.com/shardscript-lang/ShardScript) `ShardScript/` | Shared library | Lexer, parser, five-pass semantic analysis, `PragmaticAnalyzer`, bytecode emitter, virtual machine, deferred-RC/slab garbage collector, async runtime |
+| ShardScript.Interpreter | [`shardscript-lang/ShardScript`](https://github.com/shardscript-lang/ShardScript) `ShardScript.Interpreter/` | Executable named `shard` | Host process that loads libraries, registers host `stdio` functions, runs scripts, and provides the interactive console |
+| ShardScript.Framework | [`shardscript-lang/ShardScript`](https://github.com/shardscript-lang/ShardScript) `ShardScript.Framework/` | Native library shared libraries | Libraries built against the native C++ API and loaded at run time |
+| C API generator (`tools/capi`) | [`shardscript-lang/ShardScript`](https://github.com/shardscript-lang/ShardScript) `tools/capi/` | `capigen` executable and generated headers | Walks the C++ API with Clang libTooling and emits the flat C surface |
+| Documentation site | [`shardscript-lang/shardscript-docs`](https://github.com/shardscript-lang/shardscript-docs) | Mintlify site | MDX pages, navigation in `docs.json`; this site |
 
 The top-level `CMakeLists.txt` declares `project(ShardScript VERSION 0.7.0 LANGUAGES C CXX)` and adds
 exactly three subdirectories: `ShardScript`, `ShardScript.Framework`, and `ShardScript.Interpreter`.
@@ -95,7 +95,7 @@ code, FFI layers, embedders in another language) include `ShardScriptLibrary.h`.
 
 ### Documentation site
 
-`Rikitav/shardscript-docs` holds this site. It is a Mintlify project: pages are MDX files with YAML
+`shardscript-lang/shardscript-docs` holds this site. It is a Mintlify project: pages are MDX files with YAML
 front matter containing `title` and `description`, navigation is declared in `docs.json`, and every
 page follows the Diátaxis structure (Tutorial, How-To, Concept, or Reference).
 

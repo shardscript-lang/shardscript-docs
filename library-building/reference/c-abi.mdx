@@ -218,7 +218,7 @@ This replaced an earlier Python/libclang pair in which an unknown type silently 
 | --- | --- | --- |
 | `threshold` | `100.0` | Required coverage percentage of the API surface. |
 | `format` | `"table"` | Report layout. |
-| `api_header_prefix` | `["D:/repos/Rikitav/ShardScript/ShardScript/include"]` | Header path prefixes that count as the target API. |
+| `api_header_prefix` | `["D:/repos/shardscript-lang/ShardScript/ShardScript/include"]` | Header path prefixes that count as the target API. |
 | `flat_api_header` | `.../ShardScript/include/ShardScriptExtern.hpp` | The flat header being measured. |
 | `input` | `.../ShardScript/include/ShardScriptExtern.hpp` | The translation unit handed to the compiler. |
 | `compile_flags` | `-x c++ -std=c++20`, include paths for `libuv`, `mimalloc`, `string-intern`, `-DSHARD_API_EXPORT` | Arguments needed to parse the header. |
@@ -393,10 +393,10 @@ tools/capi/build/capigen --emit=spec \
 
 ## Source
 
-- [`ShardScript/include/ShardScriptLibrary.h`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/ShardScriptLibrary.h): C-dialect library surface and entry-point macros.
-- [`ShardScript/include/ShardScriptExtern.h`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.h): complete C-dialect flat API declarations.
-- [`ShardScript/include/ShardScriptExtern.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.hpp): C++-dialect flat API declarations.
-- [`ShardScript/src/ShardScriptExtern.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/ShardScriptExtern.cpp): generated entry-point implementations and value cleanup.
-- [`tools/capi/main.cpp`](https://github.com/Rikitav/ShardScript/blob/main/tools/capi/main.cpp) and [`tools/capi/CMakeLists.txt`](https://github.com/Rikitav/ShardScript/blob/main/tools/capi/CMakeLists.txt): the `capigen` generator.
-- [`capiparity.toml`](https://github.com/Rikitav/ShardScript/blob/main/capiparity.toml): parity-gate configuration.
-- [`ShardScript/include/shard/LibraryMetadata.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/LibraryMetadata.hpp): the C++ metadata and entry-point macros the C mirrors match.
+- [`ShardScript/include/ShardScriptLibrary.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptLibrary.h): C-dialect library surface and entry-point macros.
+- [`ShardScript/include/ShardScriptExtern.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.h): complete C-dialect flat API declarations.
+- [`ShardScript/include/ShardScriptExtern.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.hpp): C++-dialect flat API declarations.
+- [`ShardScript/src/ShardScriptExtern.cpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/src/ShardScriptExtern.cpp): generated entry-point implementations and value cleanup.
+- [`tools/capi/main.cpp`](https://github.com/shardscript-lang/ShardScript/blob/main/tools/capi/main.cpp) and [`tools/capi/CMakeLists.txt`](https://github.com/shardscript-lang/ShardScript/blob/main/tools/capi/CMakeLists.txt): the `capigen` generator.
+- [`capiparity.toml`](https://github.com/shardscript-lang/ShardScript/blob/main/capiparity.toml): parity-gate configuration.
+- [`ShardScript/include/shard/LibraryMetadata.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/LibraryMetadata.hpp): the C++ metadata and entry-point macros the C mirrors match.

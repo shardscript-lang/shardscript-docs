@@ -1,175 +1,153 @@
 ---
 title: Installation
-description: Install the ShardScript 0.7.0 interpreter on Windows or Linux, place its native libraries where the interpreter looks for them, and verify the install.
+description: Install the ShardScript toolchain and LSP server on Windows or Linux, set the SS_PATH and SHARDSCRIPT variables, and verify the installation.
 ---
 
 ## Prerequisites
 
-- A 64-bit Windows 10/11 or Linux machine. The published archives are built for x86-64.
-- A terminal: PowerShell on Windows, Bash on Linux.
-- Write access to the directory you install into, and permission to change your `PATH`.
-- No C++ toolchain. The interpreter already contains the compiler, the virtual machine, and the event loop.
+- A 64-bit Windows 10/11 or Linux x64 machine. The published archives target x86-64.
+- PowerShell on Windows, or Bash on Linux.
+- Administrator rights on Windows, or root access with `sudo` on Linux, for the installer. Extracting an archive into your own home directory does not need elevation.
+- No C++ toolchain is needed to run scripts. The interpreter already contains the compiler, the virtual machine, and the event loop.
 
 <Note>
-This page covers version 0.7.0 only. Directory layouts, flag names, and the interactive console changed between 0.6 and 0.7.0, so older instructions and older archives will not match what you see here.
+This page describes ShardScript v0.7. Earlier releases use different archive names and directory layouts, so older instructions do not match the current packages.
 </Note>
 
 ## Goal
 
-By the end of this guide you will have `shard` on your `PATH`, an interpreter that reports version `0.7.0`, and the native libraries a program needs either inside the `system` folder the interpreter scans or listed with `--library`. You will also have run a script and checked a file for errors without running it.
+By the end of this guide you will have the `shard` interpreter installed, `SS_PATH` and `SHARDSCRIPT` pointing at its directory, and the LSP server installed when a release is available. You will also have run a script and checked one without running it.
 
 ## Step-by-Step Instructions
 
-**1. Download the release archive.**
+### 1. Run the installer
 
-Grab the archive for your platform from the [ShardScript releases page](https://github.com/Rikitav/ShardScript/releases):
+The installer downloads the latest toolchain release, installs it, sets the environment variables, and installs the LSP server when its release exists.
 
-- Windows: `shardscript-0.7.0-windows.zip`
-- Linux: `shardscript-0.7.0-linux.tar.gz`
-
-**2. Extract it into a directory you own.**
-
-Windows:
+On Windows, open PowerShell as Administrator and run:
 
 ```powershell
-Expand-Archive -Path .\shardscript-0.7.0-windows.zip -DestinationPath "$env:LOCALAPPDATA\ShardScript" -Force
+Invoke-WebRequest -Uri "https://shardscript-lang.github.io/shardscript-info/install-shardscript.ps1" -OutFile "install-shardscript.ps1"
+.\install-shardscript.ps1 -AddToPath
+```
+
+The default directory is `%ProgramFiles%\ShardScript`. The installer sets machine-wide `SS_PATH` and `SHARDSCRIPT` to that directory. `-AddToPath` also adds that directory, and the LSP directory, to the machine `PATH`.
+
+On Linux, run:
+
+```bash
+curl -fsSL "https://shardscript-lang.github.io/shardscript-info/install-shardscript.sh" -o install-shardscript.sh
+sudo bash install-shardscript.sh
+```
+
+The default directory is `/opt/shardscript`. The script symlinks `shard` and the LSP executable into `/usr/local/bin`, writes `/etc/profile.d/shardscript.sh`, and refreshes the dynamic linker configuration. The profile exports `SS_PATH` and `SHARDSCRIPT`, and prepends the install directory to `LD_LIBRARY_PATH`.
+
+The installer accepts these options:
+
+| Task | Windows | Linux |
+| --- | --- | --- |
+| Install the latest release | default | default |
+| Pin a toolchain version | `-Version v0.7` | `--version v0.7` |
+| Choose the release target | `-Target windows-x64-itanium` | `--target linux-x64-itanium` |
+| Skip the LSP server | `-SkipLsp` | `--skip-lsp` |
+| Choose another directory | `-InstallDir "C:\Tools\ShardScript"` | `sudo env INSTALL_DIR=/srv/shardscript bash install-shardscript.sh` |
+
+The Windows target defaults to `windows-x64-msvc`. Use `windows-x64-itanium` when your native libraries are built with MinGW-w64 or clang against the Itanium ABI.
+
+### 2. Or extract an archive manually
+
+Download the archive for your platform from the [ShardScript releases page](https://github.com/shardscript-lang/ShardScript/releases):
+
+| Platform | Target | Asset |
+| --- | --- | --- |
+| Windows with MSVC or clang-cl | `windows-x64-msvc` | `shardscript-v0.7-windows-x64-msvc.zip` |
+| Windows with MinGW-w64 or clang | `windows-x64-itanium` | `shardscript-v0.7-windows-x64-itanium.zip` |
+| Linux x64 | `linux-x64-itanium` | `shardscript-v0.7-linux-x64-itanium.tar.gz` |
+
+Windows, per user:
+
+```powershell
+$installDir = "$env:LOCALAPPDATA\ShardScript"
+New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+Expand-Archive -Path .\shardscript-v0.7-windows-x64-msvc.zip -DestinationPath $installDir -Force
+
+$userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
+[Environment]::SetEnvironmentVariable("SHARDSCRIPT", $installDir, "User")
+[Environment]::SetEnvironmentVariable("SS_PATH", $installDir, "User")
+[Environment]::SetEnvironmentVariable("PATH", "$userPath;$installDir", "User")
 ```
 
 Linux:
 
 ```bash
-mkdir -p "$HOME/.local/share/shardscript"
-tar -xzf shardscript-0.7.0-linux.tar.gz -C "$HOME/.local/share/shardscript"
-chmod +x "$HOME/.local/share/shardscript/shard"
+export SHARDSCRIPT="$HOME/.local/share/shardscript"
+mkdir -p "$SHARDSCRIPT"
+tar -xzf shardscript-v0.7-linux-x64-itanium.tar.gz -C "$SHARDSCRIPT"
+chmod +x "$SHARDSCRIPT/shard"
+export SS_PATH="$SHARDSCRIPT"
+export PATH="$SHARDSCRIPT:$PATH"
+export LD_LIBRARY_PATH="$SHARDSCRIPT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ```
 
-A per-user directory is enough. The interpreter locates its libraries relative to its own executable path, not a fixed system location, so `%ProgramFiles%` and `/opt` are only worth the elevation if you want the install shared by every account on the machine.
+Add the `export` lines to `~/.bashrc` or your shell profile so later shells get the same values. Open a new terminal after changing Windows environment variables.
 
-**3. Add the directory to `PATH`.**
+A manual toolchain install does not install the LSP server. Use the installer when you want the LSP server managed as well.
 
-Windows, per user:
-
-```powershell
-[Environment]::SetEnvironmentVariable("PATH", "$env:PATH;$env:LOCALAPPDATA\ShardScript", "User")
-```
-
-Linux, for the current shell and every future one:
-
-```bash
-echo 'export PATH="$HOME/.local/share/shardscript:$PATH"' >> "$HOME/.bashrc"
-export PATH="$HOME/.local/share/shardscript:$PATH"
-```
-
-Open a new terminal before continuing so the change is visible to it.
-
-**4. Inspect the layout.**
-
-The archive mirrors the build output directory: everything is laid out flat at the archive root, in the directory you extracted it into.
+### 3. Inspect the installed layout
 
 ```text
 <install dir>/
-|-- shard                  shard.exe on Windows
-|-- ShardScript.dll        libShardScript.so on Linux
-|-- Collections.dll        libCollections.so
-|-- Linq.dll               libLinq.so
-|-- Streams.dll            libStreams.so
-`-- FileSystem.dll         libFileSystem.so
+|-- shard                     shard.exe on Windows
+|-- libShardScript.so         libShardScript.dll on Windows
+|-- lib/                      Windows import library (libShardScript.lib)
+|-- include/                  C++ and C headers
+|-- system/                   native libraries the interpreter scans at startup
+|-- lsp/                      LSP server and its files, when installed
+`-- license.md
 ```
 
-`shard` is the executable. `ShardScript` is the core runtime it links against. The remaining files are the framework libraries built from `ShardScript.Framework`.
+`shard` is the interpreter. `libShardScript` is the core runtime it loads. The `system/` directory is where the interpreter looks for native libraries next to the executable. The current release archive may not contain any framework libraries, and the Windows archive may not contain the directory yet; create it if needed, then add the libraries you build or install there, or pass each path with `--library`.
 
-There is no `system` folder in the archive, and that matters for the next step.
+### 4. Update an existing installation
 
-<Note>
-The framework libraries themselves are not documented on this site yet. The pages here cover the language, the CLI, and the native C++ library SDK, not individual framework library surfaces.
-</Note>
+Run the installer again. It downloads the selected release, replaces the installed toolchain files, and refreshes the environment variables. The `lsp/` directory and unrelated files are left in place, and the LSP server is updated when a release is available.
 
-**5. Put the libraries where the interpreter looks.**
-
-At startup, `shard` adds every `.dll` (Windows) or `.so` (Linux) that sits directly inside a `system` folder next to the executable. Create that folder and move the framework libraries into it:
-
-Windows, from the install directory:
+To move to a specific version, pass the tag:
 
 ```powershell
-New-Item -ItemType Directory -Force .\system | Out-Null
-Move-Item Collections.dll, Linq.dll, Streams.dll, FileSystem.dll .\system\
+.\install-shardscript.ps1 -Version v0.7 -AddToPath
 ```
-
-Linux, from the install directory:
 
 ```bash
-mkdir -p system
-mv libCollections.so libLinq.so libStreams.so libFileSystem.so system/
+sudo bash install-shardscript.sh --version v0.7
 ```
 
-Leave `shard` and the core runtime where they are: the core library is a dependency of both the interpreter and the framework libraries, so it does not belong in `system`. Windows resolves it from the executable's directory; on Linux, export `LD_LIBRARY_PATH="$HOME/.local/share/shardscript:$LD_LIBRARY_PATH"` so `libShardScript.so` is found.
-
-If you'd prefer to leave the framework libraries where they sit, pass each one explicitly with `--library` on every run; the two mechanisms are alternatives, not a sequence. Steps for that are in [The shard CLI and Interactive Console](/getting-started/cli-and-repl).
-
-**6. Run a program.**
-
-Create a file named `hello.shard` and add the following program:
-
-```csharp
-using stdio;
-
-func Main() -> void
-{
-    println("Hello, World!");
-}
-```
-
-Then run it:
-
-```bash
-shard hello.shard
-```
-
-`println` comes from `stdio`, which the interpreter registers itself. It needs no library file, so it works even on an install where step 5 was skipped.
-
-**7. Check a file without running it.**
-
-```bash
-shard --lint hello.shard
-```
-
-`--lint` parses and analyzes the file, prints any diagnostics, and then exits instead of generating bytecode or running `Main`. Silence plus exit code `0` means the file passed the checks.
+On Windows, close any running `shard.exe` or LSP process first. Windows locks running executables, so the installer cannot replace them.
 
 ## Verification
 
-Run these four checks:
-
 1. `shard --help` prints `ShardScript interpreter v0.7.0` and a usage line.
-2. `shard hello.shard` prints `Hello, World!`.
-3. `shard --lint hello.shard` prints nothing and exits `0`.
-4. The `system` folder next to the executable contains the libraries you moved there. Skip this check if you load them with `--library` instead.
+2. `echo $SS_PATH` and `echo $SHARDSCRIPT` print the install directory on Linux; `$env:SS_PATH` and `$env:SHARDSCRIPT` do the same in PowerShell.
+3. `shard hello.shard` runs the program from [Hello World](/getting-started/hello-world) and prints `Hello, World!`.
+4. `shard --lint hello.shard` prints nothing and exits with code `0`.
+5. When the LSP server was installed, `$SHARDSCRIPT/lsp` contains its executable. On Windows, check `$env:SHARDSCRIPT\lsp`.
 
 To read the exit code of the last run, use `echo $?` in Bash or `echo $LASTEXITCODE` in PowerShell.
 
 ## Troubleshooting
 
-- **`shard` is not recognized.** The `PATH` change has not reached this shell. Open a new terminal, or re-link the directory into the current one before retrying.
-- **`Error: Source file not found 'main.shard'.`** The positional argument matched no file. Positional arguments are glob patterns expanded by the interpreter itself, so a name that exists but is spelled differently still fails. Check the path relative to the directory you ran `shard` from.
-- **A framework type is unknown even though its file sits next to `shard`.** Only the `system` subfolder is scanned automatically. Move the file into `system`, or add it with `--library <path>`.
-- **`Library not found: <path>`.** A `--library` path that does not exist aborts the run. Use an absolute path, or one relative to the current directory.
-- **`error: ...` followed by a code excerpt.** These are compile-time diagnostics; the run does not start and the exit code is `1`. The format is the diagnostic severity, the message, then the location and the offending line:
-
-  ```text
-  error: Cannot assign value of type 'string' to variable 'value' of type 'int'
-   --> hello.shard:5:5
-      |
-    5 |     value: int = "text";
-      |     ^^^^^^^^^^^^^^^^^^^^
-  ```
-
-- **`Unhandled exception: ...`.** The program started and an exception escaped the entry point. The exit code is `1`. See [Exceptions](/syntax/control-flow/exceptions) for the `catch` syntax and for the `try <expr>` prefix that propagates a throwing call explicitly.
-- **`Nothing to do. Run with --help to see usage.`** No source file was passed and the interactive console was not requested. This is not an error; the exit code is `0`.
-- **`Permission denied` on Linux.** A zip-based transfer can drop the executable bit. Restore it with `chmod +x shard`.
-- **`error while loading shared libraries: libShardScript.so` on Linux.** The dynamic loader cannot see the install directory. Add it with `export LD_LIBRARY_PATH="$HOME/.local/share/shardscript:$LD_LIBRARY_PATH"` and run `shard` from that environment.
+- **The installer asks for elevation or refuses to run.** The system-wide installers write to `/opt`, `/usr/local/bin`, `/etc/profile.d`, or `%ProgramFiles%`. Run PowerShell as Administrator, or prefix the Linux command with `sudo`.
+- **`shard` is not recognized.** Open a new terminal so the updated `PATH` is visible. On Windows, install with `-AddToPath` or add `%SHARDSCRIPT%` to `PATH` manually.
+- **`error while loading shared libraries: libShardScript.so` on Linux.** The installer writes `LD_LIBRARY_PATH` to `/etc/profile.d/shardscript.sh`. Open a new login shell, run `source /etc/profile.d/shardscript.sh`, or export `LD_LIBRARY_PATH` to the install directory manually.
+- **The Windows installer cannot replace `shard.exe`.** A running interpreter or LSP process holds the file open. Close it and run the installer again.
+- **`Failed to download a toolchain archive`.** Check that the tag exists and that the target matches the archive. Windows MSVC users need `windows-x64-msvc`; MinGW users need `windows-x64-itanium`.
+- **The installer warns that no LSP release was found.** The toolchain is installed and usable. The LSP server is installed once its repository publishes a release; rerun the installer later, or pass `--skip-lsp` / `-SkipLsp` to silence the check.
+- **`Library not found: <path>`.** The path passed to `--library` does not exist. Use an absolute path, or one relative to the directory you run `shard` from.
+- **`Permission denied` on Linux.** Restore the executable bit with `chmod +x "$SHARDSCRIPT/shard"` and the LSP executable.
 
 ## See also
 
-- [The shard CLI and Interactive Console](/getting-started/cli-and-repl): every flag, the exit codes, and the interactive console.
+- [The shard CLI and Interactive Console](/getting-started/cli-and-repl): every flag, exit codes, and the interactive console.
 - [Hello World](/getting-started/hello-world): write and run a first program.
-- [Building from Source](/getting-started/building-from-source): build the interpreter and the framework libraries yourself.
-- [Runtime Architecture](/getting-started/runtime-architecture): how the compiler, the virtual machine, and the event loop fit together.
+- [Building from Source](/getting-started/building-from-source): build the interpreter and optional framework libraries yourself.
+- [Runtime Architecture](/getting-started/runtime-architecture): how the compiler, virtual machine, and event loop fit together.

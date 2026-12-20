@@ -1,6 +1,6 @@
 # ShardScript Documentation
 
-Source for the [ShardScript](https://github.com/Rikitav/ShardScript) documentation site, built with [Mintlify](https://mintlify.com).
+Source for the [ShardScript](https://github.com/shardscript-lang/ShardScript) documentation site, built with [Mintlify](https://mintlify.com).
 
 ## Repository layout
 

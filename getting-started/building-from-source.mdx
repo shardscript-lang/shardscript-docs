@@ -1,6 +1,6 @@
 ---
 title: Building from Source
-description: Configure and build the shard interpreter and the native framework libraries from the ShardScript repository with CMake presets, the shipped build scripts, or a manual CMake configure.
+description: Configure and build the shard interpreter, core runtime, and optional native framework libraries from the ShardScript repository with CMake presets, the shipped build scripts, or a manual CMake configure.
 ---
 
 ## Prerequisites
@@ -18,14 +18,14 @@ No network access is needed after the clone. The third-party sources are vendore
 
 ## Goal
 
-Produce a working `shard` interpreter together with the native framework libraries that the build enables, starting from a clean clone of `https://github.com/Rikitav/ShardScript`, and know exactly where each artifact lands.
+Produce a working `shard` interpreter and core runtime, plus the native framework libraries when `SHARD_BUILD_FRAMEWORK` is enabled, starting from a clean clone of `https://github.com/shardscript-lang/ShardScript`, and know exactly where each artifact lands.
 
 ## Step-by-Step Instructions
 
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/Rikitav/ShardScript.git
+git clone https://github.com/shardscript-lang/ShardScript.git
 cd ShardScript
 ```
 
@@ -108,6 +108,7 @@ The available options are:
 | `SHARD_ENABLE_AVX2` | boolean | `ON` | Adds `/arch:AVX2` to `Release` and `RelWithDebInfo` builds. MSVC and clang-cl only. |
 | `SHARD_ENABLE_LTO` | boolean | `ON` | ThinLTO through `lld` when the compiler is clang-cl; `/GL` plus `/LTCG` under plain MSVC. MSVC-style toolchains only. |
 | `SHARD_PGO_PROFILE` | file path | empty | Path to an LLVM `.profdata` used for `Release` builds with clang-cl. A relative path is resolved against the source directory, and configure fails if the file does not exist. |
+| `SHARD_BUILD_FRAMEWORK` | boolean | `OFF` | Builds every library under `ShardScript.Framework`. Leave it off when you only need the interpreter and core runtime. |
 
 ### 6. Find the artifacts
 
@@ -116,14 +117,14 @@ The interpreter and the core runtime library are written to `bin/` inside the bu
 | Artifact | Location inside the build directory |
 | --- | --- |
 | Interpreter (`shard`, or `shard.exe` on Windows) | `bin/` |
-| Core runtime (`ShardScript.dll`, `libShardScript.so` on Linux) | `bin/` |
-| Framework libraries (`Collections`, `Linq`, `Streams`, and every other target enabled in `ShardScript.Framework/CMakeLists.txt`) | `bin/` |
-| Core import library (`ShardScript.lib`, Windows) | `bin/` |
+| Core runtime (`libShardScript.dll`, `libShardScript.so` on Linux) | `bin/` |
+| Framework libraries when `SHARD_BUILD_FRAMEWORK=ON` (`libCollections.dll`, `libLinq.dll`, and the other targets under `ShardScript.Framework`) | `bin/` |
+| Core import library (`libShardScript.lib`, Windows) | `bin/` |
 
 On Windows the interpreter's own build rule copies the core runtime next to `shard.exe`, so `bin/` is directly runnable.
 
 <Note>
-The framework libraries are built by this project but are not documented on this site yet. To use one from a script, either pass its path with `-l` or place it where the interpreter scans for libraries; see Verification below.
+Framework libraries are not documented on this site yet. When `SHARD_BUILD_FRAMEWORK` is enabled, use one from a script by passing its path with `-l` or by placing it where the interpreter scans for libraries; see Verification below.
 </Note>
 
 ## Verification
@@ -148,7 +149,7 @@ Finally, prove the native library side is intact. The libraries export `ShardLib
 
 ```bash
 # Windows
-out/build/local/bin/shard.exe -l out/build/local/bin/Collections.dll hello.shard
+out/build/local/bin/shard.exe -l out/build/local/bin/libCollections.dll hello.shard
 
 # Linux
 out/build/local/bin/shard -l out/build/local/bin/libCollections.so hello.shard

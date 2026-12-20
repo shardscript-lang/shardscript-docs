@@ -326,10 +326,10 @@ The two runs must print identical program output. A difference means a native lo
 
 ## Source
 
-- [`ShardScript/include/shard/libframework/ScopedPin.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/ScopedPin.hpp): the `ScopedPin` and `PinBatch` declarations and their lifetime comments.
-- [`ShardScript/include/shard/libframework/ScopedPin.impl.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/libframework/ScopedPin.impl.hpp): the pin on construction, the `unpin(1)` on destruction, and the batch count.
-- [`ShardScript/include/shard/runtime/GarbageCollector.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/runtime/GarbageCollector.hpp): the public `pin`, `unpin`, `add_root`, `remove_root`, `collect`, and stress-mode entry points.
-- [`ShardScript/src/runtime/GarbageCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/runtime/GarbageCollector.cpp): the pinned list as a root set, the mark pass, the zero-count and young tables, and the stress-mode reconcile in `allocate_block`.
-- [`ShardScript/include/shard/runtime/ObjectHeader.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/runtime/ObjectHeader.hpp): the 16-byte header, the 24-bit reference count, and the `YOUNG` / `LISTED_IN_ZCT` / `MARKED` / `STACK_PINNED` flags.
-- [`ShardScript.Interpreter/ShardScript.Interpreter.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript.Interpreter/ShardScript.Interpreter.cpp): the `--gc-stress` flag and its call to `set_stress_mode`.
-- [`tests/libraries/run.sh`](https://github.com/Rikitav/ShardScript/blob/main/tests/libraries/run.sh): the two-run, output-diffing stress check.
+- [`ShardScript/include/shard/libframework/ScopedPin.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/libframework/ScopedPin.hpp): the `ScopedPin` and `PinBatch` declarations and their lifetime comments.
+- [`ShardScript/include/shard/libframework/ScopedPin.impl.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/libframework/ScopedPin.impl.hpp): the pin on construction, the `unpin(1)` on destruction, and the batch count.
+- [`ShardScript/include/shard/runtime/GarbageCollector.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/runtime/GarbageCollector.hpp): the public `pin`, `unpin`, `add_root`, `remove_root`, `collect`, and stress-mode entry points.
+- [`ShardScript/src/runtime/GarbageCollector.cpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/src/runtime/GarbageCollector.cpp): the pinned list as a root set, the mark pass, the zero-count and young tables, and the stress-mode reconcile in `allocate_block`.
+- [`ShardScript/include/shard/runtime/ObjectHeader.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/runtime/ObjectHeader.hpp): the 16-byte header, the 24-bit reference count, and the `YOUNG` / `LISTED_IN_ZCT` / `MARKED` / `STACK_PINNED` flags.
+- [`ShardScript.Interpreter/ShardScript.Interpreter.cpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript.Interpreter/ShardScript.Interpreter.cpp): the `--gc-stress` flag and its call to `set_stress_mode`.
+- [`tests/libraries/run.sh`](https://github.com/shardscript-lang/ShardScript/blob/main/tests/libraries/run.sh): the two-run, output-diffing stress check.

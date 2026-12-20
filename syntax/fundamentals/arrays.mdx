@@ -12,9 +12,9 @@ An array is a fixed-size sequence of `T` addressed by a zero-based `int` index. 
 | Case | What you will see |
 | --- | --- |
 | [Creating an array](#creating-an-array) | Literals, `Length`, indexing, and writes |
-| [Sized creation](#sized-creation) | `new T[size]` and its zeroed elements |
+| [Sized creation](#sized-creation) | `new T[size]` zeroed elements for primitives and `new T?[size]` for reference elements |
 | [Struct and nested arrays](#struct-and-nested-arrays) | Reference elements and `T[][]` |
-| [Empty arrays](#empty-arrays) | `[]` with a target type and `new T[0]` |
+| [Empty arrays](#empty-arrays) | `[]` with a target type, and zero-length `new T[0]` or `new T?[0]` |
 | [Ranges are not arrays](#ranges-are-not-arrays) | `..` and `..&` sequences, and bracketed ranges |
 | [Copying and bounds](#copying-and-bounds) | Reference semantics and index checks |
 | [Common errors](#common-errors) | Compile-time and runtime failures |
@@ -54,7 +54,7 @@ The length is chosen at creation and does not change; there is no `Add`, `Remove
 
 ## Sized creation
 
-`new T[size]` allocates an array whose length is decided at run time. Primitive elements start at their zero value, and reference elements start as `null`, so fill them before use.
+`new T[size]` allocates an array whose length is decided at run time. Primitive elements start at their zero value. Reference-shaped element types (`struct`, `string`, arrays, interfaces, and delegates) must be declared explicitly nullable in a sized creation: `new T?[size]`. Every slot starts as `null`, and `new T[size]` with a non-nullable reference element type is a compile-time error. Use a collection literal when the array is created fully populated.
 
 ```csharp
 using stdio;
@@ -81,7 +81,7 @@ func Main() -> void
 
 ## Struct and nested arrays
 
-A user-defined `struct` has reference semantics, so an array of structs stores references. Each slot of `new Item[2]` starts as `null`; assigning a `new Item()` to a slot makes it usable. Nested arrays are jagged: each element is itself an array.
+A user-defined `struct` has reference semantics, so an array of structs stores references. Because sized creation zero-initializes reference-shaped elements to `null`, the element type must be explicitly nullable: `Item?[] = new Item?[2]`. Each slot starts as `null`; assigning a `new Item()` to a slot makes it usable. Nested arrays are jagged: each element is itself an array.
 
 ```csharp
 using stdio;
@@ -93,15 +93,21 @@ struct Item
 
 func Main() -> void
 {
-    items: Item[] = new Item[2];
+    items: Item?[] = new Item?[2];
     for i in 0..2
     {
-        items[i] = new Item();
-        items[i].Value = i * 10;
+        item: Item = new Item();
+        item.Value = i * 10;
+        items[i] = item;
     }
 
-    println(items[0].Value);
-    println(items[1].Value);
+    for item in items
+    {
+        if (item != null)
+        {
+            println(item.Value);
+        }
+    }
 
     grid: int[][] = [[1, 2], [3, 4]];
     println(grid.Length);
@@ -133,7 +139,7 @@ func Main() -> void
     empty: int[] = [];
     println(empty.Length);
 
-    zeroed: string[] = new string[0];
+    zeroed: string?[] = new string?[0];
     println(zeroed.Length);
 
     points: Item[] = [];
@@ -244,6 +250,7 @@ Arrays are not assignable to `IEnumerable<T>`. The `for ... in` statement recogn
 | `Not yet supported: collection literal without an inferred element type` | `[]` with no target type, as in `x := [];` |
 | `Array index must be of type 'int', but got 'float'` | indexing with a non-`int` value |
 | `Array size must be of type 'int', but got 'float'` | `new T[size]` where `size` is not an `int` |
+| `Cannot zero-initialize array of non-nullable reference element type 'Item'; declare the element type explicitly nullable as 'Item?'` | `new Item[size]` where `Item` is reference-shaped; use `new Item?[size]` |
 | `Cannot assign value of type 'RangeEnumerable' to variable 'a' of type 'int[]'` | assigning a range to an array variable |
 | `Range bound must be of type 'int', but got 'float'` | a range whose bound is not an `int` |
 | `Member 'Length' not found in type 'RangeEnumerable'` | reading `.Length` on a lazy range |

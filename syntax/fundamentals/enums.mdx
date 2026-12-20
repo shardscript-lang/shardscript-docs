@@ -15,7 +15,7 @@ An `enum` declares a named set of integer constants. Every enum is a value type 
 | [Explicit values](#explicit-values) | Resetting the sequence with an initializer |
 | [Converting and comparing](#converting-and-comparing) | Widening to `int`, comparisons, and strict typing |
 | [Printing enum values](#printing-enum-values) | Constant names, flags combinations, and unnamed values |
-| [Flags enums](#flags-enums) | Power-of-two values, combining, and masking |
+| [Flags enums](#flags-enums) | Power-of-two values and combining flags |
 | [Testing and removing flags](#testing-and-removing-flags) | `^` for membership and `-` for clearing flags |
 | [Nullable enums](#nullable-enums) | `T?`, `null`, and `??` on an enum |
 | [Common errors](#common-errors) | Compile-time failures and their messages |
@@ -201,14 +201,13 @@ func Main() -> void
     access: Permissions = Permissions.Read | Permissions.Write;
 
     println(access as int);
-    println((access & Read) == Read);
-    println((access & Execute) == Execute);
+    println(access ^ Read);
+    println(access ^ Execute);
 
     full: Permissions = Permissions.Read | Write | Execute;
     println(full as int);
 
-    keep: Permissions = Read | Execute;
-    without_write: Permissions = full & keep;
+    without_write: Permissions = full - Write;
     println(without_write as int);
 }
 ```
@@ -245,11 +244,11 @@ func Main() -> void
 4
 ```
 
-When the expected type at a position is an enum, a bare constant name is resolved against that enum. This is why `Permissions.Read | Write`, `access & Read`, `access ^ Read`, and `access - Write` work. The shorthand also applies in a variable initializer, an assignment right-hand side, an argument, and a return value. Where no expected type is known, write `Permissions.Write` in full.
+When the expected type at a position is an enum, a bare constant name is resolved against that enum. This is why `Permissions.Read | Write`, `access ^ Read`, and `access - Write` work. The shorthand also applies in a variable initializer, an assignment right-hand side, an argument, and a return value. Where no expected type is known, write `Permissions.Write` in full.
 
 ## Testing and removing flags
 
-`access ^ flag` returns a `bool` that is true when every bit of the right operand is set in the left. `access - flag` returns the same enum type with those bits cleared. Both accept a single flag or a combination, and both require the same flags enum on each side.
+`access ^ flag` returns a `bool` that is true when every bit of the right operand is set in the left. `access - flag` returns the same enum type with those bits cleared. Both accept a single flag or a combination, and both require the same flags enum on each side. For a membership test, `access ^ flag` replaces the mask-and-compare form `(access & flag) == flag`.
 
 ```csharp
 using stdio;
@@ -346,4 +345,4 @@ no color
 - [Primitive Types](/syntax/fundamentals/primitive-types): `int` and the numeric primitives.
 - [Nullability](/syntax/fundamentals/nullability): `T?`, `null`, and flow-sensitive checks.
 - [Conditionals](/syntax/control-flow/conditionals): `if` statements and `if` expressions.
-- [Strings and Interpolation](/syntax/fundamentals/strings-and-interpolation): building names for display.
+- [Strings](/syntax/fundamentals/strings): building names for display.

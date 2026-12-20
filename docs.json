@@ -8,6 +8,12 @@
     "dark": "#7f0037"
   },
   "favicon": "/favicon.ico",
+  "redirects": [
+    {
+      "source": "/syntax/fundamentals/strings-and-interpolation",
+      "destination": "/syntax/fundamentals/strings"
+    }
+  ],
   "logo": {
     "light": "/logo/light.png",
     "dark": "/logo/dark.png"
@@ -45,7 +51,7 @@
               "syntax/fundamentals/primitive-types",
               "syntax/fundamentals/operators",
               "syntax/fundamentals/enums",
-              "syntax/fundamentals/strings-and-interpolation",
+              "syntax/fundamentals/strings",
               "syntax/fundamentals/arrays",
               "syntax/fundamentals/lists-and-dictionaries"
             ]
@@ -204,7 +210,7 @@
       "anchors": [
         {
           "anchor": "ShardScript on GitHub",
-          "href": "https://github.com/Rikitav/ShardScript",
+          "href": "https://github.com/shardscript-lang/ShardScript",
           "icon": "github"
         }
       ]
@@ -214,7 +220,7 @@
     "links": [
       {
         "label": "GitHub",
-        "href": "https://github.com/Rikitav/ShardScript"
+        "href": "https://github.com/shardscript-lang/ShardScript"
       }
     ],
     "primary": {
@@ -231,7 +237,7 @@
   },
   "footer": {
     "socials": {
-      "github": "https://github.com/Rikitav/ShardScript"
+      "github": "https://github.com/shardscript-lang/ShardScript"
     }
   }
 }

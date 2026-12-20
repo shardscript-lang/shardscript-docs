@@ -119,7 +119,7 @@ func Describe(level: LogLevel) -> void
 func Main() -> void
 {
     grants: FilePermission = FilePermission.Read | FilePermission.Write;
-    canWrite: bool = (grants & FilePermission.Write) == FilePermission.Write;
+    canWrite: bool = grants ^ FilePermission.Write;
 
     println(canWrite);
 
@@ -189,6 +189,6 @@ Enum arguments arrive in a native callback as their underlying integer, so a cal
 
 The builder is declared in `ShardScript/include/shard/semantic/SymbolBuilder.hpp` and implemented in `ShardScript/src/semantic/SymbolBuilder.cpp`. The operator rules that accept `|`, `&`, `^`, and `-` only on flags enums live in `ShardScript/src/semantic/ExpressionBinder_Binary.cpp`.
 
-- `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`
-- `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/semantic/SymbolBuilder.cpp`
-- `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/semantic/ExpressionBinder_Binary.cpp`
+- `https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`
+- `https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/src/semantic/SymbolBuilder.cpp`
+- `https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/src/semantic/ExpressionBinder_Binary.cpp`

@@ -1,11 +1,11 @@
 ---
-title: Strings and Interpolation
+title: Strings
 description: String and char literals, escapes, concatenation, members, and nullability in ShardScript.
 ---
 
 ## Summary
 
-`string` is ShardScript's immutable reference-type primitive for text. `char` is a numeric primitive that holds one code unit. Text is assembled with `+` and `+=`, and there is no interpolation syntax inside a literal.
+`string` is ShardScript's immutable reference-type primitive for text. `char` is a numeric primitive that holds one code unit. Text is assembled with `+` and `+=`; literals have no interpolation syntax.
 
 ## What this page covers
 
@@ -13,6 +13,7 @@ description: String and char literals, escapes, concatenation, members, and null
 | --- | --- |
 | [String literals](#string-literals) | Quoting, empty strings, and character literals |
 | [Escape sequences](#escape-sequences) | Which escapes are defined in strings and characters |
+| [Unicode escapes](#unicode-escapes) | `\uXXXX` in strings and character literals |
 | [Concatenation](#concatenation) | `+` and `+=` with mixed operand types |
 | [String members](#string-members) | `ToString`, `CompareTo`, `Equals`, and `GetHashCode` |
 | [Immutability](#immutability) | Why `+=` leaves the old value intact |
@@ -47,9 +48,7 @@ A
 
 ## Escape sequences
 
-A string literal defines three escapes: `\\`, `\"`, and `\n`. A backslash before any other character is not an escape: the backslash is dropped and the character is kept, so write `\\` for every literal backslash.
-
-Character literals define a wider set. To place a tab, a carriage return, or a NUL inside a string, concatenate the matching `char` literal.
+String and character literals define the same escapes: `\\`, `\n`, `\t`, `\r`, `\0`, and `\uXXXX`. `\"` is defined in strings and `\'` in characters. A backslash before any other character is not an escape: the backslash is dropped and the character is kept, so write `\\` for every literal backslash.
 
 | Escape | Defined in | Result |
 | --- | --- | --- |
@@ -57,9 +56,10 @@ Character literals define a wider set. To place a tab, a carriage return, or a N
 | `\"` | `string` | double quote |
 | `\'` | `char` | single quote |
 | `\n` | `string` and `char` | line feed |
-| `\t` | `char` | horizontal tab |
-| `\r` | `char` | carriage return |
-| `\0` | `char` | NUL |
+| `\t` | `string` and `char` | horizontal tab |
+| `\r` | `string` and `char` | carriage return |
+| `\0` | `string` and `char` | NUL |
+| `\uXXXX` | `string` and `char` | code unit with the given hex value |
 
 ```csharp
 using stdio;
@@ -69,15 +69,15 @@ func Main() -> void
     newline: string = "line one\nline two";
     backslash: string = "C:\\tools\\bin";
     quoted: string = "she said \"hi\"";
-
-    tab: char = '\t';
+    tabbed: string = "Name\tScore";
     quote: char = '\'';
     nul: char = '\0';
 
     println(newline);
     println(backslash);
     println(quoted);
-    println("Name" + tab + "-" + quote);
+    println(tabbed);
+    println(quote);
     println(nul as int);
 }
 ```
@@ -87,9 +87,45 @@ line one
 line two
 C:\tools\bin
 she said "hi"
-Name	-'
+Name	Score
+'
 0
 ```
+
+## Unicode escapes
+
+`\u` followed by exactly four hexadecimal digits produces the code unit with that value. Hex digits may be uppercase or lowercase. The escape works in both string and character literals, including for characters that would otherwise close or alter the literal, such as `\u0022` for `"` and `\u005C` for `\`. Each escape produces one code unit.
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    println("\u0041\u0042\u0043" == "ABC");
+    println("\u00E9" == "é");
+    println("\u00e9" == "é");
+    println("\u0416" == "Ж");
+    println("\u4E2D\u6587" == "中文");
+    println("\u0022" == "\"");
+    println("\u005C" == "\\");
+    println('\u0041' == 'A');
+    println('\u00E9' as int);
+}
+```
+
+```text
+true
+true
+true
+true
+true
+true
+true
+true
+233
+```
+
+Write all four hex digits; a shorter sequence swallows the closing quote and the literal fails to parse. If the four characters are not hex digits, the escape stays as text with the backslash dropped, so `"\uZZZZ"` equals `"uZZZZ"`.
 
 ## Concatenation
 
