@@ -7,7 +7,7 @@ description: The Task and Task-of-T handles, Task.Delay, ContinueWith, TaskCompl
 
 `Task` and `Task<T>` are the root-namespace handles for asynchronous work. `Task` stands for an operation that produces no value, `Task<T>` for one that produces a `T`. A caller obtains one by calling an `async func`, by `Task.Delay`, by `ContinueWith`, or from a `TaskCompletionSource<T>`.
 
-These types replace the older `ValueTask<T>` and `async` library: there is no `using async;`, no `CancellationToken`, and no `Wait`, `Shoot`, `Result`, or `IsCompleted` member.
+`Task` and `Task<T>` live in the root namespace, so no `using` directive is needed.
 
 ## Syntax
 
@@ -236,10 +236,3 @@ func Main() -> void
 - [Lambda Expressions](/syntax/functional/lambda-expressions): pipe lambdas used as continuations.
 - [The Event Loop](/implementation-details/event-loop): how timers and woken functions are scheduled internally.
 - [Async and Await from Native Libraries](/library-building/how-to/async-await-native): how a native library settles a task.
-
-## Source
-
-- `Task`, `Task<T>`, `Action`, `ContinueWith`, and `TaskCompletionSource<T>`: [`ShardScript/src/semantic/components/AsyncTypes.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/AsyncTypes.cpp)
-- Task state, waiters, and continuations: [`ShardScript/include/shard/runtime/AsyncRuntime.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/runtime/AsyncRuntime.hpp)
-- `ContinueWith`, continuations, and child-task handling: [`ShardScript/src/runtime/VirtualMachine_Async.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine_Async.cpp)
-- Tests: [`tests/async/task_completion_source.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/task_completion_source.shard), [`tests/async/continue_with.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/continue_with.shard), [`tests/async/task_multiple_waiters.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/task_multiple_waiters.shard), [`tests/async/task_as_value.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/task_as_value.shard)

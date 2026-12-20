@@ -5,7 +5,7 @@ description: Reference for SymbolBuilder<StructSymbol> — registering ShardScri
 
 ## Summary
 
-`SymbolBuilder<StructSymbol>` registers a ShardScript struct in the semantic model. Struct is the only user-defined type kind in v0.7: there is no `ClassSymbol`, no `add_class`, and no struct inheritance. The builder creates the type and then attaches fields, constructors, methods, properties, indexers, operators, nested delegates, generic type parameters, and implemented interfaces through `snake_case` methods. Every method returns another builder; symbol pointers are obtained with `get()`.
+`SymbolBuilder<StructSymbol>` registers a ShardScript struct in the semantic model. Struct is the only user-defined type kind in v0.7. The builder creates the type and then attaches fields, constructors, methods, properties, indexers, operators, nested delegates, generic type parameters, and implemented interfaces through `snake_case` methods. Every method returns another builder; symbol pointers are obtained with `get()`.
 
 ## Syntax
 
@@ -102,8 +102,6 @@ Child builders chain their own configuration calls, which return `SymbolBuilder<
 ## Remarks
 
 **One type kind, reference semantics.** All user-defined types are `StructSymbol` instances, including `InterfaceSymbol`, `EnumSymbol`, `DelegateTypeSymbol`, and `TypeParameterSymbol`, which derive from it. Script code allocates a struct with `new Name(...)` and holds a reference. The compiler may keep a non-escaping instance in the caller's frame instead of the heap, which changes nothing about aliasing, identity, or mutation rules. See [Compiler Pipeline](/implementation-details/compiler-pipeline) if you want the allocation decision in detail.
-
-**No classes.** `ClassSymbol`, `SymbolBuilder<ClassSymbol>`, and `add_class` were removed. Register a struct for every user-defined type, including types that wrap a native handle.
 
 **Constructors preallocate the instance.** `add_constructor` registers an overload whose handler receives the new instance in argument `0`. The handler signature is `void (*)(FuncCallState&)`: initialize the instance and return. Do not allocate a replacement instance and do not return the receiver.
 

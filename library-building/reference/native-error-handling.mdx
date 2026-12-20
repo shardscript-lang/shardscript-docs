@@ -85,7 +85,7 @@ All four `FuncCallState` members return `void`. `build_runtime_exception` return
 
 ### Custom exception types
 
-ShardScript has no struct inheritance, so a custom exception is a struct that implements `IThrowable` directly. The native library registers the struct and keeps the resulting `StructSymbol*` and `ConstructorSymbol*`. To raise it, construct an instance with `new_object(type, ctor, args)`, check the result, and call `propagate(created.get_value())`. If the constructor raised, forward `created.get_exception()` instead. A type that implements `IThrowable` is matched by `catch error: YourType`, `catch IThrowable`, and untyped `catch`.
+A custom exception is a struct that implements `IThrowable` directly. The native library registers the struct and keeps the resulting `StructSymbol*` and `ConstructorSymbol*`. To raise it, construct an instance with `new_object(type, ctor, args)`, check the result, and call `propagate(created.get_value())`. If the constructor raised, forward `created.get_exception()` instead. A type that implements `IThrowable` is matched by `catch error: YourType`, `catch IThrowable`, and untyped `catch`.
 
 ### Stack traces on propagated exceptions
 
@@ -94,10 +94,6 @@ ShardScript has no struct inheritance, so a custom exception is a struct that im
 ### Forwarding exceptions from nested managed calls
 
 When a native callback invokes a managed method through `try_invoke_method`, `try_invoke_into`, or `new_object`, a raised exception comes back as the result's exception rather than C++ control flow. Check `result.is_ok()` and forward failures with `state.propagate(result.get_exception())` so the original object and its stack trace reach the script caller.
-
-### Removed C++ exception type
-
-`<shard/runtime/RuntimeException.hpp>` and `shard::runtime_exception` no longer exist, and native callbacks do not throw C++ exceptions to report managed errors. The pre-v0.7 pattern of throwing a C++ exception that the VM translates into a typed `IThrowable` is replaced by `throw_runtime`, `throw_argument_null`, `throw_argument_out_of_range`, and `propagate`.
 
 ## Examples
 

@@ -89,14 +89,14 @@ Each scalar primitive has its own typed getter:
 | `get_char_argument(i)` | `wchar_t` |
 | `get_string_argument(i)` | `std::wstring_view` (zero-copy, valid for the duration of the call only) |
 
-There is no `get_byte_argument`. Read a `byte` with `get_arguments<std::uint8_t>()` or `static_cast<std::uint8_t>(state.get_integer_argument(i))`.
+Read a `byte` with `get_arguments<std::uint8_t>()` or `static_cast<std::uint8_t>(state.get_integer_argument(i))`.
 
 Nullable parameters are checked before use:
 
 ```cpp
 if (state.is_nullable_argument(1) && !state.get_nullable_has_value(1))
 {
-	state.throw_argument_null(L"name must not be nil");
+	state.throw_argument_null(L"name must not be null");
 	return;
 }
 
@@ -158,7 +158,7 @@ state.set_return_string(L"hello");
 state.set_return(someObjectInstance);
 ```
 
-Nullable results use the `set_return_nullable_*` family (`set_return_nullable_integer(hasValue, value)` and friends) or `set_return_empty_nullable()` for the nil case. A handler that returns nothing at all is a `void` native: leave the return slot untouched by not calling a setter.
+Nullable results use the `set_return_nullable_*` family (`set_return_nullable_integer(hasValue, value)` and friends) or `set_return_empty_nullable()` for the null case. A handler that returns nothing at all is a `void` native: leave the return slot untouched by not calling a setter.
 
 Scalar setters write straight into the caller's return destination when one exists, so there is no staging copy. When a handler constructs a new object, build it directly into the caller's slot if one was supplied:
 
@@ -316,9 +316,9 @@ Native work must not block the event loop thread. For state shared across concur
 
 ## Key ideas
 
-**Handlers return `void` and write through the state.** There is no returned handle, no collector factory call, and no `nullptr`-for-void convention. A `void` native is a handler that does not call a return setter.
+**Handlers return `void` and write through the state.** A `void` native is a handler that does not call a return setter.
 
-**`ObjectInstance` is a value handle.** It is a non-owning `(shape, payload, collector)` view passed and returned by value, with `is_null()` for nullness, `ObjectInstance::null()` for the nil literal, `get_shape()` and `get_concrete_shape()` for type inspection, and `get_memory()` for direct payload access. There is no sentinel instance to compare against.
+**`ObjectInstance` is a value handle.** It is a non-owning `(shape, payload, collector)` view passed and returned by value, with `is_null()` for nullness, `ObjectInstance::null()` for the null literal, `get_shape()` and `get_concrete_shape()` for type inspection, and `get_memory()` for direct payload access.
 
 **Arguments are borrowed; returns are owned by the runtime.** Read arguments freely; do not `delete`, `free`, or destroy one. Anything you keep past the call must go through `ScopedPin`, `PinBatch`, `state.heaped(...)`, `InvokeResult::take_owned()`, or a counted `store_field`.
 

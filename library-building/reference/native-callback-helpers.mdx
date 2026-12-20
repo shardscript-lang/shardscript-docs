@@ -5,7 +5,7 @@ description: "Argument-extraction helpers for native ShardScript handlers in v0.
 
 ## Summary
 
-ShardScript v0.7 replaces the deleted `<shard/runtime/NativeHelpers.hpp>` header and its `shard::GetArgs<T...>` template with three mechanisms that live on the current callback surface: `FuncCallState::get_arguments<T...>()` for unpacking a fixed parameter list into a typed tuple, the individual typed and nullable argument getters on `FuncCallState`, and the `wrap_native<Func>` template that adapts an ordinary C++ function directly into a `FuncHandler`.
+Three mechanisms on the current callback surface read arguments: `FuncCallState::get_arguments<T...>()` for unpacking a fixed parameter list into a typed tuple, the individual typed and nullable argument getters on `FuncCallState`, and the `wrap_native<Func>` template that adapts an ordinary C++ function directly into a `FuncHandler`.
 
 ## Syntax
 
@@ -93,9 +93,9 @@ The nullable getters take the same index and inspect the declared parameter type
 
 ## Remarks
 
-### Relationship to the deleted `GetArgs`
+### Tuple-unpacking arguments
 
-`<shard/runtime/NativeHelpers.hpp>`, `shard::GetArgs<T...>`, and the `CallState`-based helpers no longer exist. `get_arguments<T...>()` is the direct replacement for the tuple-unpacking use case, but it is a member of `FuncCallState`, reads through the frame's argument slots, and throws `std::invalid_argument` for an arity mismatch instead of `std::runtime_error`.
+`get_arguments<T...>()` handles the tuple-unpacking use case, but it is a member of `FuncCallState`, reads through the frame's argument slots, and throws `std::invalid_argument` for an arity mismatch instead of `std::runtime_error`.
 
 ### `get_arguments` versus the individual getters
 

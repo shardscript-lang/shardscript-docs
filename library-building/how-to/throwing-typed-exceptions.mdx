@@ -60,7 +60,7 @@ static void divide_integer(FuncCallState& state)
 ```
 
 <Info>
-`FuncCallState` is the whole surface here. A handler reads its arguments from it, writes its return value to it, allocates through it, and reports faults on it. There is no collector argument, no `ObjectInstance*` return value, and no `runtime_exception` C++ type to throw.
+`FuncCallState` is the whole surface here. A handler reads its arguments from it, writes its return value to it, allocates through it, and reports faults on it.
 </Info>
 
 ### 3. Register a struct that implements `IThrowable`

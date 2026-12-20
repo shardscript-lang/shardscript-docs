@@ -250,7 +250,7 @@ Rules:
 
 - `MAJOR.MINOR.PATCH` is required. `1.0` and `v1.0.0` are rejected.
 - The operator must touch the number: `>=1.0.0`, not `>= 1.0.0`.
-- Constraints are separated by whitespace or commas and are combined with AND. There is no `||`.
+- Constraints are separated by whitespace or commas and are combined with AND.
 - Supported operators are `=`, `>`, `>=`, `<`, `<=`, `^` and `~`; a bare version means exact equality.
 - A prerelease suffix is allowed (`1.2.0-beta.1`); build metadata (`+build`) is not modeled and fails parsing.
 - Ordering compares `major`, `minor` and `patch` only; two versions that differ only in prerelease compare equal.

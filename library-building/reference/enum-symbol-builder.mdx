@@ -5,7 +5,7 @@ description: Registers a ShardScript enum type and its values from a native C++ 
 
 ## Summary
 
-`SymbolBuilder<EnumSymbol>` declares an enum type in the ShardScript semantic model and adds its values. An enum is either a plain integer-backed enum or a flags enum; only a flags enum may combine its values with `|` and `&` in ShardScript code. The specialization exposes `set_flags` and `add_value` on top of the builder base, which provides `get()` and an implicit conversion to `EnumSymbol*`.
+`SymbolBuilder<EnumSymbol>` declares an enum type in the ShardScript semantic model and adds its values. An enum is either a plain integer-backed enum or a flags enum; only a flags enum may combine its values with `|` and `&`, test them with `^`, and clear them with `-` in ShardScript code. The specialization exposes `set_flags` and `add_value` on top of the builder base, which provides `get()` and an implicit conversion to `EnumSymbol*`.
 
 ## Syntax
 
@@ -40,7 +40,7 @@ SymbolFactory& get_factory();
 | Member | Parameter | Type | Description |
 | --- | --- | --- | --- |
 | `add_enum` | `name` | `std::wstring_view` | Identifier of the enum. It is declared under the containing namespace, so the script-visible name is `Namespace.Name`. |
-| `add_enum` | `isFlags` | `bool` | When true, the enum is a flags enum and its values may be combined with `|` and `&`. Defaults to `false`. |
+| `add_enum` | `isFlags` | `bool` | When true, the enum is a flags enum and its values may be combined with `|` and `&`, tested with `^`, and cleared with `-`. Defaults to `false`. |
 | `add_enum` | `access` | `SymbolAccesibility` | `ACS_PUBLIC` or `ACS_PRIVATE`. Defaults to `ACS_PUBLIC`. |
 | `set_flags` | `value` | `bool` | Sets the flags flag on an already-created enum. Defaults to `true`. |
 | `add_value` | `name` | `std::wstring_view` | Identifier of the value. It becomes a static member, read in script as `EnumName.Value`. |
@@ -52,19 +52,17 @@ SymbolFactory& get_factory();
 
 ## Exceptions / Errors
 
-- **Non-flags enum combination.** `|` or `&` on two values of a non-flags enum is a compile error reporting `Cannot combine values of non-flags enum '...'`. `set_flags(true)`/`add_enum(..., true, ...)` is what enables those operators.
-- **Missing member.** `HasFlag` does not exist. A call to it is an ordinary unresolved-member compile error.
+- **Non-flags enum operators.** `|` or `&` on two values of a non-flags enum is a compile error reporting `Cannot combine values of non-flags enum '...'`; `^` and `-` report `Operator '^' requires a flags enum, but '...' is not a flags enum` (and the same for `-`). `set_flags(true)`/`add_enum(..., true, ...)` enables all four operators.
 - **Duplicate value names.** `add_value` does not validate names; two values with the same identifier end up as duplicate members of the enum. Keep the names unique.
 - **Flags enum initializers in script.** A flags enum declared in ShardScript source may not give its fields initializers (`Flags enum fields cannot have initializers.`). Values registered from C++ are unaffected: their integers are whatever `add_value` received.
 - **Unevaluable constants.** Nothing in the builder evaluates or rewrites the integers, and no builder method throws.
 
 ## Remarks
 
-**Flags enums are opt-in, and the opt-in is narrow.** `SymbolBuilder<NamespaceSymbol>::add_enum` forwards `isFlags` to the created symbol, and `set_flags` flips it afterwards. For an enum with `IsFlags` set, the expression binder permits `|` and `&` between two values of the *same* flags enum and returns that enum type. For any other enum, both operators are rejected. Nothing else is granted:
+**Flags enums are opt-in, and the opt-in is narrow.** `SymbolBuilder<NamespaceSymbol>::add_enum` forwards `isFlags` to the created symbol, and `set_flags` flips it afterwards. For an enum with `IsFlags` set, the expression binder permits `|` and `&` between two values of the same flags enum and returns that enum type; `^` returns `bool` and tests flags, while `-` returns the enum with the right bits cleared. For any other enum, these operators are rejected.
 
-- No `HasFlag` instance method is synthesized.
-- No `IPrintable` implementation is bound, so `println` has no enum overload; convert with `as int` when a value has to be printed (an enum widens implicitly to `int`).
-- No `==`, `!=`, or formatting members are added by the builder. Comparison between two values of the same enum works through the built-in enum handling.
+- **Printing is built in.** The symbol factory binds an `IPrintable` implementation and a `ToString()` member for every enum, including one registered from a library. Printing writes the matching constant name, or a flags combination joined with ` | `; unnamed bits are appended as a decimal. Convert with `as int` when the numeric value is needed.
+- No `==` or `!=` members are added by the builder. Comparison between two values of the same enum works through the built-in enum handling.
 
 **Values become static fields.** `add_value` creates a `FieldSymbol` whose return type is the enum itself, with `LINK_STATIC`, `ACS_PUBLIC`, and the enum-value flag set, holding the `int64_t` you supplied. ShardScript code reaches it as `EnumName.Value`; the value is not a constructor or a namespace member.
 
@@ -189,7 +187,7 @@ Enum arguments arrive in a native callback as their underlying integer, so a cal
 
 ## Source
 
-The builder is declared in `ShardScript/include/shard/semantic/SymbolBuilder.hpp` and implemented in `ShardScript/src/semantic/SymbolBuilder.cpp`. The operator rules that accept `|` and `&` only on flags enums live in `ShardScript/src/semantic/ExpressionBinder_Binary.cpp`.
+The builder is declared in `ShardScript/include/shard/semantic/SymbolBuilder.hpp` and implemented in `ShardScript/src/semantic/SymbolBuilder.cpp`. The operator rules that accept `|`, `&`, `^`, and `-` only on flags enums live in `ShardScript/src/semantic/ExpressionBinder_Binary.cpp`.
 
 - `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp`
 - `https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/semantic/SymbolBuilder.cpp`

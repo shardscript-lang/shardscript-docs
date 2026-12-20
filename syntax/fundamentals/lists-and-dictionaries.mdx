@@ -1,119 +1,26 @@
 ---
 title: Sequences, Iteration, and Indexing
-description: The language-level sequence model behind for-in — arrays, lazy ranges, and the IEnumerable<T> and IIndexable<T> contracts.
+description: "The language-level sequence model behind for-in: arrays, lazy ranges, the IEnumerable<T> contract, and structural indexables."
 ---
-
-`for ident in expr { }` is the only iteration statement in ShardScript. An expression is iterable when it is an array, a lazy integer range, a type that declares `IEnumerable<T>`, or a type that structurally provides `Count` and an integer indexer. This page documents those four sequence shapes and the element type the loop variable receives.
-
-<Info>
-The standard library's collection types are not documented yet. This page stays at the language level: the iteration contracts, the built-in array and range sequence types, and how you make your own `struct` iterable. None of the sequence types named here requires a `using` directive; the examples add `using stdio;` only for `println`.
-</Info>
 
 ## Summary
 
-ShardScript has no `foreach` keyword and no C-style `for` loop. A `for-in` statement binds one identifier to each element produced by its range expression, then runs a braced block. The range expression is matched against four contracts in a fixed order (array, range, `IEnumerable<T>`, then the structural indexable contract), and each kind supplies its elements in its own way.
+`for ident in expr { }` is the only iteration statement in ShardScript. An expression is iterable when it is an array, a lazy integer range, a type that implements `IEnumerable<T>`, or a type that provides `Count` and an integer indexer. The loop variable's type is inferred from the expression being iterated.
 
-The element type of the loop variable is inferred from the range expression; the header has no place to write a type annotation. `for value in expr { }` binds `value` to the element type the range expression reports, and a range expression that matches none of the four contracts is a compile-time error.
+## What this page covers
 
-## Syntax
+| Case | What you will see |
+| --- | --- |
+| [Iterating arrays and ranges](#iterating-arrays-and-ranges) | The `for-in` header with arrays and integer ranges |
+| [Ranges](#ranges) | Half-open and inclusive bounds, and why a range is not an array |
+| [Implementing `IEnumerable<T>`](#implementing-ienumerablet) | A custom struct consumed by `for-in` |
+| [Satisfying the indexable contract](#satisfying-the-indexable-contract) | `Count` plus an indexer without an interface |
+| [How iteration picks a strategy](#how-iteration-picks-a-strategy) | The four shapes and the element type each one yields |
+| [Common errors](#common-errors) | Compile-time failures and their messages |
 
-The statement grammar is:
+## Iterating arrays and ranges
 
-```text
-for-statement   := 'for' identifier 'in' expression block
-block           := '{' statement* '}'
-```
-
-Ranges are binary expressions built from two operators:
-
-```text
-half-open-range := integer '..' integer
-inclusive-range := integer '..&' integer
-```
-
-Both operators require `int` operands. The half-open form `lower..upper` produces the integers from `lower` up to, but not including, `upper`. The inclusive form `lower..&upper` includes `upper`. The result is a lazy range sequence, not an array. A range's type cannot be named in a declaration; you obtain ranges only through the syntax.
-
-Three interfaces are predefined in the root namespace. Their shape (not a declaration to repeat in your own code) defines what `for-in` recognises:
-
-```csharp
-public interface IEnumerator<T>
-{
-    func MoveNext() -> bool;
-
-    Current -> T
-    {
-        get;
-    }
-}
-
-public interface IEnumerable<T>
-{
-    func GetEnumerator() -> IEnumerator<T>;
-}
-
-public interface IIndexable<T>
-{
-    Count -> int
-    {
-        get;
-    }
-
-    Item[index: int] -> T
-    {
-        get;
-    }
-}
-```
-
-A `struct` participates in the `IEnumerable<T>` path by listing the interface in its declaration and providing `GetEnumerator` plus an enumerator type that implements `IEnumerator<E>`:
-
-```csharp
-struct Counter : IEnumerable<int>
-{
-    public From: int;
-    public To: int;
-
-    public new(from: int, to: int)
-    {
-        this.From = from;
-        this.To = to;
-    }
-
-    public func GetEnumerator() -> IEnumerator<int>
-    {
-        enumerator: CounterEnumerator = new CounterEnumerator();
-        enumerator.Index = this.From - 1;
-        enumerator.To = this.To;
-        return enumerator;
-    }
-}
-```
-
-The enumerator is a second `struct` that implements `IEnumerator<int>`:
-
-```csharp
-struct CounterEnumerator : IEnumerator<int>
-{
-    public Index: int;
-    public To: int;
-
-    public func MoveNext() -> bool
-    {
-        this.Index = this.Index + 1;
-        return this.Index < this.To;
-    }
-
-    public Current -> int
-    {
-        get
-        {
-            return this.Index;
-        }
-    }
-}
-```
-
-With the enumerable in place, the same header consumes any of the four range kinds:
+The header is `for` followed directly by an identifier, `in`, an expression, and a braced block. The loop variable has no type annotation; it receives the element type the expression reports.
 
 ```csharp
 using stdio;
@@ -127,112 +34,70 @@ func Main() -> void
         println(value);
     }
 
-    for i in 0..&4
+    for i in 0..&2
     {
         println(i);
     }
 }
 ```
 
-## Parameters / Arguments
+```text
+1
+2
+3
+0
+1
+2
+```
 
-A `for-in` header takes exactly two inputs: the loop identifier and the range expression. The range expression is accepted only when its type matches one of the following shapes, tested in the order listed.
+The loop variable is reassigned on each iteration and discarded when the loop ends. Writing to it does not write back into the sequence; index the array directly when mutating elements. `break` and `continue` belong to the loop statement and behave the same for every sequence kind; see [Loops](/syntax/control-flow/loops).
 
-| Range kind | Accepted type | Element type bound to the loop variable |
-| --- | --- | --- |
-| Array | `T[]` | `T` |
-| Range | Lazy range produced by `a..b` or `a..&b` | `int` |
-| Enumerable | Any type that lists `IEnumerable<E>` among its base types | `E`, substituted into the declared interface |
-| Indexable | Any type with a `Count -> int` property and an indexer taking one `int` | The indexer's return type |
+## Ranges
 
-The enumerable path is nominal: the type must list `IEnumerable<E>` among its base types. Merely having `GetEnumerator`, `MoveNext`, and `Current` is not enough. The indexable path is structural: the type does not have to declare `IIndexable<T>`, only expose a property named exactly `Count` and an indexer with one `int` parameter.
-
-For the inline contracts, the member signatures are:
-
-| Member | Signature | Role |
-| --- | --- | --- |
-| `IEnumerable<T>.GetEnumerator` | `func GetEnumerator() -> IEnumerator<T>` | Produces the enumerator once, before the first iteration. |
-| `IEnumerator<T>.MoveNext` | `func MoveNext() -> bool` | Advances the cursor; returning `false` ends the loop. |
-| `IEnumerator<T>.Current` | `Current -> T` (getter) | Reads the element at the current cursor position. |
-| `Count` | `Count -> int` (getter) | Bounds an index-driven loop. |
-| Indexer | one `int` parameter, getter returning the element type | Reads the element at a zero-based index. |
-
-The name of the indexer is not part of the contract; only its parameter list and return type matter. The name `Count` is part of the contract and is matched by name.
-
-## Returns
-
-A `for-in` statement produces no value; control continues after the closing brace. The loop variable is declared by the header, re-bound on every iteration, and discarded when the loop ends.
-
-| Expression | Type of the result |
-| --- | --- |
-| `a..b` / `a..&b` | A lazy range; it cannot be written as a declaration type |
-| `array[index]` | The array's element type |
-| `enumerable.GetEnumerator()` | The declared `IEnumerator<E>` |
-| `enumerator.Current` | `E` |
-| `indexable.Count` | `int` |
-| `indexable[index]` | The indexer's return type |
-
-Ranges are values, but a range's type cannot be written in a declaration. A range expression cannot be assigned to `int[]`, because it is a lazy sequence that does not materialise an array; the error is `Type mismatch: expected 'int[]' but got 'RangeEnumerable'`. Use a collection literal such as `[0, 1, 2, 3]` when you need actual storage.
-
-## Exceptions / Errors
-
-- **Non-iterable range expression.** Compilation fails with `'for-in' expression must be an array, a range, an IEnumerable or an indexable collection` when the range expression matches none of the four shapes.
-- **Non-integer range bounds.** `a..b` reports `Range bounds must be integers` when either operand is not `int`.
-- **Incomplete enumerable implementation.** A `struct` that declares `IEnumerable<E>` without `GetEnumerator` reports `Type 'X' does not implement member 'GetEnumerator' of interface 'IEnumerable'`. The enumerator type is checked separately: omitting `MoveNext` or `Current` reports `Type 'X' does not implement member 'MoveNext' of interface 'IEnumerator'` (or `'Current'`).
-- **Missing members on an indexable.** The structural path requires a property named exactly `Count` and an indexer with a single `int` parameter. A type with `Length` instead of `Count`, or with an indexer taking two parameters, does not satisfy the contract and falls through to the non-iterable error.
-- **Parentheses around the header.** `for (x in items) { }` does not parse. An identifier must follow `for` directly.
-- **Runtime index errors are not loop errors.** `for-in` does not read outside `[0, Count)` or `[0, Length)`. Direct indexing such as `items[i]` outside that range raises a runtime `RuntimeException` whose message names `IndexOutOfRangeException`.
-
-## Remarks
-
-**One statement, four iteration strategies.** The range expression is classified once, before the loop head, and each kind supplies its elements through its own path.
-
-- **Array.** The loop reads each element by index, from `0` up to `Length - 1`.
-- **Range.** The loop advances a private cursor from `lower` while it stays below the upper bound, or at or below it for an inclusive range. The cursor starts at `lower - 1`, which is why a descending range such as `3..0` runs the body zero times.
-- **Enumerable.** `GetEnumerator` is called once, before the first iteration. Each iteration calls `MoveNext`, tests the boolean, then reads `Current`. A concrete enumerable type uses its own implementations; an interface-typed range, such as a parameter of type `IEnumerable<int>`, dispatches through the interface instead.
-- **Indexable.** The loop keeps an integer index, compares it against `Count`, and reads each element through the indexer. An index outside `[0, Count)` raises `IndexOutOfRangeException`.
-
-**Indexing is zero-based and checked at runtime.** An array's `Length` is its element count, so valid indices are `0` through `Length - 1`. The structural indexable contract uses the same convention: `Count` bounds the loop, and the indexer receives indices in `0` through `Count - 1`. Neither arrays nor indexers wrap negative indices or clamp an out-of-range read; an invalid access raises a `RuntimeException` whose message names `IndexOutOfRangeException`.
-
-**Ranges are lazy.** A range supports `MoveNext() -> bool` and `Current -> int`, but it has no `Length` property, no indexer, and does not implement `IEnumerable<T>`. It exists to feed `for-in`; converting it to storage requires building an array explicitly. A range expression nested inside a collection literal is an element of that literal, not a spread: `[1..5]` is a one-element array holding the range `1..5`, not a five-element `int[]`.
-
-**Arrays do not implement `IEnumerable<T>`.** An array has exactly one member, `Length`. Arrays still iterate because `for-in` recognises arrays directly rather than through the enumerable interface. This is why an array can be the range of a `for-in` but cannot be assigned to an `IEnumerable<T>` variable.
-
-**Interface-typed ranges cost one dispatch per call.** Passing a concrete type that implements `IEnumerable<int>` to a function that takes `IEnumerable<int>` keeps the loop legal, but the loop then calls `MoveNext` and `Current` through the interface rather than the concrete type. The same applies to a declared interface-typed local. Use a concrete type when the loop is hot and the concrete type is known.
-
-**The loop variable is a binding, not a cursor.** It is reassigned on each iteration; writing to it does not write back into the sequence. To mutate elements in place, index the array or indexable directly.
-
-**`break` and `continue` are owned by the loop statement.** Both leave the loop at its boundary, run the loop body's `defer` blocks, and behave the same whichever kind of sequence you iterate. See [Loops](/syntax/control-flow/loops) for the statement-level details.
-
-## Examples
-
-### Iterating a range
+A range is built from two operators, and both require `int` operands. `lower..upper` produces the integers from `lower` up to, but not including, `upper`. `lower..&upper` includes `upper`. A descending range such as `3..0` is empty because the sequence only advances while it is below the upper bound. A range's type cannot be written in a declaration; you obtain ranges only through the syntax.
 
 ```csharp
 using stdio;
 
 func Main() -> void
 {
-    for i in 0..4
+    for n in 1..5
     {
-        println(i);
+        print(n);
     }
+    println("");
 
-    for j in 0..&4
+    for n in 1..&5
     {
-        println(j);
+        print(n);
     }
+    println("");
 
-    for k in 3..0
+    for n in 3..0
     {
-        println(k);
+        print(n);
     }
+    println("empty");
 }
 ```
 
-The first loop prints `0`, `1`, `2`, and `3`. The second prints `0` through `4`. The third runs zero times, because a range does not descend.
+```text
+1234
+12345
+empty
+```
 
-### Implementing `IEnumerable<T>` on a struct
+A range is lazy: it has no `Length`, no indexer, and does not implement `IEnumerable<T>`. It exists to feed `for-in`. Bracketing a range builds an array whose single element is that range, so `[1..5]` has `Length` 1; see [Arrays](/syntax/fundamentals/arrays) for converting a range to storage.
+
+## Implementing `IEnumerable<T>`
+
+A struct participates in the enumerable path by listing `IEnumerable<E>` in its declaration and providing `GetEnumerator`, plus an enumerator type that implements `IEnumerator<E>`. The interface is predefined in the root namespace; the loop calls `GetEnumerator` once, then `MoveNext` and `Current` for each step.
+
+| Member | Signature | Role |
+| --- | --- | --- |
+| `IEnumerable<T>.GetEnumerator` | `func GetEnumerator() -> IEnumerator<T>` | Produces the enumerator once, before the first iteration. |
+| `IEnumerator<T>.MoveNext` | `func MoveNext() -> bool` | Advances the cursor; returning `false` ends the loop. |
+| `IEnumerator<T>.Current` | `Current -> T` (getter) | Reads the element at the current cursor position. |
 
 ```csharp
 using stdio;
@@ -300,9 +165,18 @@ func Main() -> void
 }
 ```
 
-`Total` exercises the interface-typed path: the parameter is `IEnumerable<int>`, so the loop calls `MoveNext` and `Current` through the interface. The loop over the concrete `counter` calls `CounterEnumerator`'s own implementations instead.
+```text
+1
+2
+3
+6
+```
 
-### Satisfying the structural indexable contract
+The enumerable path is nominal: the type must list `IEnumerable<E>` among its base types. Merely having `GetEnumerator`, `MoveNext`, and `Current` is not enough. When the range expression is an `IEnumerable<int>` parameter, the loop dispatches through the interface on each call.
+
+## Satisfying the indexable contract
+
+The indexable path is structural: a type does not have to declare `IIndexable<T>`. It qualifies when it exposes a property named exactly `Count` returning `int` and an indexer with one `int` parameter. The indexer's name is not part of the contract; only its parameter list and return type matter.
 
 ```csharp
 using stdio;
@@ -344,7 +218,39 @@ func Main() -> void
 }
 ```
 
-`Trio` does not declare `IIndexable<int>`. It qualifies because it exposes a property named `Count` returning `int` and an indexer whose single parameter is `int`.
+```text
+10
+20
+30
+```
+
+The loop keeps an integer index from `0` up to `Count - 1` and reads each element through the indexer. A type with `Length` instead of `Count`, or with an indexer taking two parameters, does not satisfy the contract and falls through to the non-iterable error.
+
+## How iteration picks a strategy
+
+The range expression is matched against four shapes in a fixed order. The element type of the loop variable comes from the matched shape.
+
+| Range kind | Accepted type | Element type | Iteration |
+| --- | --- | --- | --- |
+| Array | `T[]` | `T` | Reads elements by index from `0` to `Length - 1`. |
+| Range | `a..b` or `a..&b` | `int` | Advances a private cursor from `lower` while it stays below (or at) the upper bound. |
+| Enumerable | A type that lists `IEnumerable<E>` | `E` | Calls `GetEnumerator` once, then `MoveNext` and `Current`. |
+| Indexable | `Count -> int` plus a one-`int` indexer | The indexer's return type | Compares an index against `Count` and reads through the indexer. |
+
+Arrays do not implement `IEnumerable<T>`. An array has exactly one member, `Length`, and iterates because the statement recognizes arrays directly. This is why an array can be iterated but cannot be assigned to an `IEnumerable<T>` variable.
+
+## Common errors
+
+| Diagnostic | Cause |
+| --- | --- |
+| `Cannot iterate over value of type 'int'; expected an array, range, 'IEnumerable', or indexable collection` | a range expression matching none of the four shapes |
+| `Range bound must be of type 'int', but got 'float'` | `1.5..3` |
+| `Cannot assign value of type 'RangeEnumerable' to variable 'a' of type 'int[]'` | assigning a range to an array variable |
+| `Member 'Length' not found in type 'RangeEnumerable'` | reading `.Length` on a lazy range |
+| `Expected identifier after 'for'` | writing `for (x in items)` |
+| `Type 'Bad' does not implement member 'GetEnumerator' of interface 'IEnumerable'` | declaring `IEnumerable<E>` without `GetEnumerator` |
+| `Type 'X' does not implement member 'MoveNext' of interface 'IEnumerator'` | an enumerator type missing `MoveNext` or `Current` |
+| `IndexOutOfRangeException` | runtime: direct indexing outside `[0, Length)` or `[0, Count)` |
 
 ## See also
 
@@ -354,12 +260,3 @@ func Main() -> void
 - [Fields and Properties](/syntax/object-oriented/fields-and-properties): declaring the `Count` property a structural sequence needs.
 - [Generics](/syntax/object-oriented/generics): generic type parameters such as `IEnumerable<T>`.
 - [Structs](/syntax/object-oriented/structs): the only user-defined type that can implement interfaces.
-
-## Source
-
-- `ShardScript/src/semantic/components/Enumerables.cpp` (`Array.Length`, `RangeEnumerable`, and `IIndexable<T>`): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Enumerables.cpp)
-- `ShardScript/src/semantic/components/Interfaces.cpp` (`IEnumerable<T>` and `IEnumerator<T>`): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Interfaces.cpp)
-- `ShardScript/src/semantic/SemanticModel.cpp` (`resolve_enumerable` and `resolve_indexable`): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SemanticModel.cpp)
-- `ShardScript/src/semantic/ExpressionBinder.cpp` (`for-in` element-type resolution): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder.cpp)
-- `ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp` (`visit_for_in_statement` and the four lowerings): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp)
-- `ShardScript/tests/semantic/for_in_enumerable.shard` (an executable test of all four paths): [github.com/Rikitav/ShardScript](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/for_in_enumerable.shard)

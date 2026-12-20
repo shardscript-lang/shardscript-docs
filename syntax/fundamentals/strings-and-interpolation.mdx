@@ -1,15 +1,28 @@
 ---
 title: Strings and Interpolation
-description: The string and char primitives in ShardScript v0.7.0 — literals, escapes, concatenation, members, and why interpolation and verbatim literals are not available.
+description: String and char literals, escapes, concatenation, members, and nullability in ShardScript.
 ---
 
 ## Summary
 
-`string` is ShardScript's immutable reference-type primitive for text. `char` is a numeric primitive that holds one code unit. Text is assembled with `+` and `+=`: v0.7.0 has no interpolation syntax, no verbatim string literal, and no `strings` library.
+`string` is ShardScript's immutable reference-type primitive for text. `char` is a numeric primitive that holds one code unit. Text is assembled with `+` and `+=`, and there is no interpolation syntax inside a literal.
 
-## Syntax
+## What this page covers
 
-A string literal is a run of characters in double quotes; a character literal is one character in single quotes. `string` is non-nullable by default, so a variable that may be absent must be declared `string?`.
+| Case | What you will see |
+| --- | --- |
+| [String literals](#string-literals) | Quoting, empty strings, and character literals |
+| [Escape sequences](#escape-sequences) | Which escapes are defined in strings and characters |
+| [Concatenation](#concatenation) | `+` and `+=` with mixed operand types |
+| [String members](#string-members) | `ToString`, `CompareTo`, `Equals`, and `GetHashCode` |
+| [Immutability](#immutability) | Why `+=` leaves the old value intact |
+| [Nullable strings](#nullable-strings) | `string?`, `??`, and null checks |
+| [Char is numeric](#char-is-numeric) | Character arithmetic and conversion |
+| [Common errors](#common-errors) | Compile-time and runtime failures |
+
+## String literals
+
+A string literal is a run of characters in double quotes; an empty string is `""`. A character literal is one character in single quotes. An integer literal in a `char` target also produces a `char`, so `code: char = 65;` is `'A'`. A `string` is non-nullable by default.
 
 ```csharp
 using stdio;
@@ -26,11 +39,17 @@ func Main() -> void
 }
 ```
 
-### Escape sequences
+```text
+hello
 
-Only three escapes are defined inside a string literal: `\\`, `\"`, and `\n`. A backslash before any other character is not an escape: the backslash is dropped, the character is kept, and the literal can then run past its closing quote. Write `\\` for every literal backslash.
+A
+```
 
-Character literals define a wider set; to put a tab or a NUL into a string, concatenate the corresponding `char` literal.
+## Escape sequences
+
+A string literal defines three escapes: `\\`, `\"`, and `\n`. A backslash before any other character is not an escape: the backslash is dropped and the character is kept, so write `\\` for every literal backslash.
+
+Character literals define a wider set. To place a tab, a carriage return, or a NUL inside a string, concatenate the matching `char` literal.
 
 | Escape | Defined in | Result |
 | --- | --- | --- |
@@ -59,43 +78,22 @@ func Main() -> void
     println(backslash);
     println(quoted);
     println("Name" + tab + "-" + quote);
-    println(nul);
+    println(nul as int);
 }
 ```
 
-### String members
-
-The following operations are available on a `string`. The type has no `Length`, no indexer, and no `Substring`, `Replace`, `ToUpper`, `Split`, or `Join`.
-
-| Member | Signature | Result |
-| --- | --- | --- |
-| `ToString` | `ToString() -> string` | the receiver itself |
-| `GetHashCode` | `GetHashCode() -> int` | FNV-1a hash of the code units |
-| `CompareTo` | `CompareTo(other: string) -> int` | `-1`, `0`, or `1` |
-| `Equals` | `Equals(other: string) -> bool` | value equality |
-
-`ToString`, `GetHashCode`, and `CompareTo` are native instance methods on the primitive. `Equals` is a root-namespace generic function, `Equals<T>(left: T, right: T) -> bool where T : IComparable<T>`, so both `Equals(left, right)` and `left.Equals(right)` resolve.
-
-```csharp
-using stdio;
-
-func Main() -> void
-{
-    text: string = "shard";
-    other: string = "shard";
-
-    println(text.ToString());
-    println(text.GetHashCode());
-    println(text.CompareTo("sharD"));
-    println(text.Equals(other));
-    println(Equals(text, other));
-    println(text == other);
-}
+```text
+line one
+line two
+C:\tools\bin
+she said "hi"
+Name	-'
+0
 ```
 
-### Concatenation
+## Concatenation
 
-The `+` operator concatenates when either operand is a `string`. The non-string operand is converted to text: integers as decimal digits, `bool` as `true` or `false`, and `char` as the character itself. `+=` accepts the same right-hand operands.
+The `+` operator concatenates when either operand is a `string`. The other operand is converted to text: integers as decimal digits, `bool` as `true` or `false`, and `char` as the character itself. `+=` accepts the same right-hand operands.
 
 ```csharp
 using stdio;
@@ -121,153 +119,143 @@ func Main() -> void
 }
 ```
 
-### Interpolation
+```text
+Hello, Shard
+version: 1
+ready: true
+-start
+v1-Shard
+items: 1
+```
 
-There is no interpolated-string syntax. A `$`-prefixed literal such as `$"count: {count}"` is not lexed as a string and fails to parse. Compose the text with `+` or `+=`, or build it piece by piece.
+## String members
+
+| Member | Signature | Result |
+| --- | --- | --- |
+| `ToString` | `ToString() -> string` | the receiver itself |
+| `GetHashCode` | `GetHashCode() -> int` | a hash of the code units |
+| `CompareTo` | `CompareTo(other: string) -> int` | `-1`, `0`, or `1` |
+| `Equals` | `Equals(other: string) -> bool` | value equality |
+
+`Equals` is a root-namespace generic function, `Equals<T>(left: T, right: T) -> bool where T : IComparable<T>`, so both `Equals(left, right)` and `left.Equals(right)` resolve. `==` and `!=` also compare contents. None of these members throws, so they need no `try` prefix.
 
 ```csharp
 using stdio;
 
 func Main() -> void
 {
-    name: string = "Shard";
-    count: int = 42;
+    text: string = "shard";
+    other: string = "shard";
 
-    // Interpolation does not exist in v0.7.0; concatenation is the replacement.
-    line: string = "name: " + name + ", count: " + count;
-    println(line);
+    println(text.ToString());
+    println(text.Equals(other));
+    println(Equals(text, other));
+    println(text == other);
+    println(text.CompareTo("sharD"));
 }
 ```
 
-### Verbatim strings
-
-There is no verbatim-string literal. `@` is not a string prefix, so `@"C:\path"` is a parse error, and doubling quotes is not an escape: a string ends at the first unescaped `"`. Escape each backslash and each embedded quote instead.
-
-<Warning>
-Writing `@"..."` does not compile, and `""` inside a string does not embed a quote. Use `\\` for a backslash and `\"` for a quotation mark.
-</Warning>
-
-```csharp
-using stdio;
-
-func Main() -> void
-{
-    // Verbatim literals are not part of the language:
-    // path: string = @"C:\Users\name";
-
-    path: string = "C:\\Users\\name";
-    println(path);
-}
+```text
+shard
+true
+true
+true
+1
 ```
 
-### Nullability
+There is no `Length` property, no indexer, and no `Substring`, `Replace`, `ToUpper`, `Split`, or `Join`.
 
-`string` is non-nullable. Use `string?`, `nil`, `??`, and flow narrowing to hold an absent value.
+## Immutability
 
-```csharp
-using stdio;
-
-func Main() -> void
-{
-    label: string? = nil;
-    println(label ?? "unset");
-    println(label == nil);
-
-    label = "set";
-    if label != nil
-    {
-        println(label);
-    }
-}
-```
-
-## Parameters / Arguments
-
-- `other`: the right-hand `string` of `CompareTo` or `Equals`. `CompareTo` compares the code units lexicographically and returns `-1`, `0`, or `1`; `Equals` is defined as `left.CompareTo(right) == 0`.
-- `left`, `right`: the two operands of the root-namespace `Equals` function. Both must have the same type, and that type must satisfy `IComparable<T>`.
-- `+`, `+=` operands: when either side is a `string`, the result is a `string`; the other side may be a numeric primitive, `bool`, or `char`, which is converted to text.
-
-## Returns
-
-- A string literal evaluates to `string`; a character literal evaluates to `char`.
-- `ToString` returns `string`; `GetHashCode` and `CompareTo` return `int`; `Equals` and `==` return `bool`.
-- When either operand of `+` is a `string`, the expression evaluates to a new `string`.
-- `char` is numeric: arithmetic on `char` operands evaluates to `int` (or `float` if either operand is `float`), not to `char`.
-
-## Exceptions / Errors
-
-| Diagnostic | Cause |
-| --- | --- |
-| `Cannot assign 'null' to non-nullable type 'string'` | initializing a `string` with `nil` |
-| `Member 'Length' not found in type 'string'` | using a property or method the type does not have |
-| `No indexators for type 'string' found that accept the supplied arguments` | indexing a string such as `text[0]` |
-| `Namespace 'strings' does not exist` | `using strings;`; the library was removed |
-| `empty Char literal` | `''` |
-| `invalid Char literal length` | `'ab'` |
-| `Expected expression` | `@"..."` or `$"..."`, neither of which is a literal form |
-| `unsupported operands for comparison` | runtime error from `<`, `<=`, `>`, or `>=` on strings; only `==` and `!=` are implemented |
-
-<Note>
-`==` and `!=` compare string contents. The relational operators compile but raise a `RuntimeException` at runtime with the message `unsupported operands for comparison`; use `CompareTo` for ordering.
-</Note>
-
-## Remarks
-
-**String representation.** A string is a sequence of `wchar_t` code units. `wchar_t` is 16 bits on Windows and 32 bits on most Unix platforms, so do not assume UTF-16. String literals with the same content share one immutable instance, while concatenation produces a fresh string. Compare text with `==` or `Equals`; `<`, `<=`, `>`, and `>=` are not implemented for strings.
-
-**Immutability.** No member mutates a string, and `text[0] = 'X'` does not compile because there is no indexer. `+=` rebinds the variable to a new string; it does not edit the old one.
-
-**`char` is numeric, not text.** `char` is one code unit and participates in integer arithmetic. `'-' * 5` evaluates to the `int` `225`, and `'-' + 1` evaluates to `46`; `'-' + "start"` is string concatenation and yields `-start`. To print a `char` as text, pass it to `print` or `println`, which use its `ToString`.
-
-**No string helpers.** There is no `strings` library in v0.7.0; splitting, replacing, and formatting require ordinary code over arrays or native libraries. The framework libraries that do exist are not documented yet.
-
-**Throwing calls.** None of the members above is a throwing call, so they need no `try` prefix. A native function you add that can throw must be called with `try`, as described in [Exceptions](/syntax/control-flow/exceptions).
-
-## Examples
-
-The program below combines escapes, mixed-type concatenation, and the member API.
+No string member mutates the receiver, and `text[0] = 'X'` does not compile because there is no indexer. Concatenation produces a new string, so a variable assigned before `+=` keeps the old one.
 
 ```csharp
 using stdio;
 
 func Main() -> void
 {
-    user: string = "Ada";
-    score: int = 1200;
-
-    summary: string = "Player " + user + " scored " + score + " points.";
-    println(summary);
-
-    tab: char = '\t';
-    report: string = "Name" + tab + "Score";
-    println(report);
-
-    println(summary.CompareTo(summary));
-    println(summary.GetHashCode());
-    println(summary.Equals("Player Ada scored 1200 points."));
-
+    summary: string = "Player Ada scored 1200 points.";
     previous: string = summary;
+
     summary += " Done.";
     println(previous);
     println(summary);
 }
 ```
 
-`previous` keeps the old value because concatenation returns a new string instead of mutating the original.
+```text
+Player Ada scored 1200 points.
+Player Ada scored 1200 points. Done.
+```
+
+## Nullable strings
+
+A `string` variable cannot hold `null`. Declare `string?` when the value may be absent, then use `??` or a null check before reading it as a `string`.
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    label: string? = null;
+    println(label ?? "unset");
+    println(label == null);
+
+    label = "set";
+    if label != null
+    {
+        println(label);
+    }
+}
+```
+
+```text
+unset
+true
+set
+```
+
+## Char is numeric
+
+`char` is one code unit and participates in integer arithmetic. `'-' * 5` evaluates to the `int` `225`, and `'-' + 1` evaluates to `46`. When the other operand of `+` is a `string`, the same character becomes text instead. Printing a `char` writes the character, and `letter as int` reads its code unit.
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    println('-' * 5);
+    println('-' + 1);
+    println('-' + "start");
+    println(45 as char);
+}
+```
+
+```text
+225
+46
+-start
+-
+```
+
+## Common errors
+
+| Diagnostic | Cause |
+| --- | --- |
+| `Cannot assign 'null' to non-nullable type 'string'` | initializing a `string` with `null` |
+| `Member 'Length' not found in type 'string'` | using a property or method the type does not have |
+| `No indexer for type 'string' accepts the supplied arguments` | indexing a string such as `text[0]` |
+| `Empty 'char' literal` | `''` |
+| `Character literal must contain exactly one character` | `'ab'` |
+| `unsupported operands for comparison` | runtime error from `<`, `<=`, `>`, or `>=` on strings |
+
+<Note>
+`==` and `!=` compare string contents. The relational operators compile but raise a `RuntimeException` at runtime with the message `unsupported operands for comparison`; use `CompareTo` for ordering.
+</Note>
 
 ## See also
 
 - [Variables and Types](/syntax/fundamentals/variables-and-types): declaration forms and non-nullable defaults.
 - [Primitive Types](/syntax/fundamentals/primitive-types): `int`, `float`, `char`, `byte`, and `nint`.
-- [Nullability](/syntax/fundamentals/nullability): `T?`, `nil`, `??`, and flow narrowing.
+- [Nullability](/syntax/fundamentals/nullability): `T?`, `null`, `??`, and flow narrowing.
 - [Operators](/syntax/fundamentals/operators): `+`, `+=`, and the comparison operators.
-
-## Source
-
-- Literal reading and escapes: [`ShardScript/src/lexical/LexicalAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/lexical/LexicalAnalyzer.cpp)
-- Literal binding and character-literal diagnostics: [`ShardScript/src/semantic/ExpressionBinder_Literals.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Literals.cpp)
-- `ToString` on primitives: [`ShardScript/src/semantic/components/PrimitivePrintables.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/PrimitivePrintables.cpp)
-- `GetHashCode` and `CompareTo`: [`ShardScript/src/semantic/components/PrimitiveHashAndCompare.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/PrimitiveHashAndCompare.cpp)
-- Root-namespace `Equals`: [`ShardScript/src/semantic/components/Equality.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Equality.cpp)
-- String display, concatenation, and literal loading: [`ShardScript/src/runtime/PrimitiveMath.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/PrimitiveMath.cpp) and [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)
-- String allocation and interning: [`ShardScript/src/runtime/GarbageCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/GarbageCollector.cpp)

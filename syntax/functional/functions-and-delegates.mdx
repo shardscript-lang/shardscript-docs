@@ -58,7 +58,7 @@ public delegate Name[T, ...](parameter_list) -> ReturnType;
 
 A delegate declaration is only allowed at namespace scope: at the top level of a file, or inside a `namespace` declaration. Declaring one inside a `struct` or `interface` is rejected with the diagnostic `Delegates can only be declared inside a namespace`.
 
-There is no inline or "fabricated" delegate type. A delegate type has a name, so the signature of a callable value is written by declaring a delegate such as `IntFunc` and using that name. There is no `delegate int(int)` form, and no `Func`-style generic callable type in the language itself.
+A delegate type has a name, so the signature of a callable value is written by declaring a delegate such as `IntFunc` and using that name.
 
 ## Parameters / Arguments
 
@@ -91,7 +91,7 @@ A parameter whose type is a delegate accepts any lambda whose parameter types an
 | A delegate is invoked without `try` and without an enclosing `try` / `catch` | Compile error: `Delegate call may throw an exception; handle it with 'try/catch' or propagate with 'try'`. |
 | A lambda cannot be given a parameter type because neither the target delegate nor the enclosing call supplies one | Compile error: `Cannot infer lambda parameter types: specify parameter types explicitly or provide a target delegate type`. |
 | A function name is assigned to a delegate variable (method-group conversion) | Compile error: assigning a named function directly to a delegate is not supported yet. Wrap the call in a lambda instead. |
-| A delegate variable that holds `nil` is invoked | Runtime `NullReferenceException`. Nullable delegate types must be narrowed with a null check before invocation. |
+| A delegate variable that holds `null` is invoked | Runtime `NullReferenceException`. Nullable delegate types must be narrowed with a null check before invocation. |
 
 ## Remarks
 
@@ -107,7 +107,7 @@ tripler: IntFunc = |value: int| => Triple(value);
 
 **Delegates hold a single target.** ShardScript delegates are not multicast. Operators that combine or compose delegates do not exist, and there is no removal operation. To run several handlers, store them in an array and iterate with `for`.
 
-**Delegates are reference types and non-nullable by default.** A delegate variable cannot be assigned `nil` unless its type is nullable, written `IntFunc?`. Nullable flow analysis narrows a nullable delegate after a comparison with `nil`, so the null check needed before invocation can be written without a cast.
+**Delegates are reference types and non-nullable by default.** A delegate variable cannot be assigned `null` unless its type is nullable, written `IntFunc?`. Nullable flow analysis narrows a nullable delegate after a comparison with `null`, so the null check needed before invocation can be written without a cast.
 
 **Callable values cross the native library boundary as `DelegateRef`.** When a script passes a lambda to a native library whose parameter is a delegate type, the library receives the value through a `DelegateRef` wrapper; see [FuncCallState](/library-building/reference/func-call-state). The root namespace also declares `Action` as a parameterless `-> void` delegate, which the async APIs use, for example `Task.ContinueWith(Action)`.
 
@@ -246,7 +246,7 @@ func Square(value: int) -> int
 Assigning `Triple` directly to `wrapped` is not supported yet, so each named function is wrapped in a forwarding lambda.
 
 <Warning title="Do not invoke a nullable delegate without a null check">
-A delegate variable of type `IntFunc` cannot be `nil`. If you store an optional callback in an `IntFunc?`, the compiler requires a null check before the invocation, and the invocation still needs the `try` prefix:
+A delegate variable of type `IntFunc` cannot be `null`. If you store an optional callback in an `IntFunc?`, the compiler requires a null check before the invocation, and the invocation still needs the `try` prefix:
 
 ```csharp
 using stdio;
@@ -255,9 +255,9 @@ public delegate IntFunc(value: int) -> int;
 
 func Main() -> void
 {
-    maybe: IntFunc? = nil;
+    maybe: IntFunc? = null;
 
-    if maybe != nil
+    if maybe != null
     {
         println(try maybe(3));
     }
@@ -273,9 +273,3 @@ func Main() -> void
 - [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints): generic functions and delegates.
 - [Exceptions](/syntax/control-flow/exceptions): `try <expr>`, `catch`, and the effect rules that make `try` mandatory here.
 - [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks): `async func` return types and `Action`.
-
-## Source
-
-- Function and delegate syntax: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
-- Delegate declaration checks: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
-- Delegate values and invocation: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp) and [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)

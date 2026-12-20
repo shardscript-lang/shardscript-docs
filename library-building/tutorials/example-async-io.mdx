@@ -3,7 +3,7 @@ title: "Example: Async I/O in a Native Library"
 description: Build a native ShardScript library that exposes asynchronous byte-stream reads, and learn the three ways a native async method can complete.
 ---
 
-In ShardScript v0.7 an `async func` is not compiled into a state machine. The virtual machine suspends and resumes a live call frame directly, and the runtime drives every suspension from one libuv event loop. A native library therefore does not create tasks out of thin air: it either finishes an operation immediately, or it parks the caller with an `AsyncToken` and completes that token later from the event loop.
+The virtual machine suspends and resumes a live call frame directly, and the runtime drives every suspension from one libuv event loop. A native library therefore does not create tasks out of thin air: it either finishes an operation immediately, or it parks the caller with an `AsyncToken` and completes that token later from the event loop.
 
 This tutorial walks through a small async byte-stream library. It introduces the two handler types, the completion paths, and the build rules that keep the library sharing the engine's own libuv and allocator rather than pulling in a second copy of either.
 
@@ -152,7 +152,7 @@ void register_example_io(CompilationContext& context)
 ```
 
 <Note>
-An `async func` declared with a non-`void` return type is seen by callers as `Task<T>`, so `ReadAsync` above is `Task<int>` from ShardScript. There is no `ValueTask<T>` in v0.7, and no cancellation-token parameter to register.
+An `async func` declared with a non-`void` return type is seen by callers as `Task<T>`, so `ReadAsync` above is `Task<int>` from ShardScript.
 </Note>
 
 ### 4. Write a synchronous handler
@@ -377,7 +377,7 @@ shard app.shard -l build/libshard.exampleio.so
 
 ### 9. Exercise it from ShardScript
 
-`await` is valid inside a synchronous function, including `Main`. There is no `using async;`: `Task` and `Task<T>` live in the root namespace and need no import.
+`await` is valid inside a synchronous function, including `Main`. `Task` and `Task<T>` live in the root namespace and need no import.
 
 ```csharp
 using stdio;

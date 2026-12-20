@@ -155,7 +155,7 @@ To read the exit code of the last run, use `echo $?` in Bash or `echo $LASTEXITC
 - **`error: ...` followed by a code excerpt.** These are compile-time diagnostics; the run does not start and the exit code is `1`. The format is the diagnostic severity, the message, then the location and the offending line:
 
   ```text
-  error: Type mismatch: expected 'int' but got 'string'
+  error: Cannot assign value of type 'string' to variable 'value' of type 'int'
    --> hello.shard:5:5
       |
     5 |     value: int = "text";

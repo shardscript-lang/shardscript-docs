@@ -86,7 +86,7 @@ SHARDLIB_GETMETADATA(lib)
 }
 ```
 
-Every version must have all three numeric components: `1.2`, `~1.2`, and `1.2.0+build` all fail to parse. Constraints inside one expression are separated by whitespace or a comma with AND semantics, and there must be no space between an operator and its version (`>=1.0.0 <2.0.0` parses, `>= 1.0.0` does not). There is no `||` and no build metadata.
+Every version must have all three numeric components: `1.2`, `~1.2`, and `1.2.0+build` all fail to parse. Constraints inside one expression are separated by whitespace or a comma with AND semantics, and there must be no space between an operator and its version (`>=1.0.0 <2.0.0` parses, `>= 1.0.0` does not). 
 
 <Info>
 `ShardLibMetadata::Name` is the library's identity for dependency resolution. The script namespace is a separate decision: `lookup_or_create(L"math", table)` creates whatever namespace the scripts should import with `using math;`. Pick one policy per library and document it.
@@ -133,7 +133,7 @@ C++ libraries use the headers under `ShardScript/include`. Libraries written in 
 
 **Any shared library exporting the two symbols is a native library.** There is no special file extension, no required project template, no registration manifest, and no build-system discovery step. A `SHARED` library target linked against the engine is sufficient.
 
-**The `.shard.cpp` source-suffix convention is not part of the contract.** Earlier documentation described a reference CMake step that globbed every `*.shard.cpp` file and produced one shared library per file. That was one build convenience, not a requirement, and the framework no longer uses it: a library is a normal multi-file project that decides its own sources, target name, and output directory.
+**A library is a normal multi-file project.** It decides its own sources, target name, and output directory.
 
 **One DLL is one library, but not one source file.** The two exported functions may live in any translation unit of the project. Split registration by area, and keep one type or operator per dedicated source file rather than bundling unrelated types into a monolithic `Ops.cpp` with shared slot numbers and dispatch tables.
 
@@ -147,7 +147,7 @@ C++ libraries use the headers under `ShardScript/include`. Libraries written in 
 
 **`ObjectInstance` is a value handle, not a pointer.** It is a non-owning `(shape, payload, collector)` view with `is_null()`, `ObjectInstance::null()`, `get_shape()`, `get_concrete_shape()`, `get_memory()`, and `equals(other)`. It is passed and returned by value, and nullness is checked with `is_null()` rather than against a sentinel pointer.
 
-**Engine interfaces are matched structurally.** There is no `override` keyword: registration binds a member to an interface slot by name and signature. Every member of every interface a type declares must be registered, or the corresponding vtable slot stays null.
+**Engine interfaces are matched structurally.** Registration binds a member to an interface slot by name and signature. Every member of every interface a type declares must be registered, or the corresponding vtable slot stays null.
 
 **Naming is uniform across C++ and script.** Registered script-facing methods and native callback functions are `snake_case`; fields, parameters, and properties are `camelCase`; types, delegates, enums, and enum values are `PascalCase`. Only engine-fixed standard-interface members keep their engine spelling (`GetEnumerator`, `MoveNext`, `Current`, `ToString`, `Dispose`, `GetHashCode`, `CompareTo`, `Count`, `message`, `stack_trace`).
 

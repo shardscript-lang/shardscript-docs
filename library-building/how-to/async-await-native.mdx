@@ -210,7 +210,7 @@ namespace
 
 ### 4. Await the native operations from ShardScript
 
-No `using async;` exists and there is no `ValueTask<T>`. The call returns `Task<T>`, and `await` unwraps it. `await` is valid in a synchronous function, including `Main`; an `async func Main()` is rejected by the compiler.
+The call returns `Task<T>`, and `await` unwraps it. `await` is valid in a synchronous function, including `Main`; an `async func Main()` is rejected by the compiler.
 
 ```csharp
 using stdio;

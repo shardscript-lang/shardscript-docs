@@ -61,7 +61,7 @@ Every method returns a builder by value; none returns a raw symbol pointer. Use 
 | `access` | `SymbolAccesibility` | `ACS_PUBLIC` (the default on every method) or `ACS_PRIVATE`. |
 | `isFlags` | `bool` | Marks an enum as a flags enum, which enables the bitwise operators on it. |
 
-**Obtaining types.** There are no `TYPE_*` constants in v0.7. Ask the `SymbolTable` for primitive and composite types:
+**Obtaining types.** Ask the `SymbolTable` for primitive and composite types:
 
 | Call | ShardScript type |
 | --- | --- |
@@ -74,7 +74,7 @@ Every method returns a builder by value; none returns a raw symbol pointer. Use 
 | `get_byte_primitive()` | `byte` |
 | `get_nint_primitive()` | `nint` |
 | `get_array_primitive()` | base symbol used by array types |
-| `get_null_primitive()` | type of the `null` / `nil` literal |
+| `get_null_primitive()` | type of the untyped `null` literal |
 
 Composite types are interned by the same table: `find_or_create_array_type(elementType)`, `find_or_create_nullable_type(elementType)`, and `find_or_create_generic_type(definition, typeArguments)`.
 
@@ -113,7 +113,7 @@ Composite types are interned by the same table: `find_or_create_array_type(eleme
 
 **Registration is declarative and one-shot.** A builder writes directly into the semantic model, and members cannot be moved between namespaces afterwards. Create the namespace before the declarations that belong to it.
 
-**No classes and no lambda initializers.** v0.7 has one user-defined type kind, `StructSymbol`; `ClassSymbol` and `add_class` do not exist. Every builder method is a plain `snake_case` call that returns the child builder: there are no `std::function` initializer overloads, so configure the returned builder in the following statements.
+**One type kind and plain methods.** v0.7 has one user-defined type kind, `StructSymbol`. Every builder method is a plain `snake_case` call that returns the child builder; configure the returned builder in the following statements.
 
 **`declare_global` lives on child type builders.** Struct, interface, delegate, and method builders expose `declare_global()`, which registers the symbol in the root namespace so it can be named without an import. Namespace builders themselves have no such method, and root registration should be reserved for widely used contracts.
 

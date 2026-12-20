@@ -1,32 +1,28 @@
 ---
 title: Enums
-description: Named integer constants in ShardScript, including explicit values, flags enums, comparison, casts, and the bitwise rules for enum values.
+description: Named integer constants in ShardScript, including explicit values, flags enums, flag tests and removal, comparison, and casts.
 ---
 
 ## Summary
 
-  An `enum` declares a named set of integer constants. Every enum is a value type backed by a
-  signed 64-bit integer, and a value of an enum type widens implicitly to `int`. Enums can be
-  declared with automatic sequential values, with explicit integer literal values, or with
-  `: flags` for power-of-two flag values.
+An `enum` declares a named set of integer constants. Every enum is a value type backed by a signed 64-bit integer, and an enum value widens implicitly to `int`. An enum can assign sequential values automatically, use explicit integer literals, or declare `: flags` for power-of-two flag values. A flags enum supports `&` and `|` to combine values, `^` to test for flags, and `-` to remove them. Every enum implements `IPrintable`, so printing it writes the constant name or the flags combination.
 
-  ShardScript enums are deliberately minimal. They declare no members beyond their constants: there
-  is no `ToString()`, no `HasFlag()`, and no `IPrintable` implementation. `&` and `|` are accepted
-  only for `flags` enums, and only between two values of the same enum type.
+## What this page covers
 
-## Syntax
+| Case | What you will see |
+| --- | --- |
+| [Declaring an enum](#declaring-an-enum) | Constants, automatic values, and where enums may appear |
+| [Explicit values](#explicit-values) | Resetting the sequence with an initializer |
+| [Converting and comparing](#converting-and-comparing) | Widening to `int`, comparisons, and strict typing |
+| [Printing enum values](#printing-enum-values) | Constant names, flags combinations, and unnamed values |
+| [Flags enums](#flags-enums) | Power-of-two values, combining, and masking |
+| [Testing and removing flags](#testing-and-removing-flags) | `^` for membership and `-` for clearing flags |
+| [Nullable enums](#nullable-enums) | `T?`, `null`, and `??` on an enum |
+| [Common errors](#common-errors) | Compile-time failures and their messages |
 
-| Construct | Syntax | Notes |
-| --- | --- | --- |
-| Basic enum | `enum Name { A, B, C }` | Values start at `0` and increment by one |
-| Explicit values | `enum Name { A = 1, B = 5, C }` | `C` continues from the previous value as `6` |
-| Flags enum | `enum Name : flags { A, B, C }` | Values are `1 << i`; initializers are rejected |
-| Explicit underlying type | `enum Name : int { A, B }` | Accepted spelling; storage stays signed 64-bit |
-| Bodyless enum | `enum Name;` | Declares an enum with no constants |
-| Constant access | `Name.Field` | Static constant of the enum type |
-| Field shorthand | `Permissions.Read \| Write` | A bare constant name where the expected type is the enum |
+## Declaring an enum
 
-A complete declaration and use:
+An enum is declared in a namespace; the file's root scope counts as one. Declaring an enum inside a struct or interface reports `Enums can only be declared inside Namespace`. Access a constant as `Name.Field`.
 
 ```csharp
 using stdio;
@@ -42,102 +38,23 @@ func Main() -> void
 {
     color: Color = Color.Red;
 
-    println(color as int);        // 0
-    println(color == Color.Red);  // true
-    println(color != Color.Green); // true
+    println(color as int);
+    println(color == Color.Red);
+    println(color != Color.Green);
 }
 ```
 
-<Info>
-Enums must be declared inside a namespace (the file's root scope counts as one). Declaring an
-enum inside a struct or interface reports `Enums can only be declared inside Namespace`.
-</Info>
+```text
+0
+true
+true
+```
 
-## Parameters / Arguments
+An enum that declares no initializer values starts at `0` and increments by one for each field.
 
-  - *Name*: the enum identifier. Constants are read as `Name.Field`.
-  - *Field*: an enum constant. A bare constant name is accepted wherever the compiler already knows
-    the expected type is this enum: in a variable initializer, assignment right-hand side, argument,
-    return value, and on the right of `==`, `!=`, `and`, `or`, `&`, or `|` whose left operand has
-    the enum type.
-  - *value*: for a non-flags enum, a single non-negative integer literal. Expressions such as
-    `1 + 1`, casts, negative literals, and named constants are rejected.
+## Explicit values
 
-## Returns
-
-| Expression | Result | Value |
-| --- | --- | --- |
-| `Name.Field` | `Name` | The constant's stored integer, typed as the enum |
-| `a == b`, `a != b` | `bool` | Equality of the underlying integers |
-| `a & b`, `a \| b` | `Name` | Bitwise combination; only for `flags` enums |
-| `value as int` | `int` | The underlying integer |
-
-## Exceptions / Errors
-
-  - **Wrong scope.** `Enums can only be declared inside Namespace` when an enum is nested in a
-    struct or interface.
-  - **Generic enums.** `Enums cannot declare generic type parameters`.
-  - **Initializer in a flags enum.** `Flags enum fields cannot have initializers.`
-  - **Non-literal initializer.** `Enum field initializer must be a constant integer literal` for
-    `A = 1 + 1`, `A = -1`, a cast, or another constant.
-  - **Bitwise on a non-flags enum.** `Cannot combine values of non-flags enum 'NormalEnum'` for
-    `NormalEnum.First | NormalEnum.Second`.
-  - **Mismatched enum types.** `Operator 'op_PipeOperator' cannot be applied to operands of type 'A' and 'B'` when `&` or `|` mixes two different enum types.
-  - **Cross-enum comparison.** Comparing two different enum types reports
-    `Type mismatch in comparison: 'A' and 'B'`.
-  - **Member not found.** `color.ToString()` fails with `No method named 'ToString' exists in the current context`, and `access.HasFlag(Permissions.Read)` fails with `No method named 'HasFlag' exists in the current context`; neither member exists.
-  - **Ordering comparisons.** `<`, `<=`, `>`, and `>=` are not defined for enums and report
-    `Operator 'op_LessOperator' is not defined for type 'Color'`. Only `==` and `!=` are supported.
-  - **Missing conversion from `int`.** Assigning an `int` to an enum reports
-    `Type mismatch: expected 'Color' but got 'int'`; use a declared constant instead.
-
-## Remarks
-
-  **Storage and widening.** A constant is stored as a signed 64-bit integer. Any enum value is
-  implicitly assignable to `int`, so it can be passed to `int` parameters, stored in `int`
-  variables, and compared with `int` values. There is no implicit conversion from `int` to an enum;
-  use the declared constants. Enums are value types and cannot be `null`; a nullable enum uses
-  `T?`.
-
-  **Automatic values.** A regular enum starts at `0`. Each field without an initializer is one
-  greater than the previous field, and an explicit literal resets the running value, so
-  `A = 5, B, C = 1, D` produces `5, 6, 1, 2`.
-
-  **Flags enums.** `: flags` ignores the sequential rule and assigns `1 << i` by field index. The
-  first member is therefore `1`, not `0`: in `enum AccessLevel : flags { None, Read, Write }`, the
-  values are `1`, `2`, and `4`. A common trap is using a `None` member as a zero mask: under
-  `: flags` every member is non-zero, and a `None` member is just the first flag.
-
-  **No `HasFlag`.** Test a flag by masking and comparing, for example
-  `(flags & Permissions.Read) == Permissions.Read`.
-
-  **No `ToString` and no `IPrintable`.** Enums do not implement `IPrintable` and expose no
-  conversion member. `println(color)` resolves to the `int` overload through implicit widening and
-  prints the underlying integer, not the constant name. Write a helper function that compares the
-  value against each constant and returns a `string` when you need the name.
-
-  **Bitwise rules.** `&` and `|` (and their keyword spellings `and` and `or`) are the only
-  bitwise operators with an enum-specific path, and they require a `flags` enum plus identical
-  operand types. There is no `~` complement operator, and `&=` / `|=` are not lexed, so a combined
-  value is built with an explicit assignment: `access = access | Permissions.Write;`. To drop a
-  flag, AND the value with a combination of the flags you want to keep.
-
-  **Shorthand constants.** When the expected type at a position is an enum, an unqualified
-  identifier there is resolved against that enum. This is why `Permissions.Read | Write` works, and
-  it also applies to variable initializers, assignments, arguments, and return values. The
-  shorthand does not apply where no expected type is known; write `Permissions.Write` in full
-  there.
-
-  **Comparison.** Values of the same enum type compare with `==` and `!=`, by underlying integer.
-  Because enum values widen to `int`, an enum value can also be compared with a plain `int` value. The
-  relational operators `<`, `<=`, `>`, and `>=` are not defined for enums.
-
-  **No arithmetic.** Enums are not numeric operands, so `-`, `*`, `/`, `%`, and `^` reject them.
-  Convert with `as int` first if you need arithmetic.
-
-## Examples
-
-  ### Explicit values and sequence continuation
+An initializer sets the running value, and the next field without an initializer continues from it. An initializer must be a single non-negative integer literal; expressions, casts, negative literals, and named constants are rejected with `Enum field initializer must be a constant integer literal`.
 
 ```csharp
 using stdio;
@@ -152,14 +69,23 @@ enum HttpStatus
 
 func Main() -> void
 {
-    println(HttpStatus.Ok as int);         // 200
-    println(HttpStatus.Created as int);    // 201
-    println(HttpStatus.BadRequest as int); // 400
-    println(HttpStatus.NotFound as int);   // 401
+    println(HttpStatus.Ok as int);
+    println(HttpStatus.Created as int);
+    println(HttpStatus.BadRequest as int);
+    println(HttpStatus.NotFound as int);
 }
 ```
 
-  ### Enum to `int`
+```text
+200
+201
+400
+401
+```
+
+## Converting and comparing
+
+An enum value is implicitly assignable to `int`, so it can be stored in an `int` variable, passed to an `int` parameter, and compared with an `int`. The explicit form is `value as int`. There is no implicit conversion from `int` to an enum; use a declared constant. Enums support `==` and `!=` only, and the relational operators are not defined.
 
 ```csharp
 using stdio;
@@ -175,18 +101,29 @@ func Main() -> void
 {
     color: Color = Color.Blue;
 
-    widened: int = color;         // implicit widening
-    println(widened);             // 2
+    widened: int = color;
+    println(widened);
 
     explicit: int = color as int;
-    println(explicit);            // 2
+    println(explicit);
 
-    println(color == Color.Blue); // true
-    println(color == 2);          // true
+    println(color == Color.Blue);
+    println(color == 2);
 }
 ```
 
-  ### Printing a name with a helper
+```text
+2
+2
+true
+true
+```
+
+Enums are value types and cannot be `null`; a nullable enum uses `Color?`.
+
+## Printing enum values
+
+Every enum implements `IPrintable` and has a `ToString()` member. Printing a value writes the declared constant name when the integer matches one; otherwise it writes the integer. A flags enum first looks for an exact constant, then joins the matching flags with ` | ` in declaration order and appends any unnamed bits as a decimal number. A value of `0` prints as `0`.
 
 ```csharp
 using stdio;
@@ -198,30 +135,56 @@ enum Color
     Blue
 }
 
-func color_name(color: Color) -> string
+enum Perm : flags
 {
-    if color == Color.Red
-    {
-        return "Red";
-    }
-    else if color == Color.Green
-    {
-        return "Green";
-    }
+    None,
+    Read,
+    Write,
+    Exec
+}
 
-    return "Blue";
+func PrintViaInterface(value: IPrintable) -> void
+{
+    println(value.ToString());
 }
 
 func Main() -> void
 {
     color: Color = Color.Green;
+    println(color);
+    println(color.ToString());
+    println(10 as Color);
 
-    println(color);           // 1 — the underlying integer
-    println(color_name(color)); // Green
+    access: Perm = Perm.Read | Perm.Write;
+    println(access);
+    println(access.ToString());
+    println(5 as Perm);
+    println(12 as Perm);
+    println(0 as Perm);
+
+    PrintViaInterface(access);
 }
 ```
 
-  ### Flags: combine, mask, and test
+```text
+Green
+Green
+10
+Read | Write
+Read | Write
+None | Write
+Write | Exec
+0
+Read | Write
+```
+
+## Flags enums
+
+`: flags` ignores the sequential rule and assigns `1 << i` by field index, so the first member is `1`, not `0`. Initializers are rejected in a flags enum. `&`, `|`, `^`, `-`, and the keyword spellings of `&` and `|` are accepted only between two values of the same flags enum. A combined value is built with an explicit assignment.
+
+<Info>
+A common trap is using a `None` member as a zero mask. Under `: flags` every member is non-zero, and `None` is just the first flag.
+</Info>
 
 ```csharp
 using stdio;
@@ -237,21 +200,26 @@ func Main() -> void
 {
     access: Permissions = Permissions.Read | Permissions.Write;
 
-    println(access as int);                    // 3
-    println((access & Read) == Read);          // true
-    println((access & Execute) == Execute);    // false
+    println(access as int);
+    println((access & Read) == Read);
+    println((access & Execute) == Execute);
 
     full: Permissions = Permissions.Read | Write | Execute;
-    println(full as int);                      // 7
+    println(full as int);
 
-    // Remove Write by keeping the remaining flags.
     keep: Permissions = Read | Execute;
     without_write: Permissions = full & keep;
-    println(without_write as int);             // 5
+    println(without_write as int);
 }
 ```
 
-  ### The first flags member is one
+```text
+3
+true
+false
+7
+5
+```
 
 ```csharp
 using stdio;
@@ -265,13 +233,63 @@ enum AccessLevel : flags
 
 func Main() -> void
 {
-    println(AccessLevel.None as int);  // 1, not 0
-    println(AccessLevel.Read as int);  // 2
-    println(AccessLevel.Write as int); // 4
+    println(AccessLevel.None as int);
+    println(AccessLevel.Read as int);
+    println(AccessLevel.Write as int);
 }
 ```
 
-  ### Nullable enums
+```text
+1
+2
+4
+```
+
+When the expected type at a position is an enum, a bare constant name is resolved against that enum. This is why `Permissions.Read | Write`, `access & Read`, `access ^ Read`, and `access - Write` work. The shorthand also applies in a variable initializer, an assignment right-hand side, an argument, and a return value. Where no expected type is known, write `Permissions.Write` in full.
+
+## Testing and removing flags
+
+`access ^ flag` returns a `bool` that is true when every bit of the right operand is set in the left. `access - flag` returns the same enum type with those bits cleared. Both accept a single flag or a combination, and both require the same flags enum on each side.
+
+```csharp
+using stdio;
+
+enum Permissions : flags
+{
+    Read,
+    Write,
+    Execute
+}
+
+func Main() -> void
+{
+    access: Permissions = Permissions.Read | Permissions.Write;
+
+    println(access ^ Read);
+    println(access ^ Execute);
+    println(access ^ (Read | Write));
+
+    remaining: Permissions = access - Write;
+    println(remaining as int);
+
+    cleared: Permissions = remaining - Read;
+    println(cleared as int);
+}
+```
+
+```text
+true
+false
+true
+1
+0
+```
+
+`^` and `-` reject non-flags enums, a mix of two different enum types, and a non-enum operand.
+
+## Nullable enums
+
+An enum value can be wrapped in `T?` and unwrapped with `??` or a null check.
 
 ```csharp
 using stdio;
@@ -285,9 +303,9 @@ enum Color
 
 func Main() -> void
 {
-    maybe: Color? = nil;
+    maybe: Color? = null;
 
-    if (maybe == nil)
+    if (maybe == null)
     {
         println("no color");
     }
@@ -295,22 +313,37 @@ func Main() -> void
     maybe = Color.Red;
 
     resolved: Color = maybe ?? Color.Red;
-    println(resolved as int);   // 0
+    println(resolved as int);
 }
 ```
 
+```text
+no color
+0
+```
+
+## Common errors
+
+| Diagnostic | Cause |
+| --- | --- |
+| `Enums can only be declared inside Namespace` | an enum nested in a struct or interface |
+| `Enums cannot declare generic type parameters` | an enum with `<T>` |
+| `Flags enum fields cannot have initializers.` | `enum P : flags { A = 1 }` |
+| `Enum field initializer must be a constant integer literal` | `A = 1 + 1`, `A = -1`, a cast, or another constant |
+| `Cannot combine values of non-flags enum 'NormalEnum'` | `NormalEnum.First \| NormalEnum.Second` |
+| `Operator '^' requires a flags enum, but 'NormalEnum' is not a flags enum` | `NormalEnum.First ^ Second` |
+| `Operator '-' requires a flags enum, but 'NormalEnum' is not a flags enum` | `NormalEnum.First - Second` |
+| `Operator 'op_PipeOperator' cannot be applied to operands of type 'A' and 'B'` | mixing two different enum types with `&` or `\|` |
+| `Operator '^' cannot be applied to operands of type 'A' and 'B'` | mixing enum types or a non-enum operand with `^` |
+| `Operator '-' cannot be applied to operands of type 'A' and 'B'` | mixing enum types or a non-enum operand with `-` |
+| `Operator 'op_EqualsOperator' cannot be applied to operands of type 'A' and 'B'` | comparing two different enum types |
+| `Operator 'op_LessOperator' is not defined for type 'Color'` | using `<`, `<=`, `>`, or `>=` on enums |
+| `Cannot assign value of type 'int' to variable 'x' of type 'Color'` | assigning an `int` to an enum without a declared constant |
+
 ## See also
 
-  - [Operators](/syntax/fundamentals/operators): precedence and the bitwise operator rules.
-  - [Primitive Types](/syntax/fundamentals/primitive-types): `int` and the numeric primitives.
-  - [Nullability](/syntax/fundamentals/nullability): `T?`, `nil`, and flow-sensitive checks.
-  - [Conditionals](/syntax/control-flow/conditionals): `if` statements and `if` expressions.
-  - [Strings and Interpolation](/syntax/fundamentals/strings-and-interpolation): building names for display.
-
-## Source
-
-  - Enum collection and value assignment: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
-  - Enum grammar and underlying-type parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
-  - Enum bitwise and comparison rules: [`ShardScript/src/semantic/ExpressionBinder_Binary.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Binary.cpp)
-  - Enum-to-`int` widening: [`ShardScript/src/semantic/SemanticModel.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SemanticModel.cpp)
-  - Enum and `int` cast analysis: [`ShardScript/src/semantic/ExpressionBinder_Types.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Types.cpp)
+- [Operators](/syntax/fundamentals/operators): precedence and the bitwise operator rules.
+- [Primitive Types](/syntax/fundamentals/primitive-types): `int` and the numeric primitives.
+- [Nullability](/syntax/fundamentals/nullability): `T?`, `null`, and flow-sensitive checks.
+- [Conditionals](/syntax/control-flow/conditionals): `if` statements and `if` expressions.
+- [Strings and Interpolation](/syntax/fundamentals/strings-and-interpolation): building names for display.

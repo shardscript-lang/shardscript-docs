@@ -9,7 +9,7 @@ description: Registers a ShardScript constructor from a native C++ library with 
 
 ## Syntax
 
-A constructor is created through its owning struct. There is no constructor builder constructor that takes a name, no `linking` argument, and no type parameters of its own.
+A constructor is created through its owning struct, takes no name or `linking` argument, and has no type parameters of its own.
 
 ```cpp
 SymbolBuilder<ConstructorSymbol> SymbolBuilder<StructSymbol>::add_constructor(SymbolAccesibility access = ACS_PUBLIC);
@@ -211,7 +211,7 @@ func TryCreateRange(low: int, high: int) -> Range?
     catch ex: IThrowable
     {
         println(ex.message);
-        return nil;
+        return null;
     }
 }
 ```

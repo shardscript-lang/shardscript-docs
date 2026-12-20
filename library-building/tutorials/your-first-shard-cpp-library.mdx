@@ -25,9 +25,7 @@ the symbol registration) is at fault.
   [functions](/syntax/functional/functions-and-delegates).
 
 <Info>
-ShardScript 0.7.0 is the version this tutorial targets. Older documentation describes an
-`ObjectInstance* Callback(const CallState&)` contract and a PascalCase `SymbolBuilder` API; neither
-exists any more.
+ShardScript 0.7.0 is the version this tutorial targets.
 </Info>
 
 ## Scenario
@@ -89,8 +87,7 @@ the same rules:
 
 - **The call state is the only channel.** `state.get_integer_argument(0)` reads argument slot `0` as
   an `int`, and `state.set_return_integer(...)` writes the result into the caller's return
-  destination. There is no return-by-pointer contract and no garbage-collector handle to hand back
-  for a scalar.
+  destination.
 - **Argument 0 is the receiver for instance members.** For an instance method, a constructor, a
   property accessor or an indexer, slot `0` holds `this`. Static methods have no receiver slot, so
   their first parameter is slot `0`.
@@ -147,8 +144,8 @@ enums, but it registers the wrong thing and fails later at script compile time.
 Facts behind the registration block:
 
 - **Primitives come from the symbol table, not from string names.** `table.get_integer_primitive()`
-  returns the `int` symbol. There are no `TYPE_INT`, `TYPE_DOUBLE` or `TYPE_*` constants any more;
-  the table also offers `get_void_primitive`, `get_boolean_primitive`, `get_float_primitive`,
+  returns the `int` symbol. The table also offers `get_void_primitive`, `get_boolean_primitive`,
+  `get_float_primitive`,
   `get_char_primitive`, `get_string_primitive`, `get_byte_primitive`, `get_nint_primitive` and
   `get_array_primitive`.
 - **The namespace is the library's script-side surface.** `SymbolBuilder<NamespaceSymbol>(context, L"mylibrary")`

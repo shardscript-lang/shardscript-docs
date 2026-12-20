@@ -50,7 +50,7 @@ The declaration forms are:
 - **Access:** `.`
 
 <Info>
-`and` and `or` are overloadable keywords; `&&` and `||` are not lexed at all. The single-character `|` and `&` operators are overloadable, but they are not short-circuiting and do not apply to `bool` operands. `|=` and `&=` are not overloadable, `=` is plain assignment, and `++`/`--` resolve to the built-in increment and decrement rather than an operator method.
+`and` and `or` are overloadable keywords. The single-character `|` and `&` operators are overloadable, but they are not short-circuiting and do not apply to `bool` operands. `=` is plain assignment, and `++`/`--` resolve to the built-in increment and decrement rather than an operator method.
 </Info>
 
 ## Parameters / Arguments
@@ -101,7 +101,7 @@ Parameter types are matched against the operand types by exact type equality, so
 
 **Indexers are not operators.** The `[ ]` access form is not part of the overloadable token set. It is provided by indexer members such as `Name[index: int] -> T { get; set; }`, which are resolved separately from operators. See [Fields and Properties](/syntax/object-oriented/fields-and-properties).
 
-**`nil` and lifted operators.** For nullable operands, lifted built-in operators and nullable comparison rules are applied before user overloads; an overload whose parameter types are non-nullable is only selected for non-null operands.
+**`null` and lifted operators.** For nullable operands, lifted built-in operators and nullable comparison rules are applied before user overloads; an overload whose parameter types are non-nullable is only selected for non-null operands.
 
 ## Examples
 
@@ -334,13 +334,3 @@ Declaring `operator +` does not provide `operator +=`, and the reverse is also t
 - [Extension Methods](/syntax/object-oriented/extension-methods): the other form of compile-time sugar over static functions.
 - [Operators](/syntax/fundamentals/operators): the built-in behavior of every operator token.
 - [Generics](/syntax/object-oriented/generics): declaring overloads on generic structs.
-
-## Source
-
-- Overloadable token set: [`ShardScript/src/lexical/SyntaxFacts.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/lexical/SyntaxFacts.cpp)
-- Operator declaration parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
-- Declaration rules, access-operator restrictions: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
-- Binary and unary overload resolution: [`ShardScript/src/semantic/ExpressionBinder_Binary.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Binary.cpp)
-- Conversion-operator search and cast binding: [`ShardScript/src/semantic/ExpressionBinder_Types.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Types.cpp)
-- Access-operator and indexer lookup: [`ShardScript/src/semantic/ExpressionBinder_MemberAccess.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_MemberAccess.cpp)
-- Operator call emission: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp)

@@ -25,7 +25,7 @@ A lambda expression creates an anonymous function value. It is written with pipe
 | `\|name: Type\|` | A parameter with an explicit type. |
 | `\|name\|` | A parameter whose type is taken from the target delegate type. |
 
-A lambda has no `-> ReturnType` form, and there is no `lambda` keyword. Both `=>` and `{ }` bodies are complete lambdas; the parser accepts one or the other and reports `Expected '=>' or '{' after lambda parameters` when neither follows the parameter list.
+Both `=>` and `{ }` bodies are complete lambdas; the parser accepts one or the other and reports `Expected '=>' or '{' after lambda parameters` when neither follows the parameter list.
 
 The parameters of a lambda are separated by commas, and the list is closed by another pipe character: `|left: int, right: int|`. The return type is not written on the lambda; the compiler infers it from the body, then uses it as the return type of the delegate the lambda is bound to.
 
@@ -63,12 +63,12 @@ Because the return type is inferred from the body, a lambda can be bound to any 
 | The lambda captures `this` or an instance member of an enclosing object | Compile error: capturing instance members is not supported yet. Capture a local value instead. |
 | The lambda is written in generic code whose signature or captures involve a type parameter | Compile error: lambdas whose signature or captures use a type parameter are not supported yet. |
 | The lambda is invoked without `try` and without an enclosing `try` / `catch` | Compile error: `Delegate call may throw an exception; handle it with 'try/catch' or propagate with 'try'`. A delegate invocation can call any matching function, so the compiler treats it as potentially throwing. |
-| A lambda value held in a nullable delegate is invoked while `nil` | Runtime `NullReferenceException`. |
-| `async` is written before a lambda | Parse error. Lambdas cannot be asynchronous; there is no async lambda form and no `ValueTask<T>`. |
+| A lambda value held in a nullable delegate is invoked while `null` | Runtime `NullReferenceException`. |
+| `async` is written before a lambda | Parse error. Lambdas cannot be asynchronous. |
 
 ## Remarks
 
-**No `lambda` keyword, no inline delegate type.** The syntactic form is the pipe-delimited parameter list followed by `=>` or `{ }`. There is no `lambda (x: int) -> int { ... }` form, and a lambda cannot be given an inline delegate type such as `delegate int(int)`. A lambda is bound to a named delegate type, declared with `delegate`; see [Functions and Delegates](/syntax/functional/functions-and-delegates).
+**Lambda syntax.** The syntactic form is the pipe-delimited parameter list followed by `=>` or `{ }`. A lambda is bound to a named delegate type, declared with `delegate`; see [Functions and Delegates](/syntax/functional/functions-and-delegates).
 
 **A lambda holds its own copy of the outer values it uses.** When a lambda expression is evaluated, each outer local or parameter it refers to is copied into the new delegate value. Scalars are copied outright, and struct instances, arrays, interfaces, and other delegates are copied as references to the same object, so changes made through them are shared. Because the copy happens when the lambda is created, assigning to the enclosing local afterwards does not change what the lambda sees. Writing to a captured scalar inside the lambda body updates the lambda's own copy rather than the enclosing local, so the enclosing variable keeps its value and the lambda keeps the new value for later invocations. See [Closures](/syntax/functional/closures) for the full capture rules.
 
@@ -81,7 +81,7 @@ scaled: IntFunc = |value: int| => value * saved;
 
 Type parameters cannot appear in a lambda's parameters, return type, or captured values, so lambdas inside generic functions are limited to concrete types.
 
-**There is no async lambda.** Lambdas cannot be marked `async`, and there is no `ValueTask<T>`. Use an `async func` and wrap it in a lambda when you need a callable that starts asynchronous work; see [Async Functions](/syntax/async/async-functions).
+**Async work.** A lambda is synchronous. Use an `async func` and wrap it in a lambda when you need a callable that starts asynchronous work; see [Async Functions](/syntax/async/async-functions).
 
 **Invocation.** Invoke a lambda by invoking the delegate that holds it, with the ordinary call syntax `holder(args)`. Wrap the call in the `try` prefix operator, because the compiler cannot know which function a delegate holds and must assume the call may throw. The enclosing function then becomes a potentially throwing function, so its callers also need `try` or a `catch`.
 
@@ -257,10 +257,3 @@ Omitting the target type as well, as in `holder := |value| => value * 2;`, fails
 - [Exceptions](/syntax/control-flow/exceptions): the `try` prefix operator and the effect rules behind it.
 - [Arrays](/syntax/fundamentals/arrays) and [Loops](/syntax/control-flow/loops): the containers and iteration form used in the examples.
 - [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks): asynchronous work, which is expressed with `async func`; lambdas cannot be asynchronous.
-
-## Source
-
-- Lambda syntax: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
-- Parameter and return-type inference: [`ShardScript/src/semantic/ExpressionBinder_Lambdas.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Lambdas.cpp)
-- Capture collection: [`ShardScript/src/pragmatic/PlacementAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PlacementAnalyzer.cpp)
-- Lambda values and invocation: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp) and [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)

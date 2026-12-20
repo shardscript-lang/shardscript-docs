@@ -36,10 +36,10 @@ area: float = Math.PI * Math.Pow(radius, 2.0);
 reached through the type name.
 
 <Info>
-ShardScript has exactly one floating-point type, `float`. There is no `double` in the language and
-there is no `TYPE_DOUBLE` symbol constant. For historical reasons the native wire representation in
-C++ is a 64-bit `double`, which is why `FuncCallState::get_float_argument` returns a `double` and
-`set_return_float` accepts one. ShardScript's `float` does not appear as a C++ type name.
+ShardScript has exactly one floating-point type, `float`. For historical reasons the native wire
+representation in C++ is a 64-bit `double`, which is why `FuncCallState::get_float_argument` returns
+a `double` and `set_return_float` accepts one. ShardScript's `float` does not appear as a C++ type
+name.
 </Info>
 
 ## Step-by-Step Instructions
@@ -131,10 +131,9 @@ A struct registered with `LINK_STATIC` is a static type: it cannot be instantiat
 is reached through the type name.
 
 <Warning>
-`StandardTypes` still contains entries left over from v0.6 (`IAsyncState*`, `IAwaitable*`,
-`ValueTask*`, and others) that are not populated and return `nullptr`. Use only the live ones, such
-as `IPrintable`, `IDisposable`, `IThrowable`, `IEnumerable`, `IIndexable`, `IComparable`,
-`IHashable`, `Task` and `RuntimeException`.
+`StandardTypes` contains some entries that are not populated and return `nullptr`. Use only the
+live ones, such as `IPrintable`, `IDisposable`, `IThrowable`, `IEnumerable`, `IIndexable`,
+`IComparable`, `IHashable`, `Task` and `RuntimeException`.
 </Warning>
 
 <Info>

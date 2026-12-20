@@ -313,10 +313,6 @@ Calling a `DelegateRef` has two shapes:
 
 `FuncCallState` also exposes the async primitives a synchronous native handler drives managed async work through: `launch_async(method, args)` starts managed async work and returns its task, `await(task)` blocks for it and returns its result, `is_task_completed(task)` polls it, and `complete` / `fail` settle an externally created task. These are the synchronous-facing half of the async API; the dedicated asynchronous handler state is documented in [AsyncFuncCallState](/library-building/reference/async-func-call-state).
 
-### Relationship to deleted v0.6 types
-
-`CallState`, `ObjectRef`, `shard::runtime_exception`, `NativeHelpers.hpp`, and `NativeAsync.hpp` no longer exist. Their replacements are `FuncCallState` / `AsyncFuncCallState`, `ObjectInstance` by value, `throw_runtime` / `propagate`, the `get_arguments` / typed-getter / `wrap_native` helpers, and the async methods above.
-
 ## Examples
 
 ### A handler using typed getters and a nested call

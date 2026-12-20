@@ -51,7 +51,7 @@ whatever type the caller's receiver is.
 | --- | --- | --- |
 | `GrowList<T>` (constructor) | `new()` | Empty list with no backing storage. |
 | `GrowList<T>` (constructor) | `new(capacity: int)` | Pre-allocates room for `capacity` elements. |
-| Field | `items: T[]` (private) | Backing array; `nil` until the first `add`. |
+| Field | `items: T[]` (private) | Backing array; `null` until the first `add`. |
 | Field | `size: int` (private) | Number of live elements. |
 | Property | `Count -> int { get; }` | Element count. The name is fixed by the engine. |
 | Indexer | `this[index: int] -> T { get; set; }` | Reads or replaces one element. |
@@ -187,7 +187,7 @@ Points worth keeping in mind before the members are added:
 
 ### 4. Read the concrete element type from the receiver
 
-This is the part that has no v0.6 equivalent. The engine resolves a call to a native generic member to
+The engine resolves a call to a native generic member to
 the open declaration, so `state.get_frame()->get_method()` inside a callback carries *type
 parameters*, not type arguments. The concrete type is a property of the value, not of the frame.
 

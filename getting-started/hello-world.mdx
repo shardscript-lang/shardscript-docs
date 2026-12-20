@@ -30,7 +30,7 @@ func Main() -> void
 
 Three things make this program work:
 
-- `using stdio;` brings the `stdio` namespace into scope. `stdio` is embedded in the interpreter rather than shipped as a library file, and it declares exactly four function names: `print`, `println`, `parse_int`, and `sum`. `print` and `println` are overloaded for `int`, `float`, `bool`, `string`, and `IPrintable`, plus nullable overloads for `int?`, `float?`, `bool?`, `string?`, `IPrintable?`, `char?`, `byte?`, and `nint?`.
+- `using stdio;` brings the `stdio` namespace into scope. `stdio` is embedded in the interpreter rather than shipped as a library file. It provides `print` and `println` (plus `eprint` and `eprintln` for standard error), overloaded for `bool`, `int`, `float`, `char`, `byte`, `nint`, `string`, and `IPrintable`, plus nullable variants of each; `println()` and `eprintln()` also accept no argument and write a newline. It also provides `input` (returning `string`) and `input_or_null` (returning `string?`), each with a no-argument and a `prompt: string` overload, `read_char` (returning `char?`), `flush`, and `clear`.
 - `func Main() -> void` is the entry point. The compiler looks for a function named `Main` that is static, takes no parameters, and is not marked `async`. A function declared at file scope is static by default, so no `static` keyword is required. `public` is permitted but not needed, and the return type is not part of the check; `-> void` is the convention, and the interpreter discards whatever the entry point returns.
 - `{ }` is mandatory around every function body and every block. A braceless body is not accepted.
 
@@ -68,14 +68,24 @@ Every parameter needs an explicit type, every function needs an explicit return 
 
 ### 4. Handle a value that may be missing
 
-`parse_int` converts text to a number. Text that is not a valid base-10 integer produces a missing value instead of an error, so its result type is `int?`, a nullable `int`.
+`lookup` returns `int?`, a nullable `int`: a recognized key produces a value, and any other key produces `null`.
 
 ```csharp
 using stdio;
 
+func lookup(text: string) -> int?
+{
+    if text == "21"
+    {
+        return 21;
+    }
+
+    return null;
+}
+
 func doubling(text: string) -> int?
 {
-    parsed: int? = parse_int(text);
+    parsed: int? = lookup(text);
 
     if parsed == null
     {
@@ -103,9 +113,10 @@ Points to notice:
 - `if parsed == null` needs no parentheses, but the braces are required.
 - The check narrows the type: after the early `return`, the compiler knows `parsed` holds an `int`, so it can be assigned to a non-nullable `int`.
 - `??` supplies a fallback for a nullable value, which is why `println` receives a plain `int` here.
+- `return null;` takes its type from the declared return type `int?`. The explicit form `null(int)` states the same type directly.
 
 <Warning>
-Version 0.7 has no console input function. The host-embedded `stdio` namespace has no `input` and nothing else that reads from the keyboard, so interactive prompts are not part of the language surface. Programs work with literals, values produced by their own code, or values returned by a native library that you build or load.
+The host-embedded `stdio` namespace provides the output, input, and console helpers listed in step 1. Programs work with literals, values produced by their own code, or values returned by a native library that you build or load.
 </Warning>
 
 ## Expected Output

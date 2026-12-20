@@ -5,7 +5,7 @@ description: Declare ShardScript v0.7.0 structs, the language's only user-define
 
 ## Summary
 
-A `struct` is the only user-defined type in ShardScript. It groups fields, properties, indexers, methods, constructors, operators, and an optional `drop` finalizer under one name, and it has reference semantics: a variable of a struct type holds a reference to an instance, so two variables can name the same object. A struct may implement interfaces, and nothing else. There is no `class` keyword, no struct inheritance, and no `base`, `virtual`, or `override`.
+A `struct` is the only user-defined type in ShardScript. It groups fields, properties, indexers, methods, constructors, operators, and an optional `drop` finalizer under one name, and it has reference semantics: a variable of a struct type holds a reference to an instance, so two variables can name the same object. A struct may implement interfaces.
 
 The remaining type declarations are `interface`, `enum`, and `delegate`.
 
@@ -83,9 +83,7 @@ A struct declaration does not evaluate to a value. Constructing an instance, `ne
 
 ## Exceptions / Errors
 
-- **`class` instead of `struct`.** `class` is not a keyword in the grammar; a declaration that starts with it reports `Expected member declaration` at the keyword and again at the name, and the rest of the declaration is not parsed as a type.
-- **`init` instead of `new`.** Constructors are declared with `new`; `init(...)` reports `Expected member declaration`.
-- **Inheritance.** Listing a struct after the colon reports `Base type must be an interface`.
+- **Non-interface base type.** Listing a type other than an interface after the colon reports `Base type must be an interface`.
 - **Unimplemented interface member.** A struct that implements an interface but omits a member reports `Type 'Square' does not implement member 'Name' of interface 'IShape'`.
 - **Instance member in a static struct.** Reports `Cannot declare a non static Field in static Type`, with `Property`, `Indexator`, or `Method` in place of `Field` for the other member kinds.
 - **Instance member through the type name.** Reading `Box.Value` where `Value` is an instance field reports `Cannot access instance field 'Box.Value' from type context`; instance properties report `Cannot access instance property 'Prop' from type context`.
@@ -100,7 +98,7 @@ A struct declaration does not evaluate to a value. Constructing an instance, `ne
 
 **Heap allocation is invisible.** Constructing an instance is not guaranteed to allocate on the garbage-collected heap: when an instance cannot escape the function that creates it, the runtime may avoid a heap allocation without telling you. This is purely an optimization and invisible in the language. Every struct value still behaves as a reference, and there is no value-versus-reference split in the type system. For how the compiler and runtime handle this, see [Compiler Pipeline](/implementation-details/compiler-pipeline).
 
-**Interfaces only.** A struct cannot derive from another struct, so there is no `base` call, no `virtual`, `override`, `abstract`, `sealed`, or `partial`. An interface declares method, property, and indexer contracts, and a struct lists the interfaces it implements in its base list. A call through an interface reference runs the implementing struct's member for the receiver's concrete type. See [Interfaces](/syntax/object-oriented/interfaces).
+**Interfaces only.** A struct's base list holds interfaces only. An interface declares method, property, and indexer contracts, and a struct lists the interfaces it implements in its base list. A call through an interface reference runs the implementing struct's member for the receiver's concrete type. See [Interfaces](/syntax/object-oriented/interfaces).
 
 **Constructors.** Construction uses `new(...)` with a block body or an expression body (`public new(x: int) => this.X = x;`). The compiler synthesizes a parameterless constructor only while the struct declares none: once any constructor is written, `new Name()` requires a matching overload. Instance field initializers run before the constructor body, in declaration order. See [Constructors](/syntax/object-oriented/constructors).
 
@@ -113,10 +111,6 @@ A struct declaration does not evaluate to a value. Constructing an instance, `ne
 **Weak fields and finalizers.** A field may be marked `weak`, which keeps the field from holding its target alive so a cycle closed through it can be reclaimed by the collector; see [Drop and Weak](/syntax/resource-management/drop-and-weak). A `drop` member declares a finalizer: it runs when a variable that holds the value goes out of scope or is reassigned, and when the collector reclaims an instance that lives on the heap.
 
 **Generics.** A struct may declare type parameters and constrain them with `where`, written before the interface list: `struct Pair<T> where T : IComparable<T>`. Construction spells the arguments (`new Pair<int>(3, 9)`). See [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints).
-
-<Info>
-There is no `class`, no `object`, and no `any` type. When migrating C# code, every `class` becomes a `struct`, `init` becomes `new`, `double` becomes `float`, and inherited members move into the struct or into an interface.
-</Info>
 
 ## Examples
 
@@ -314,16 +308,3 @@ func Main() -> void
 - [Operator Overloading](/syntax/object-oriented/operator-overloading): operators as static members.
 - [Garbage Collection](/syntax/resource-management/garbage-collection) and [Drop and Weak](/syntax/resource-management/drop-and-weak): reclamation, `weak` fields and `drop` finalizers.
 - [Compiler Pipeline](/implementation-details/compiler-pipeline): how compilation and automatic placement work in practice.
-
-## Source
-
-- Struct declaration parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
-- Struct syntax node: [`ShardScript/include/shard/parsing/nodes/members/StructDeclarationSyntax.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/parsing/nodes/members/StructDeclarationSyntax.hpp)
-- Struct symbol: [`ShardScript/include/shard/semantic/symbols/StructSymbol.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/semantic/symbols/StructSymbol.hpp)
-- Type and interface binding: [`ShardScript/src/semantic/TypeBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/TypeBinder.cpp)
-- Member collection and static-type rules: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
-- Symbol creation and modifier recording: [`ShardScript/src/semantic/SymbolFactory.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SymbolFactory.cpp)
-- Object creation and field initializers: [`ShardScript/src/compilation/ByteCodeEmitter.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter.cpp)
-- Placement verdicts: [`ShardScript/include/shard/pragmatic/PlacementVerdict.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/pragmatic/PlacementVerdict.hpp)
-- Placement analysis: [`ShardScript/include/shard/pragmatic/PlacementAnalyzer.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/pragmatic/PlacementAnalyzer.hpp)
-- Interface slot assignment: [`ShardScript/src/pragmatic/PragmaticAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PragmaticAnalyzer.cpp)

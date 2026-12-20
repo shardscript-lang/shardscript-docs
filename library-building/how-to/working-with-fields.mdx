@@ -3,7 +3,7 @@ title: Working with Fields
 description: Register fields on a v0.7 native struct and read or write them from handlers using the receiver's 0-based slot numbers.
 ---
 
-A native handler reaches a field through the receiver it was called on, and the key it uses is a 0-based slot number. v0.7 removed `FieldSymbol::SlotIndex`, the collector's static-field helpers, and the fluent `.AddGetter().SetCallback(...).AddSetter()` chain. This guide covers the replacement: a slot enum that must match your registration order, `state.field(slot)`, `FieldView`, and a property registered as two separate accessors.
+A native handler reaches a field through the receiver it was called on, and the key it uses is a 0-based slot number. This guide covers a slot enum that must match your registration order, `state.field(slot)`, `FieldView`, and a property registered as two separate accessors.
 
 ## Prerequisites
 
@@ -132,7 +132,7 @@ v0.7 has no `Collector.GetStaticField` or `SetStaticField`. Static field storage
 
 **7. Store native handles in a private `nint` field.**
 
-`nint` is a plain `std::uintptr_t` scalar in v0.7. There is no boxed handle object, no `isTransient` flag, and nothing for the collector to free: the field holds the value, and ownership of whatever it points at stays with your library.
+`nint` is a plain `std::uintptr_t` scalar: the field holds the value, and ownership of whatever it points at stays with your library.
 
 ```cpp
 state.field(HandleSlot).write_as<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(&s_device));
@@ -283,8 +283,6 @@ Run the program with `--gc-stress` while developing. Each allocation in a handle
 - **`state.field(...)` faults or reads nonsense in a static method.** `state.field` addresses the receiver, and a `LINK_STATIC` method has none. Pass the instance as an argument and use `get_field` on it.
 - **A stored string field dangles later.** `read_as<std::wstring_view>` points into the field's string object. Copy into a `std::wstring` if the view has to survive a store, a call, or any allocation.
 - **A reference write is collected under the object.** Direct `set_field` writes work, but `state.store_field` is the call that mints the claim the collector tracks for a receiver field. Prefer it for references.
-- **`FieldSymbol::SlotIndex` does not compile.** It was removed in v0.7. Use the `std::uint32_t` slot enum, or call `get_field(FieldSymbol*)` and let the runtime resolve the ordinal.
-- **`Collector.GetStaticField` / `SetStaticField` do not compile.** They were removed with the old `CallState`/`Collector` surface. Keep shared state in a C++ static or pass it explicitly.
 - **The property registration chain does not compile.** `set_callback` returns an `AccessorSymbol` builder. Keep the `SymbolBuilder<PropertySymbol>` in a variable and call `add_getter` and `add_setter` on it separately.
 - **A property has no setter even though one was registered.** The setter was chained onto the getter builder's temporary. See the previous item; both accessors belong to the property builder.
 - **`new Sensor("alpha")` leaves fields uninitialized.** The constructor callback runs with the receiver at argument `0` and parameters from `1`; if the callback is missing, the runtime panics rather than silently doing nothing.

@@ -46,7 +46,7 @@ SHARDLIB_GETMETADATA(lib)
 ```
 
 <Warning>
-The version expression is parsed strictly: `MAJOR.MINOR.PATCH` is required, the operator must touch the number (`>=1.0.0`, not `>= 1.0.0`), and `||` and `+build` metadata are not accepted. A malformed expression is rejected as a whole.
+The version expression is parsed strictly: `MAJOR.MINOR.PATCH` is required and the operator must touch the number (`>=1.0.0`, not `>= 1.0.0`). A malformed expression is rejected as a whole.
 </Warning>
 
 ### 2. Resolve the type and its members through the semantic model
@@ -226,7 +226,7 @@ Expected output:
 - **`find_type_by_name` returns `nullptr`**. The name must match registration exactly, including the namespace: `geometry.Point`, not `Point` or `shard.geometry.Point`. Check the dependency's `lib.Name` and the namespace it registers.
 - **The dependency is loaded but the lookup still fails**. Confirm the `ShardLibDependencyInfo` entry exists and its version expression is valid. Without a declared dependency the loader has no reason to order `shard.geometry` before `shard.render`.
 - **The consumer cannot find `render` at all**. Registration returned early because a symbol was missing. Inspect the dependency's surface rather than adding a lazy fallback: a missing `Length` or `X` is a version mismatch.
-- **Member lookup finds nothing**. There is no `FindMethod` or `FindField` on `StructSymbol`. Iterate `methods`, `fields`, `properties`, `indexators`, `constructors` or `operators`, or call `SemanticModel::find_field_by_name`.
+- **Member lookup finds nothing**. Iterate `methods`, `fields`, `properties`, `indexators`, `constructors` or `operators`, or call `SemanticModel::find_field_by_name`.
 - **A generic type is needed**. Resolve the unconstructed declaration, then build the concrete type with `SymbolTable::find_or_create_generic_type`. Native handlers are not generic instantiations; inspect `ObjectInstance::get_concrete_shape()` for the type arguments of a value.
 - **Access violation when reading a field**. The `FieldSymbol*` must belong to the instance's own type. A symbol declared on another type, even with the same field name, addresses the wrong slot.
 

@@ -48,7 +48,7 @@ Two consequences are worth remembering:
 Because a suspended function keeps its state, locals, parameters and intermediate values all hold their contents across the suspension. Objects still referenced by a suspended function stay alive until it resumes and finishes.
 
 <Info>
-The script-facing `Task` / `Task<T>` values are ordinary values you can store, pass and copy. `Task`, `Task<T>`, `Task.Delay`, `ContinueWith`, `TaskCompletionSource<T>` and `Action` live in the root namespace. There is no `using async;` directive to write.
+The script-facing `Task` / `Task<T>` values are ordinary values you can store, pass and copy. `Task`, `Task<T>`, `Task.Delay`, `ContinueWith`, `TaskCompletionSource<T>` and `Action` live in the root namespace.
 </Info>
 
 ### Await in an async function versus a synchronous function
@@ -186,7 +186,7 @@ func Main() -> void
 - **The same contract applies to native libraries.** A native async method registered as an `AsyncFuncHandler` receives an `AsyncFuncCallState`. It either settles the call inline with `complete(...)` / `fail(...)`, or calls `defer()` to take an `AsyncToken` for its own I/O or worker, completing or failing that token when it is done. A deferred method that neither completes nor defers is failed with `Native async method returned without completing or deferring its task`. Whatever thread the library uses internally, the resumed ShardScript code runs on the program's own async thread.
 
 <Note>
-The framework libraries (collections, streams, `linq`, `mathlib`, filesystem and HTTP) are not documented yet, and the `stdlib/` pages have been unpublished. Examples here use only language-level async plus the host-embedded `stdio` namespace (`print`, `println`, `parse_int`, `sum`).
+The framework libraries (collections, streams, `linq`, `mathlib`, filesystem and HTTP) are not documented yet, and the `stdlib/` pages have been unpublished. Examples here use only language-level async plus the host-embedded `stdio` namespace (for example `print` and `println`).
 </Note>
 
 ## When to use / When not to use
@@ -200,10 +200,10 @@ Use the async model when:
 
 Do not use it when:
 
-- the work is **CPU-bound**. A long computation inside a function starves everything else, and there is no script-level thread pool, no `RunOnThreadPool`, and no parallel execution of managed code;
-- you expect **cancellation**. There is no `CancellationToken` and no cancellation source anywhere in the runtime; a task either settles, is abandoned when its parent exits on an exception, or blocks its parent forever;
-- you want **detached background work**. There is no `Task.Wait` and no `Task.Shoot`; an ignored task is still awaited when its caller returns;
-- you need a **custom awaitable**. Only `Task` and `Task<T>` can be awaited; there is no protocol for user-defined awaitables;
+- the work is **CPU-bound**. A long computation inside a function starves everything else, and there is no script-level thread pool or parallel execution of managed code;
+- you expect **cancellation**. A task either settles, is abandoned when its parent exits on an exception, or blocks its parent forever;
+- you want **detached background work**. An ignored task is still awaited when its caller returns;
+- you need a **custom awaitable**. Only `Task` and `Task<T>` can be awaited;
 - you want an **async `Main`**. The entry point must be synchronous; use `await` inside it instead.
 
 ## Related articles

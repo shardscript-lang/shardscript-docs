@@ -7,7 +7,7 @@ description: What await does in ShardScript - suspends the current async functio
 
 `await` is an expression that waits for a task to settle and produces its result. When the task is still pending and the current function is `async`, the function suspends at the `await`, other asynchronous work keeps running, and the function resumes at the same place with the result once the task settles.
 
-You do not write a state-machine class or a callback method. Locals, parameters, `try` / `catch` regions and `defer` entries stay valid across any number of suspensions, so a suspended function reads and behaves like an ordinary one.
+Locals, parameters, `try` / `catch` regions and `defer` entries stay valid across any number of suspensions, so a suspended function reads and behaves like an ordinary one.
 
 ## What problem it solves
 
@@ -33,7 +33,7 @@ Only the function that reaches the `await` is affected. Other `async` functions 
 
 - **Completed**: `await` produces the task's result straight away and the function does not suspend.
 - **Faulted**: `await` raises the exception the task stored. The exception is not wrapped, so a `catch` around the `await` receives the original exception type.
-- **Not a task**: awaiting `nil` raises `NullReferenceException`; awaiting any other value that is not a `Task` or `Task<T>` raises `await target is not a Task`.
+- **Not a task**: awaiting `null` raises `NullReferenceException`; awaiting any other value that is not a `Task` or `Task<T>` raises `await target is not a Task`.
 
 ### The awaited value
 

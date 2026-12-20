@@ -115,7 +115,7 @@ vec.add_operator(TokenType::AddOperator, vecType, LINK_STATIC, ACS_PUBLIC)
 | `.` | `Delimeter` | `op_DotOperator` | 1 `string` member name, instance-linked |
 | `as` | `AsOperator` | `op_AsOperator` | 1 source operand |
 
-`=` is plain assignment, `is` is a type test, and `&&`, `||`, `&=`, `|=` are not lexed at all. Compound assignment tokens are resolved as their own overloads, separate from the non-assigning operator. On primitive operands `and` and `or` short-circuit for `bool`, while `&` and `|` do not apply to `bool`; the script-side rules are in [Operator Overloading](/syntax/object-oriented/operator-overloading).
+`=` is plain assignment and `is` is a type test. Compound assignment tokens are resolved as their own overloads, separate from the non-assigning operator. On primitive operands `and` and `or` short-circuit for `bool`, while `&` and `|` do not apply to `bool`; the script-side rules are in [Operator Overloading](/syntax/object-oriented/operator-overloading).
 
 ## Returns
 

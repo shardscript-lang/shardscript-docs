@@ -39,7 +39,7 @@ The pattern below answers all three with one callback, one field and one ownersh
 
 ### `nint` is a scalar, not a box
 
-`nint` is the engine's pointer-sized integer (`std::uintptr_t`). It is an inline primitive: it is not boxed, and the collector does not follow or free the pointer it holds. Pre-v0.7 code wrapped handles with a `FromNint(ptr, isTransient)` helper and a `TYPE_NINT` field type; both are gone, and with them the entire question of "transient or managed".
+`nint` is the engine's pointer-sized integer (`std::uintptr_t`). It is an inline primitive: the collector does not follow or free the pointer it holds.
 
 A handle field is declared like any other field, and read and written as a
 `std::uintptr_t`:
@@ -246,9 +246,8 @@ The compiler runs `drop` at that closing brace, so the handle is released determ
 only code that frees it; `drop`, `Dispose` and `close` are three entry points to the same
 idempotent body with the same `ESC_BORROW` receiver contract.
 
-**`nint` carries no ownership information.** It is a scalar. There is no `isTransient` flag
-to set, no collector-managed pointer to hand over, and no case where the runtime frees the
-memory your field points at.
+**`nint` carries no ownership information.** It is a scalar, and the runtime does not free
+the memory your field points at.
 
 **Clear the field before you free.** Writing 0 first makes the callback safe against
 re-entrancy, double calls and any other reader of the handle, and makes "already released" a

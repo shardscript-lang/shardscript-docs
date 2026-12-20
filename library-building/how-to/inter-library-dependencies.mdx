@@ -89,7 +89,7 @@ lib.DependenciesLength = 1;
 
 - `1.0` and `1` are rejected; all three components are required.
 - Operators bind directly to the version: write `>=1.0.0`, not `>= 1.0.0`. A space splits the text into two constraints, and `>=` alone is invalid.
-- `||` is not an operator and makes the whole expression invalid. Space- or comma-separated constraints are ANDed, so they cannot express an either/or alternative.
+- Space- or comma-separated constraints are ANDed, so one expression is a conjunction of bounds.
 - Build metadata such as `1.0.0+build.7` is rejected. A prerelease suffix such as `1.0.0-rc.1` is accepted.
 - An expression the parser rejects is reported as `invalid version expression` and no library entry point runs.
 
@@ -290,7 +290,7 @@ Two additional checks confirm that the loader, not the flag order, established t
 ## Troubleshooting
 
 - **Loading fails with `depends on 'shard.base' which was not found`.** Pass every native library the program needs with `-l`. Dependency names match `lib.Name` in metadata, not file names, so renaming `base.dll` does not change the declared name.
-- **Loading fails with `invalid version expression`.** The parser is strict: use three numeric components, attach the operator directly to the version, drop `||`, and remove any `+build` metadata. `>=1.0.0 <2.0.0` is valid; `>= 1.0.0` is not.
+- **Loading fails with `invalid version expression`.** The parser is strict: use three numeric components, attach the operator directly to the version, and remove any `+build` metadata. `>=1.0.0 <2.0.0` is valid; `>= 1.0.0` is not.
 - **Loading fails with `requires 'shard.base ^2.0.0' but no matching version was found`.** The loaded `shard.base` version does not satisfy the range. When several versions of a dependency are loaded, the loader picks the highest one that satisfies the expression for that dependent.
 - **Loading fails with `Circular library dependency detected`.** Two or more libraries depend on each other. Break the cycle by moving the shared types into a lower-level library that neither depends on.
 - **The entry point reports a missing symbol.** Look names up as the dependency published them: `table.get_root_namespace()->lookup(L"base")` for the namespace, then scan `ns->members` for the struct and `type->methods` for the method. Every name is case-sensitive.

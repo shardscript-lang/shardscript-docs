@@ -160,7 +160,7 @@ namespace
 
 2. **Register the array types and the handlers.**
 
-   The element type is a `StructSymbol*`, not a `TYPE_*` constant. Register each array type once in the entry point with `table.find_or_create_array_type`, then use that symbol as the parameter or return type of the methods.
+   The element type is a `StructSymbol*`. Register each array type once in the entry point with `table.find_or_create_array_type`, then use that symbol as the parameter or return type of the methods.
 
 ```cpp
 SHARDLIB_GETMETADATA(lib)
@@ -331,7 +331,7 @@ The standard library is not documented yet. This page stays at the `FuncCallStat
 - **The returned array is corrupted after a later allocation.** A freshly allocated array is unreachable until it is stored in a frame slot, a field, or the return slot. Hold it with `ScopedPin` while the handler fills it, as in `fill_range`.
 - **A null argument is read as an element.** `ArrayView` treats a null array as length 0, so loops are safe; element access and `bytes()` are not. Guard with `length() > 0` before dereferencing an element or copying storage.
 - **Compilation fails on `ScopedPin` or `ArrayAdapter`.** Neither is pulled in by `<ShardScript.hpp>`. Include `<shard/libframework/ScopedPin.hpp>` and `<shard/libframework/adapters/ArrayAdapter.hpp>` explicitly.
-- **The method fails to register.** Register array parameter and return types with `table.find_or_create_array_type(elementType)` during `SHARDLIB_ENTRYPOINT`, after the symbol table exists. There are no `TYPE_*` array constants and no `SymbolFactory::Array`.
+- **The method fails to register.** Register array parameter and return types with `table.find_or_create_array_type(elementType)` during `SHARDLIB_ENTRYPOINT`, after the symbol table exists.
 - **An element write does not stick.** `set_at` stores a reference and counts it. `set_at_as<T>` writes an inline cell and supports `bool`, `std::int64_t`, `double`, `wchar_t`, and `std::uintptr_t`; string and other reference elements go through `at`/`set_at` with an `ObjectInstance`.
 - **The library fails to load.** Confirm that the shared library exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`, which the macros generate.
 

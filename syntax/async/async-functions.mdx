@@ -50,7 +50,7 @@ Parameters are declared exactly as in a synchronous function. Parameters and loc
 
 - `async` is accepted on top-level functions, instance methods, and static methods.
 - `async` is read only from a function declaration; a constructor, a `drop` body, or a field has no async form.
-- There is no async lambda. A pipe lambda `|params| => expr` cannot be marked `async`.
+- A pipe lambda `|params| => expr` is synchronous; use an `async func` for asynchronous work.
 - `await` is an expression, so it may appear as a statement, in an initializer, as an argument, or inside a condition.
 
 ## Returns
@@ -75,7 +75,7 @@ A caller of `GetCount` holds a `Task<int>`, which it can `await` to obtain the `
 ## Exceptions / Errors
 
 - **Async entry point**: `async func Main()` is rejected with `entry point 'Main' cannot be async`. The program entry point must be synchronous; `Main` may still `await`.
-- **Awaiting a non-task**: awaiting a value that is not a `Task` or `Task<T>` raises `await target is not a Task`; awaiting `nil` raises `NullReferenceException`.
+- **Awaiting a non-task**: awaiting a value that is not a `Task` or `Task<T>` raises `await target is not a Task`; awaiting `null` raises `NullReferenceException`.
 - **Deadlock**: if a synchronous function awaits a task that cannot settle, the runtime raises `deadlock: awaited task never completed`. The same guard for child tasks reports `deadlock: async children never completed`.
 - **Unobserved child fault**: an unawaited child task that faults does not lose its exception; the fault is rethrown when the calling function returns, so it surfaces as an ordinary exception at that point.
 - **Faulted await**: awaiting a faulted task raises the exact exception the task stored.
@@ -109,7 +109,7 @@ A child task belongs to the function that called the async function:
 - A child task that faulted and went unobserved has its exception rethrown when the calling function returns.
 - When a function exits because of an exception, its pending children are abandoned: their tasks fault with `async operation was abandoned`.
 
-This means discarding an async call is not fire-and-forget: the call still runs to completion, and its result is waited for when the calling function returns. `Task` has no `Wait` and no `Shoot`; nothing has to be done to observe a child.
+This means discarding an async call is not fire-and-forget: the call still runs to completion, and its result is waited for when the calling function returns. Nothing has to be done to observe a child.
 
 ### defers and effects across a suspension
 
@@ -299,12 +299,3 @@ released
 - [Lambda Expressions](/syntax/functional/lambda-expressions): pipe lambdas, including the continuations passed to `ContinueWith`.
 - [The Event Loop](/implementation-details/event-loop): how timers and resumptions are scheduled.
 - [The Virtual Machine](/implementation-details/virtual-machine): how suspended functions are stored and resumed.
-
-## Source
-
-- `async` as a declaration modifier: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
-- The entry-point rule (`entry point 'Main' cannot be async`): [`ShardScript/src/compilation/ByteCodeEmitter.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter.cpp)
-- Suspension and resumption at `await`: [`ShardScript/src/runtime/VirtualMachine_Async.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine_Async.cpp)
-- Tasks, waiters, continuations, and the event loop: [`ShardScript/include/shard/runtime/AsyncRuntime.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/runtime/AsyncRuntime.hpp)
-- `await` operation: [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
-- Tests: [`tests/async/basic_await.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/basic_await.shard), [`tests/async/auto_await.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/auto_await.shard), [`tests/async/non_async_await_helper.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/non_async_await_helper.shard), [`tests/async/abandoned_child.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/abandoned_child.shard)

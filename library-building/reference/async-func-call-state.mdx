@@ -210,10 +210,6 @@ A timer callback takes `void* context` and runs on the loop thread. It must not 
 
 All tasks run on the loop thread. A plain `AsyncMutex` held across an `await` would be reached by the next task on the same thread, so re-entry fails fast on `AsyncMutex` instead of hanging the VM. Use `RecursiveAsyncMutex` where same-thread re-entry is intended; it releases only on the outermost `unlock`.
 
-### Removed helpers
-
-The v0.6 async helpers are gone: `<shard/runtime/NativeAsync.hpp>` and the free functions `DoAsync`, `DoValueTask`, `CompletedTask`, `CompletedValueTask`, `FaultedTask`, `FaultedValueTask`, and `CreateRuntimeException` no longer exist, along with `AsyncScope`, `AsyncValueScope`, `ValueTask<T>`, `using async;`, and `CancellationToken`. A native async method now registers an `AsyncFuncHandler` and settles through `AsyncFuncCallState`, `AsyncToken`, or the `AsyncRuntime` surface above.
-
 ## Examples
 
 ### Completing immediately from a synchronous body

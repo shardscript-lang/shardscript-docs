@@ -5,7 +5,7 @@ description: "Generic structs, interfaces, delegates, and functions in ShardScri
 
 ## Summary
 
-A generic declaration introduces one or more type parameters (placeholders such as `T`) that the declaration uses in place of a concrete type. ShardScript lets `struct`, `interface`, `delegate`, and `func` declarations be generic. Type parameters are substituted with the type arguments supplied at each use site, and each distinct instantiation is compiled as its own concrete type. There is no `class`; the concrete type is a `struct`.
+A generic declaration introduces one or more type parameters (placeholders such as `T`) that the declaration uses in place of a concrete type. ShardScript lets `struct`, `interface`, `delegate`, and `func` declarations be generic. Type parameters are substituted with the type arguments supplied at each use site, and each distinct instantiation is compiled as its own concrete type. The concrete type is a `struct`.
 
 ## Syntax
 
@@ -71,7 +71,7 @@ A generic function or method returns the type produced by substituting its type 
 
 **Generic interfaces.** An interface may declare type parameters, and member contracts may use them. A struct implements a generic interface by naming a construction in its base list, for example `struct Counter : IProducer<int>`. Calls through the interface behave the same as for any other interface.
 
-**Nullable generics.** A type parameter may be used inside a nullable type. Declaring `public Item: T?` makes the field nullable for every instantiation, and `Box<int?>` is a valid instantiation whose field is `int?`. Nullable generics follow the ordinary rules of [nullability](/syntax/fundamentals/nullability): `??`, lifted operators, and flow-sensitive narrowing all apply. A parameter of type `T?` accepts `nil` or `null`, so a generic function such as `func Or<T>(value: T?, fallback: T) -> T` can fall back with `value ?? fallback`.
+**Nullable generics.** A type parameter may be used inside a nullable type. Declaring `public Item: T?` makes the field nullable for every instantiation, and `Box<int?>` is a valid instantiation whose field is `int?`. Nullable generics follow the ordinary rules of [nullability](/syntax/fundamentals/nullability): `??`, lifted operators, and flow-sensitive narrowing all apply. A parameter of type `T?` accepts `null` or `null`, so a generic function such as `func Or<T>(value: T?, fallback: T) -> T` can fall back with `value ?? fallback`.
 
 **Capture restriction.** A lambda written inside a generic declaration may not have a signature or captures that mention a type parameter, and it may not capture instance members. Use a concrete (non-generic) helper or pass values as explicit arguments instead.
 
@@ -252,10 +252,3 @@ func Main() -> void
 - [Interfaces](/syntax/object-oriented/interfaces): Contracts, including `IHashable` and `IComparable<T>`.
 - [Nullability](/syntax/fundamentals/nullability): `T?`, `??`, and flow-sensitive narrowing.
 - [Functions and Delegates](/syntax/functional/functions-and-delegates): Generic delegate and function declarations.
-
-## Source
-
-- Parser: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/parsing/SourceParser.cpp) (`read_generic_type_parameters`, `read_struct_declaration`, `read_function_declaration`)
-- Type-parameter and constraint binding: [`ShardScript/src/semantic/TypeBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/semantic/TypeBinder.cpp)
-- Instantiation and monomorphization: [`ShardScript/src/compilation/ByteCodeEmitter.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/compilation/ByteCodeEmitter.cpp)
-- Lambda capture checks: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp)

@@ -69,13 +69,13 @@ struct Child
 | --- | --- | --- |
 | `drop { ... }` | a member of a `struct` | A braced finalizer body. It takes no parameters and has no return type. |
 | `drop => expression;` | a member of a `struct` | An expression-bodied finalizer. It ends with a semicolon. |
-| `weak` | a field modifier | The field stores the target without owning it. Reads return the target or `nil`. |
+| `weak` | a field modifier | The field stores the target without owning it. Reads return the target or `null`. |
 
 There is nothing to pass to a finalizer and nothing to read back from it. A `weak` field keeps the declared type of the field; only the ownership of the stored reference changes.
 
 ## Returns
 
-Neither member produces a value. A `drop` declaration has no return type and no parameters; a `weak` field returns its declared type on read, with `nil` as the value once the target has been reclaimed and the field cleared. Making the field nullable (`T?`) is how a caller expresses that the value may be gone.
+Neither member produces a value. A `drop` declaration has no return type and no parameters; a `weak` field returns its declared type on read, with `null` as the value once the target has been reclaimed and the field cleared. Making the field nullable (`T?`) is how a caller expresses that the value may be gone.
 
 ## Exceptions / Errors
 
@@ -135,7 +135,7 @@ A weak field is an observation, not an owner:
 
 - Writing it stores a reference to the target without keeping it alive.
 - The target is not kept alive by the field, so an object reachable only through weak fields can be reclaimed.
-- When the target is reclaimed, every weak field that observes it is cleared, and reading the field afterwards yields `nil`.
+- When the target is reclaimed, every weak field that observes it is cleared, and reading the field afterwards yields `null`.
 - `weak` only takes effect on a reference-typed field of a managed layout. On a value-typed field it is accepted but has no effect, and a native-layout struct is copied verbatim.
 
 Declare the field nullable, as in `public weak Target: Child?;`, so that a cleared field is representable and nullable flow analysis helps at every use.
@@ -378,19 +378,6 @@ The allocation loop gives the runtime enough work to reclaim the weak pairs. Eac
 - [Deferred Execution](/syntax/control-flow/deferred-execution): `defer`, resource defers, and where `drop` fits into scope cleanup.
 - [Garbage Collection](/syntax/resource-management/garbage-collection): automatic reclamation and why cycles need a weak edge.
 - [Object Lifetime](/syntax/resource-management/object-lifetime): which roots keep a value alive.
-- [Nullability](/syntax/fundamentals/nullability): `T?`, `nil`, and proving a weak field is non-null before use.
+- [Nullability](/syntax/fundamentals/nullability): `T?`, `null`, and proving a weak field is non-null before use.
 - [Fields and Properties](/syntax/object-oriented/fields-and-properties): field declarations and modifiers.
 - [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules): pinning and escape rules for native library authors.
-
-## Source
-
-- `drop` declaration parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
-- The instance-member rule and the weak field modifier: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp) and [`ShardScript/src/semantic/SymbolFactory.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SymbolFactory.cpp)
-- `'drop' needs a reference type`: [`ShardScript/src/pragmatic/LayoutGenerator.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/LayoutGenerator.cpp)
-- Placement decisions: [`ShardScript/include/shard/pragmatic/PlacementVerdict.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/pragmatic/PlacementVerdict.hpp)
-- Local drop registration and rebinding release: [`ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp)
-- Finalizer operation: [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
-- Running a finalizer once: [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)
-- The collection pass, weak slots, and clearing observers: [`ShardScript/src/runtime/GarbageCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/GarbageCollector.cpp)
-- `get_drop_method` and the weak slot flag: [`ShardScript/include/shard/pragmatic/TypeShape.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/pragmatic/TypeShape.hpp) and [`ShardScript/src/pragmatic/TypeShapeCache.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/TypeShapeCache.cpp)
-- Tests: [`tests/semantic/drop_finalizer.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/drop_finalizer.shard) and [`tests/semantic/weak_fields.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/weak_fields.shard)

@@ -29,9 +29,9 @@ An entry is accepted only if the project:
 
 - Is publicly reachable (source repository, release download, or website).
 - Builds or runs against ShardScript 0.7.0, or explicitly states the version it targets.
-- Uses the 0.7.0 language and native API surface: `struct` rather than `class`, `new(...)`
+- Uses the 0.7.0 language and native API surface: `struct`, `new(...)`
   constructors, `->` properties, `FuncHandler = void(*)(FuncCallState&)` for native handlers, and
-  root-namespace `Task` / `Task<T>` rather than `using async;`.
+  root-namespace `Task` / `Task<T>`.
 - Has a named maintainer and a stated license.
 
 Projects that only target 0.5 or 0.6 are not listed until they publish a 0.7.0-compatible release.
@@ -72,7 +72,7 @@ comment listing the missing fields.
    `ShardLib_EntryPoint`, or the script entry point `Main`).
 
 Reviewers verify that the link resolves, that the submitted details match what the project
-contains, and that examples do not use removed 0.5 or 0.6 constructs. Accepted entries are added as
+contains, and that examples target the 0.7.0 language surface. Accepted entries are added as
 rows to the project table; the empty-state note is removed once at least one row exists.
 
 ## When to use / When not to use

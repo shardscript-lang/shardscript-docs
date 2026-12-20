@@ -33,8 +33,7 @@ forgotten line away:
   Two objects pointing at each other keep each other's counts above zero forever.
 
 The `libframework` boundary exists to make each of these a type error or an obvious
-requirement rather than a rare crash. Pre-v0.7 code solved the same problems with an
-`ObjectRef` pinning wrapper and an `isTransient` flag on `nint` boxes; neither exists now.
+requirement rather than a rare crash.
 
 ## How it works
 

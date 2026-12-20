@@ -1,223 +1,28 @@
 ---
 title: Exceptions and Error Handling
-description: try statements, the three parentheseless catch forms, throw and rethrow, the try prefix for explicit propagation, IThrowable, and the built-in RuntimeException and UndefinedBehaviour in ShardScript v0.7.0.
+description: try statements, catch forms, throw and rethrow, the try prefix for explicit propagation, IThrowable, and the built-in RuntimeException and UndefinedBehaviour.
 ---
 
 ## Summary
 
-ShardScript handles errors with a `try` statement, a `throw` statement, and a prefix `try` operator. A `catch` clause takes no parentheses and has three forms: `catch name: Type { }`, `catch Type { }`, and `catch { }`. Thrown objects implement `IThrowable`, whose `message` is read-only and whose `stack_trace` can be read and replaced.
+ShardScript handles errors with a `try` statement, a `throw` statement, and a prefix `try` operator. A `catch` clause takes no parentheses and has three forms: `catch name: Type { }`, `catch Type { }`, and `catch { }`. Calling a function that may throw is a compile error unless the call is inside a matching `catch` or prefixed with `try`.
 
-Throwing is also part of the compile-time contract. Each function has a set of exception types it may throw, and a call to a function that may throw is a compile error unless the call is inside a matching `catch` or prefixed with `try`, which explicitly passes the obligation to the caller.
+## What this page covers
 
-## Syntax
-
-```text
-try-statement   := 'try' block catch-clause+
-catch-clause    := 'catch' identifier ':' type block
-                 | 'catch' type block
-                 | 'catch' block
-throw-statement := 'throw' expression ';'
-                 | 'throw' ';'
-try-expression  := 'try' expression
-```
-
-The three catch forms in one statement. Clauses are tried in source order:
-
-```csharp
-func Load() -> void
-{
-    throw new RuntimeException();
-}
-
-func First() -> void
-{
-    try
-    {
-        Load();
-    }
-    catch error: RuntimeException
-    {
-        // A named variable is bound with the declared type.
-        println("caught runtime");
-    }
-    catch RuntimeException
-    {
-        // Typed, with no variable: the caught object is discarded.
-        println("load failed");
-    }
-    catch
-    {
-        // No type: matches every IThrowable.
-        println("anything else");
-    }
-}
-```
-
-`throw expression;` raises a new object. A bare `throw;` re-raises the exception the enclosing catch clause is handling:
-
-```csharp
-func Load() -> void
-{
-    throw new RuntimeException();
-}
-
-func Retry() -> void
-{
-    try
-    {
-        Load();
-    }
-    catch error: RuntimeException
-    {
-        throw;
-    }
-}
-```
-
-The prefix `try` marks a call as explicitly propagating. It has no runtime effect; it only changes the compile-time contract:
-
-```csharp
-func Parse(text: string) -> int
-{
-    throw new RuntimeException();
-}
-
-func ReadSetting(text: string) -> int
-{
-    return try Parse(text);
-}
-```
-
-<Note>
-`catch` takes no parentheses. `catch (error: RuntimeException)` is rejected with `Catch clause must declare an exception variable or type`, and `throw` is a statement, so it cannot appear where an expression is expected.
-</Note>
-
-## Parameters / Arguments
-
-| Construct | Required | Description |
-| --- | --- | --- |
-| `try` block | yes | The guarded statements. Braces are mandatory. |
-| catch identifier | optional | The local bound to the caught object inside the clause body. Omit it when the body does not need the object. |
-| catch type | optional | The filter. It must be the thrown object's type, an interface it implements, or `IThrowable`. Omit it to match every throwable. |
-| catch body | yes | A braced block. Parentheses around the clause are rejected. |
-| `throw expression;` | yes | Raises `expression`, which must be assignable to `IThrowable`. Statement form only. |
-| `throw;` | yes | Re-raises the exception currently handled by the enclosing catch clause; it does not create a new throw point. |
-| `try expression` | yes | Yields the operand's value and type, and makes the caller responsible for the operand's exceptions. |
-
-A `try` statement needs at least one `catch` clause; a `try` with no handler is a parse error. A bare `throw;` compiles anywhere, but only a catch clause has a current exception to re-raise: outside one, the function unwinds with no current exception and the program reports `Unhandled exception: null`.
-
-## Returns
-
-A `try` statement and a `throw` statement produce no value. A `try` expression evaluates to the value and type of its operand: `value: int = try Parse(text);` assigns the parsed integer as if the `try` were not written.
-
-## Exceptions / Errors
-
-Compile-time diagnostics:
-
-| Diagnostic | Cause |
+| Case | What you will see |
 | --- | --- |
-| `'try' statement must have at least one 'catch' clause` | a `try` block with no handler |
-| `Catch clause must declare an exception variable or type` | `catch (error: Type)`, or any clause that is not `catch name: Type`, `catch Type`, or `catch` |
-| `Catch type must implement IThrowable` | a catch filter such as `int` or `string` |
-| `Thrown expression must be assignable to IThrowable` | `throw 5;` or any value that does not implement `IThrowable` |
-| `Call to 'X' may throw 'T'` | a call to a throwing function with no matching `catch` and no `try` prefix |
-| `Await on 'X' may throw 'T'` | the same, when the throwing callee is a task being awaited |
-| `Call to 'X' may throw an exception` | a throwing callee whose thrown type set is unknown |
-| `Call may throw an exception` | a call through a delegate or another target whose thrown types are unknown |
-| `Unreachable code detected` | a statement that follows a `throw` in the same block |
-| `Expected expression` | `throw` written in expression position, as in `value: int = throw error;` |
+| [Catching exceptions](#catching-exceptions) | The three catch forms, ordering, and a custom throwable |
+| [Throwing and rethrowing](#throwing-and-rethrowing) | `throw expression;`, bare `throw;`, and stack traces |
+| [Propagating with the try prefix](#propagating-with-the-try-prefix) | The compile-time contract and how responsibility moves up |
+| [Unwinding and defer](#unwinding-and-defer) | Cleanup during an exception and runtime faults |
+| [Runtime failure messages](#runtime-failure-messages) | Messages carried by built-in `RuntimeException` |
+| [Common errors](#common-errors) | Compile-time failures and their messages |
 
-None of these is a warning. A program that omits a handler for a throwing call fails to compile.
+## Catching exceptions
 
-At runtime an uncaught exception ends the program with a line beginning `Unhandled exception: `, followed by the exception's `message` for a `RuntimeException` or by its display string otherwise. Runtime faults such as integer division by zero are not part of the compile-time throwing contract, so they need no `try` prefix; they are still catchable at runtime.
+A `try` statement guards a braced block and needs at least one `catch` clause. Clauses are tested in source order: `catch name: Type` binds the caught object, `catch Type` discards it after testing the type, and `catch` matches every `IThrowable`. An untyped `catch` must come last. A `catch` type is the thrown type, an interface it implements, or `IThrowable`.
 
-## Remarks
-
-### IThrowable
-
-`IThrowable` is a built-in interface in the root namespace. It declares two properties:
-
-- `message -> string` with a getter only.
-- `stack_trace -> string` with a getter and a setter.
-
-Both are lowercase. There is no `Message`, `StackTrace`, or `Exception` base type. Because ShardScript has no struct inheritance, a custom exception is a `struct` that implements `IThrowable` directly; it cannot derive from `RuntimeException`.
-
-### Built-in throwable types
-
-The root namespace provides two structs that implement `IThrowable`:
-
-- **`RuntimeException`** is the type raised for built-in failures, and the conventional type for ad-hoc errors in script. Its `message` has no setter and it declares no constructor that accepts a message, so `new RuntimeException()` carries no message; instances raised by the runtime carry the diagnostic text listed below.
-- **`UndefinedBehaviour`** represents a native contract violation. Native code and script can raise it like any other throwable, and it implements the same `message` and `stack_trace` properties.
-
-To attach your own text to an exception, declare a struct that implements `IThrowable` and fill the backing field in its `new(...)` constructor.
-
-### Stack traces
-
-When an object implementing `IThrowable` is thrown with `throw expression;`, a trace is built from the live call stack and written into the object before the handler is entered. Native frames are skipped; each managed frame contributes one line:
-
-```text
-    at Namespace.Type.Method
-```
-
-The setter you expose is what makes the trace writable from script. A `RuntimeException` or `UndefinedBehaviour` instance is updated through its own backing field. A custom type is updated through a field named exactly `_stackTrace` when one exists, otherwise through the `IThrowable` setter. A custom throwable that exposes neither records no trace.
-
-A bare `throw;` keeps the trace taken at the original throw site; it does not add the rethrowing call. Assigning `stack_trace` replaces the text, so a catch clause can annotate or clear it.
-
-### The throwing contract
-
-Each function, constructor, accessor, and operator has a set of types it may throw. `throw expr;` adds the static type of `expr` to the set of the member that contains it. A call passes the callee's set to the caller, minus the types a `catch` at the call site handles, and the `try` prefix is the explicit way to say "let these escape me".
-
-For a call to be accepted, every type in the callee's set must be either:
-
-- caught by a clause whose type is the thrown type or a supertype of it, or
-- accepted by prefixing the call with `try`, which adds the type to the caller's own set and moves the obligation one call up.
-
-The check follows calls through helper functions. A helper that writes `try Boom();` does not handle the exception; its own callers must catch it or write `try Forward();`. The runtime faults listed below are outside this contract: they are neither declared nor reported, and no `try` prefix is required for a call that might divide by zero.
-
-### Catch matching
-
-Clauses are tested in source order. For a typed clause the runtime tests the object against the clause type; the first clause whose type accepts the object runs, and the object is stored into the clause variable or discarded. An untyped `catch { }` matches immediately and needs no test. If no clause matches, the object is rethrown to the next enclosing handler.
-
-Because user structs implement interfaces rather than inheriting from a class, the hierarchy is shallow: `IThrowable` is the only built-in supertype. Order matters when a type implements more than one interface, and an `IThrowable` clause must come after the narrower clauses or it captures everything.
-
-### Unwinding and defer
-
-When an exception is raised inside the guarded block, the defers registered in that block run, innermost scope first, before the matching handler is entered. A function with no matching handler runs every defer it still holds before the exception leaves the function. See [Deferred Execution](/syntax/control-flow/deferred-execution) for the full drain rules.
-
-<Warning>
-There is no `finally` block and no `finally` keyword. Use `defer { ... }` inside the `try` body, or rely on a `drop` finalizer, for code that must run on both the normal and the exceptional path.
-</Warning>
-
-### Async functions
-
-An `async func` that throws does not propagate at the call site; the exception is stored in the returned `Task`. It surfaces when the task is awaited, so the diagnostic names the `await`, not the call:
-
-```text
-Await on 'Inner' may throw 'RuntimeException'
-```
-
-Wrapping the `await` in `try`/`catch` handles it, and `return try await Inner();` propagates it to the caller. An unawaited child task is awaited automatically when the spawning function returns, and a fault that went unobserved is rethrown there.
-
-### Runtime failure messages
-
-A `RuntimeException` raised by the runtime has one of the following `message` strings. These are messages, not distinct exception types: `catch error: RuntimeException` catches all of them.
-
-| Trigger | `message` |
-| --- | --- |
-| Integer, char, byte, `nint`, or enum division or modulo by zero | `DivideByZeroException` |
-| Checked integer overflow in addition, subtraction, multiplication, division, modulo, power, left shift, or unary negation | `OverflowException` |
-| Field, method, or array access through a null reference; invoking a null delegate | `NullReferenceException` |
-| Array index outside `0` to `Length - 1` | `IndexOutOfRangeException` |
-| A failed reference cast | `InvalidCastException` |
-| Reading a nullable value that is null | `InvalidOperationException: nullable value is null` |
-| Invoking a delegate whose target is not callable | `delegate target is not callable` |
-| Awaiting something that is not a task | `await target is not a Task` |
-
-Floating-point division by zero does not throw; it produces infinity or NaN under IEEE 754. The nullable message is raised when a null value reaches a place that requires a value; the compile-time null checks reject most such paths before the program runs. See [Nullability](/syntax/fundamentals/nullability).
-
-## Examples
-
-### The three catch forms
+Thrown objects implement `IThrowable`, which declares `message -> string` (getter only) and `stack_trace -> string` (getter and setter). A custom exception is a `struct` implementing that interface.
 
 ```csharp
 using stdio;
@@ -286,8 +91,6 @@ func Main() -> void
 }
 ```
 
-`AppError` returns the constructor text through `message`, so the named clause prints `named: bad input`. The trace is already newline-terminated, so `print` is used for it:
-
 ```text
 named: bad input
     at FailApp
@@ -296,59 +99,11 @@ type only
 catch all
 ```
 
-### Propagate explicitly or handle
+The trace ends with a newline, which is why the example uses `print` for it. `RuntimeException` is the type raised for built-in failures and the conventional type for ad-hoc errors in script; `new RuntimeException()` carries no message. `UndefinedBehaviour` represents a native contract violation. To attach your own text, use a struct like `AppError`.
 
-Calling a throwing function without a handler does not compile:
+## Throwing and rethrowing
 
-```csharp
-func Boom() -> void
-{
-    throw new RuntimeException();
-}
-
-func Main() -> void
-{
-    Boom();
-}
-```
-
-```text
-error: Call to 'Boom' may throw 'RuntimeException'
-```
-
-The compile-time check sees that `Boom` throws, so the call must be handled or acknowledged. The fix is a `catch` clause or a `try` prefix, and a prefix moves the responsibility up one call:
-
-```csharp
-using stdio;
-
-func Boom() -> void
-{
-    throw new RuntimeException();
-}
-
-func Forward() -> void
-{
-    try Boom();
-}
-
-func Main() -> void
-{
-    try
-    {
-        Forward();
-    }
-    catch error: RuntimeException
-    {
-        println("handled in Main");
-    }
-}
-```
-
-```text
-handled in Main
-```
-
-### Rethrow keeps the original trace
+`throw expression;` raises a new object; the expression must implement `IThrowable`. A bare `throw;` re-raises the exception the enclosing catch clause is handling and keeps the original trace. Assigning `stack_trace` replaces the text.
 
 ```csharp
 using stdio;
@@ -392,7 +147,69 @@ func Main() -> void
 replaced
 ```
 
-### A runtime fault with defer cleanup
+When an object is thrown, a trace is built from the live call stack and written into the object before the handler runs. Native frames are skipped; each managed frame contributes one line in the form `    at Namespace.Type.Method`. A custom throwable records the trace through a field named exactly `_stackTrace` when one exists, otherwise through the `IThrowable` setter, and records nothing if it exposes neither.
+
+A bare `throw;` compiles anywhere, but only a catch clause has a current exception. Outside one, the program unwinds and reports `Unhandled exception: null`.
+
+## Propagating with the try prefix
+
+Every function, constructor, accessor, and operator has a set of types it may throw. A `throw expr;` adds the static type of `expr` to that set. A call passes the callee's set to the caller, and every type in it must either be caught by a clause at the call site or acknowledged with the prefix `try`, which adds the type to the caller's own set. Calling a throwing function without either is a compile error.
+
+```csharp
+func Boom() -> void
+{
+    throw new RuntimeException();
+}
+
+func Main() -> void
+{
+    Boom();
+}
+```
+
+```text
+error: Call to 'Boom' may throw 'RuntimeException'
+```
+
+The prefix has no runtime effect; it only moves the obligation one call up.
+
+```csharp
+using stdio;
+
+func Boom() -> void
+{
+    throw new RuntimeException();
+}
+
+func Forward() -> void
+{
+    try Boom();
+}
+
+func Main() -> void
+{
+    try
+    {
+        Forward();
+    }
+    catch error: RuntimeException
+    {
+        println("handled in Main");
+    }
+}
+```
+
+```text
+handled in Main
+```
+
+A `try` expression yields the value and type of its operand, so `value: int = try Parse(text);` assigns the parsed integer. The check follows helper calls: a helper that writes `try Boom();` does not handle the exception, and its own callers must catch it or write `try Forward();`.
+
+## Unwinding and defer
+
+When an exception is raised, the defers registered in the guarded block run, innermost scope first, before the handler is entered. A function with no matching handler runs every defer it still holds before the exception leaves. `defer { ... }` inside the `try` body, or a `drop` finalizer, is the way to write cleanup that must run on both the normal and the exceptional path.
+
+Runtime faults such as division by zero are not part of the compile-time throwing contract, so they need no `try` prefix; they are still catchable at runtime.
 
 ```csharp
 using stdio;
@@ -430,40 +247,39 @@ report cleanup
 message: DivideByZeroException
 ```
 
-`Divide(1, 0)` needs no `try` prefix: the compile-time throwing contract covers explicit `throw` statements, not runtime faults. The deferred cleanup runs while the exception unwinds, before `Main`'s handler.
+## Runtime failure messages
 
-### An awaited fault
+A `RuntimeException` raised by the runtime carries one of these `message` strings. They are messages, not distinct exception types, so `catch error: RuntimeException` catches all of them.
 
-```csharp
-using stdio;
+| Trigger | `message` |
+| --- | --- |
+| Integer, char, byte, `nint`, or enum division or modulo by zero | `DivideByZeroException` |
+| Checked integer overflow in addition, subtraction, multiplication, division, modulo, power, left shift, or negation of `int`/`nint` | `OverflowException` |
+| Field, method, or array access through a null reference; invoking a null delegate | `NullReferenceException` |
+| Array index outside `0` to `Length - 1` | `IndexOutOfRangeException` |
+| A failed reference cast | `InvalidCastException` |
+| Reading a nullable value that is null | `InvalidOperationException: nullable value is null` |
+| Invoking a delegate whose target is not callable | `delegate target is not callable` |
+| Awaiting something that is not a task | `await target is not a Task` |
 
-async func Inner() -> int
-{
-    throw new RuntimeException();
-}
+Floating-point division by zero does not throw; it produces infinity or NaN under IEEE 754. An uncaught exception ends the program with a line beginning `Unhandled exception: `, followed by the exception's `message` or its display string.
 
-async func Outer() -> int
-{
-    return try await Inner();
-}
+An `async func` that throws stores the exception in the returned `Task`. It surfaces when the task is awaited, so the diagnostic names the `await`, as in `Await on 'Inner' may throw 'RuntimeException'`. Wrapping the `await` in `try`/`catch` handles it; see [Async Functions](/syntax/async/async-functions).
 
-func Main() -> void
-{
-    try
-    {
-        value: int = await Outer();
-        println(value);
-    }
-    catch error: RuntimeException
-    {
-        println("caught awaited fault");
-    }
-}
-```
+## Common errors
 
-```text
-caught awaited fault
-```
+| Diagnostic | Cause |
+| --- | --- |
+| `'try' statement must have at least one 'catch' clause` | a `try` block with no handler |
+| `Catch clause must declare an exception variable or type` | `catch (error: Type)`, or a clause that is not `catch name: Type`, `catch Type`, or `catch` |
+| `Catch type 'int' must implement 'IThrowable'` | a catch filter such as `int` or `string` |
+| `Cannot throw value of type 'int': type must implement 'IThrowable'` | `throw 5;` |
+| `Call to 'X' may throw 'T'` | a call to a throwing function with no matching `catch` and no `try` prefix |
+| `Await on 'X' may throw 'T'` | the same, when the throwing callee is a task being awaited |
+| `Call to 'X' may throw an exception` | a throwing callee whose thrown type set is unknown |
+| `Call may throw an exception` | a call through a delegate or another target whose thrown types are unknown |
+| `Unreachable code detected` | a statement that follows a `throw` in the same block |
+| `Expected expression` | `throw` written in expression position, as in `value: int = throw error;` |
 
 ## See also
 
@@ -473,13 +289,3 @@ caught awaited fault
 - [Operators](/syntax/fundamentals/operators): checked integer arithmetic and `OverflowException`.
 - [Async Functions](/syntax/async/async-functions): how faults are stored in a task and surfaced on `await`.
 - [Throwing Typed Exceptions](/library-building/how-to/throwing-typed-exceptions): raising managed throwables from a native C++ library.
-
-## Source
-
-- `try`, `catch`, and `throw` parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
-- The throwing contract, propagation, and diagnostics: [`ShardScript/src/semantic/ControlFlowAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ControlFlowAnalyzer.cpp)
-- `IThrowable` declaration: [`ShardScript/src/semantic/components/Interfaces.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Interfaces.cpp)
-- `RuntimeException` and `UndefinedBehaviour`: [`ShardScript/src/semantic/components/Exceptions.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Exceptions.cpp)
-- Throw, stack-trace injection, and VM-raised messages: [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)
-- `ENTER_TRY`, `LEAVE_TRY`, `THROW`, `RETHROW`, `END_CATCH`, and `ISINSTANCE`: [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
-- Tests: [`tests/semantic/stack_trace.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/stack_trace.shard), [`tests/semantic/stack_trace_custom.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/stack_trace_custom.shard), and [`tests/async/nested_exception_effects.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/async/nested_exception_effects.shard)

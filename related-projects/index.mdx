@@ -60,15 +60,14 @@ against the runtime.
 
 - **One version, several artifacts.** The language version, the runtime library, the framework
   libraries, and the `shard` executable are released together. Code written against 0.6 APIs does
-  not compile against 0.7.0: `class` was removed, constructors are `new(...)`, properties use `->`,
+  not compile against 0.7.0: constructors are `new(...)`, properties use `->`,
   and the native handler signature is `void(*)(FuncCallState&)`.
 - **The framework libraries are separate shared libraries.** They are not part of the runtime and
   not part of the standard library surface documented here. `Mathlib`, `Collections`, `Linq`,
   `Streams`, and `FileSystem` are built by default; `Sockets` and `HttpLib` are guarded by CMake
   options that default to `OFF`.
-- **`stdio` is host-provided.** `print`, `println`, `parse_int`, and `sum` are registered by
-  `ShardScript.Interpreter/StandardLibrary.cpp`. They are not a loadable library and there is no
-  `input` function.
+- **`stdio` is host-provided.** `print`, `println`, `eprint`, `eprintln`, `input`, `input_or_null`, `read_char`, `flush`, and `clear` are registered by
+  `ShardScript.Interpreter/StandardLibrary.cpp`. They are not a loadable library.
 - **The C ABI is generated, not hand-written.** `capigen` classifies every parameter and return type
   by `QualType`; a type it cannot express stops the run, so the flat header cannot drift silently
   from the C++ API.

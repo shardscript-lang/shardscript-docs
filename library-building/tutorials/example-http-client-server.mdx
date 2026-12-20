@@ -3,7 +3,7 @@ title: "Example: Async HTTP Client and Server"
 description: Follow the v0.7 async HTTP design, where HttpServer serves routes from the virtual machine's own libuv loop and a handler maps HttpRequest to HttpResponse.
 ---
 
-ShardScript's HTTP library is one of the clearest examples of the v0.7 async model. There is no blocking `Listen(host, port)` that pumps an event loop on the calling thread, and no separate worker thread that reaches into the virtual machine. A server binds with libuv on the loop the runtime already runs, hands control back to the interpreter, and serves each request by invoking a managed delegate on that same loop thread.
+ShardScript's HTTP library is one of the clearest examples of the v0.7 async model. A server binds with libuv on the loop the runtime already runs, hands control back to the interpreter, and serves each request by invoking a managed delegate on that same loop thread.
 
 This tutorial follows the design of `ShardScript.Framework/HttpLib`: the `http` namespace, the `HttpHandler` delegate, the `HttpRequest`/`HttpResponse` pair, and the async `Listen`/`Stop` lifecycle. It then shows how a client consumes the same surface and how to build such a library without duplicating the engine's libuv or allocator.
 

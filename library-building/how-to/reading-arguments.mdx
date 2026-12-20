@@ -3,7 +3,7 @@ title: Reading Arguments
 description: Read incoming ShardScript arguments inside a native handler as typed C++ values through FuncCallState.
 ---
 
-Native handlers no longer receive a `std::span` of pointers. A handler is a plain function `void fn(FuncCallState& state)` that reads its arguments through the call state: typed getters for scalars and strings, `ObjectInstance` access for references, dedicated nullable getters, and `get_arguments<T...>()` for reading a fixed parameter list in one call.
+A handler is a plain function `void fn(FuncCallState& state)` that reads its arguments through the call state: typed getters for scalars and strings, `ObjectInstance` access for references, dedicated nullable getters, and `get_arguments<T...>()` for reading a fixed parameter list in one call.
 
 This page shows how to read each argument category correctly, including the receiver offset on instance members and the lifetime rules that apply to borrowed argument storage.
 
@@ -87,9 +87,9 @@ void read_scalars(FuncCallState& state)
 ```
 
 <Note>
-ShardScript's floating-point primitive is `float`, but the engine stores it as a 64-bit IEEE-754 value, so the getter and the return setter both use `double` on the C++ side. `double` is not a ShardScript type.
+ShardScript's floating-point primitive is `float`, but the engine stores it as a 64-bit IEEE-754 value, so the getter and the return setter both use `double` on the C++ side.
 
-There is no `get_byte_argument`. A `byte` parameter is delivered as an integer cell, so read it with `get_integer_argument` and narrow with `static_cast<std::uint8_t>`, or let `get_arguments<std::uint8_t>()` do the narrowing for you.
+A `byte` parameter is delivered as an integer cell: read it with `get_integer_argument` and narrow with `static_cast<std::uint8_t>`, or let `get_arguments<std::uint8_t>()` do the narrowing for you.
 </Note>
 
 ### 3. Read strings as views, not copies

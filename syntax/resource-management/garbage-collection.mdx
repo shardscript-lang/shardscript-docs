@@ -23,7 +23,7 @@ The price is explicit: the runtime does not look for cycles, so an unreachable s
 
 ### Values, not boxes
 
-Primitive values are stored inline. An `int`, `float`, `bool`, or `char` is held directly in its variable; there is no boxed `true` or `false` and no shared null object. Arithmetic on primitives does not allocate.
+Primitive values are stored inline. An `int`, `float`, `bool`, or `char` is held directly in its variable. Arithmetic on primitives does not allocate.
 
 Reference-shaped values (struct instances, arrays, strings, delegates, boxed generics) are objects. Two variables can hold references to the same object, and assigning one to the other copies the reference, not the object.
 
@@ -65,7 +65,7 @@ All three behave identically; the choice only affects when memory is used. See [
 
 **Strong cycles leak.** Two objects that own each other each keep the other alive. Neither becomes reclaimable, so neither is ever finalized or freed; the pair survives every check for the rest of the process.
 
-**`weak` is the fix.** A `weak` field observes its target without keeping it alive. A cycle that closes through a weak link is no longer a strong cycle, so the objects are reclaimed normally and the weak field is cleared to `nil`. Declare the field nullable: `weak Target: Child?`.
+**`weak` is the fix.** A `weak` field observes its target without keeping it alive. A cycle that closes through a weak link is no longer a strong cycle, so the objects are reclaimed normally and the weak field is cleared to `null`. Declare the field nullable: `weak Target: Child?`.
 
 **`drop` is a finalizer, and it runs once.** `drop` takes no parameters and has no return type: `drop { ... }` or `drop => expr;`. A value held by a local runs it when its scope ends or its local is rebound; an object held only by other objects runs it when it is reclaimed, before its memory is reused. The runtime guarantees at-most-once execution.
 

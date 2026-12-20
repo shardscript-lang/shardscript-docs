@@ -121,7 +121,7 @@ shard --library ./system/Collections.dll --library ./system/Linq.dll hello.shard
 shard --no-std -l ./system/Collections.dll hello.shard
 ```
 
-The `stdio` namespace is registered by the interpreter itself rather than loaded from disk, so `print`, `println`, `parse_int`, and `sum` remain available even under `--no-std`.
+The `stdio` namespace is registered by the interpreter itself rather than loaded from disk, so `print`, `println`, `eprint`, `eprintln`, `input`, `input_or_null`, `read_char`, `flush`, and `clear` remain available even under `--no-std`.
 
 **6. Read the memory counters.**
 

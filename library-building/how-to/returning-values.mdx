@@ -40,7 +40,7 @@ static void double_value(FuncCallState& state)
 
 **2. Return scalars with the typed setters.**
 
-Use the setter that matches the declared return type. ShardScript's `float` is a 64-bit IEEE-754 value that C++ spells `double`, so float results go through `set_return_float(double)`. There is no `float` overload to prefer.
+Use the setter that matches the declared return type. ShardScript's `float` is a 64-bit IEEE-754 value that C++ spells `double`, so float results go through `set_return_float(double)`.
 
 | ShardScript type | Setter |
 | --- | --- |
@@ -75,7 +75,7 @@ static void greet(FuncCallState& state)
 
 **4. Return a nullable with the nullable setters.**
 
-Register the method with `table.find_or_create_nullable_type(...)` as its return type, then use the matching pair. There is no null instance to hand back; emptiness is its own call.
+Register the method with `table.find_or_create_nullable_type(...)` as its return type, then use the matching pair.
 
 ```cpp
 static void try_parse_digits(FuncCallState& state)
@@ -465,7 +465,7 @@ done
 ```
 
 <Warning>
-Returning a pointer to a stack-local C++ object is no longer expressible through the API, which is deliberate: `new_object` and `new_object_into` are the only construction paths. Do not hand the runtime an `ObjectInstance` built from your own buffer; the collector has to own the storage it parses as an object header.
+Use `new_object` and `new_object_into` to construct script objects; they are the only construction paths. Do not hand the runtime an `ObjectInstance` built from your own buffer; the collector has to own the storage it parses as an object header.
 </Warning>
 
 ## Troubleshooting

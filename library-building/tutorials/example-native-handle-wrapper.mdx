@@ -25,9 +25,7 @@ native object exactly once.
 
 <Info>
 ShardScript 0.7.0 uses `FuncCallState` / `AsyncFuncCallState` callbacks that return `void`,
-`nint` as a plain scalar, and `SymbolBuilder` with `snake_case` methods. The
-`MethodCallState.hpp` and `NativeAsync.hpp` headers, `CallState`, `ObjectRef`, `TYPE_NINT`,
-`TRAIT_DISPOSABLE`, `FaultedTask` and `ValueTask<T>` do not exist any more.
+`nint` as a plain scalar, and `SymbolBuilder` with `snake_case` methods.
 </Info>
 
 ## Scenario
@@ -242,8 +240,7 @@ namespace
 Four details in that code carry weight:
 
 - **`nint` carries no ownership information.** It is a pointer-sized scalar
-  (`std::uintptr_t`). There is no `isTransient` flag, no collector-managed pointer to hand
-  over, and no case where the runtime frees memory your field points at. Reading and writing
+  (`std::uintptr_t`). The runtime does not free memory your field points at. Reading and writing
   the field through `state.field(slot)` and `FieldView` is the whole interaction.
 - **Return immediately after `throw_runtime`.** Raising a fault records it on the frame; it
   does not stop the C++ function. The `return;` is what ends the handler.

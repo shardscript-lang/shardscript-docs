@@ -160,7 +160,7 @@ The usual route to a view is the call state rather than a constructor: `state.ar
 | `std::wstring_view` | Yes | No | `string`; the view points into the string object. |
 
 <Warning>
-ShardScript has no `double` type. `double` appears in this API only because the runtime stores a ShardScript `float` in an IEEE-754 64-bit cell and hands it to C++ as `double`.
+`double` appears in this API because the runtime stores a ShardScript `float` in an IEEE-754 64-bit cell and hands it to C++ as `double`.
 </Warning>
 
 ## Returns

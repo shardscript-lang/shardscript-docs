@@ -1,38 +1,38 @@
 ---
 title: Deferred Execution
-description: "The defer statement in ShardScript v0.7.0: defer blocks, resource defers with drop or IDisposable, nullable defers, and when the deferred code runs."
+description: "The defer statement in ShardScript: defer blocks, resource defers with drop or IDisposable, nullable defers, and when the deferred code runs."
 ---
-
-`defer` schedules work for the end of the enclosing scope. It has three forms: `defer expression;` evaluates one expression at scope exit, `defer { ... }` runs a whole block at scope exit, and `defer v: T = expr;` (or `defer v := expr;`) declares a resource whose release runs at scope exit. Deferred work runs last-in, first-out when a block ends, and also on `return`, `break`, `continue`, and while an exception unwinds.
 
 ## Summary
 
-Each `defer` registers work for the scope it is written in. When that scope ends, the work registered since the scope began runs in reverse order. `return` runs everything the function still has pending; `break` and `continue` run everything registered since the loop was entered; an exception runs the defers above the handler it reaches, or all of them if the function has no handler.
+`defer` schedules work for the end of the enclosing scope. It has three forms: `defer expression;` evaluates one expression at scope exit, `defer { ... }` runs a whole block at scope exit, and `defer v: T = expr;` (or `defer v := expr;`) declares a resource whose release runs at scope exit. Deferred work runs last-in, first-out when a block ends, and also on `return`, `break`, `continue`, and while an exception unwinds.
 
-A resource defer releases the value it declared. The type's own `drop` finalizer is used when the type declares one, and `IDisposable.Dispose` is the fallback. Prefer `drop`: it is the type's finalizer, so it also runs when the value is reclaimed later, and a local of a type that declares `drop` is released at scope exit even without a `defer`. A nullable resource defer releases the value it holds and skips a `null`.
+## What this page covers
 
-## Syntax
+| Case | What you will see |
+| --- | --- |
+| [Deferring an expression or a block](#deferring-an-expression-or-a-block) | The two non-resource forms and reverse registration order |
+| [Order across nested scopes](#order-across-nested-scopes) | How inner blocks drain before outer blocks |
+| [Nullable values at scope exit](#nullable-values-at-scope-exit) | What the compiler knows about a value when a defer runs |
+| [Resource defers](#resource-defers) | `defer v: T = expr;` with `IDisposable` |
+| [drop finalizers](#drop-finalizers) | Why a plain local with `drop` needs no `defer` |
+| [drop wins over Dispose](#drop-wins-over-dispose) | Release order when a type declares both |
+| [Nullable resource defers](#nullable-resource-defers) | Skipping a `null` value at scope exit |
+| [Defer in loops](#defer-in-loops) | How `continue` and `break` drain the loop body |
+| [Defer during exception unwinding](#defer-during-exception-unwinding) | Cleanup as an exception leaves each function |
+| [Common errors](#common-errors) | Compile-time failures and their messages |
 
-```text
-defer-statement := 'defer' expression ';'
-defer-block     := 'defer' block
-defer-variable  := 'defer' variable
-variable        := identifier ':' type '=' expression ';'
-                 | identifier ':=' expression ';'
-block           := '{' statement* '}'
-```
+## Deferring an expression or a block
 
-The three forms side by side:
+The form is chosen by what follows the keyword: `{` starts a block, an identifier followed by `:` or `:=` starts a resource declaration, and anything else is an expression. Both non-resource forms run at scope exit, not where they are written, and multiple defers in one scope run in reverse registration order.
 
 ```csharp
 using stdio;
 
 func Main() -> void
 {
-    // An expression, evaluated when the scope exits.
     defer println("cleanup");
 
-    // A block, run when the scope exits.
     defer
     {
         println("first");
@@ -43,147 +43,18 @@ func Main() -> void
 }
 ```
 
-A resource defer declares its variable, so the name is usable after the statement:
-
-```csharp
-using stdio;
-
-struct Resource : IDisposable
-{
-    public Value: int;
-
-    public new(value: int)
-    {
-        this.Value = value;
-    }
-
-    public func Dispose() -> void
-    {
-        println("released");
-    }
-
-    public func Use() -> int
-    {
-        return this.Value;
-    }
-}
-
-func Main() -> void
-{
-    defer resource: Resource = new Resource(7);
-
-    println(resource.Use());
-}
+```text
+body
+first
+second
+cleanup
 ```
 
-The form is chosen by what follows the keyword: `{` starts a block, an identifier followed by `:` or `:=` starts a resource declaration, and anything else is an expression.
+A `defer` is a statement, so it appears inside a statement block: a function or accessor body, or a body owned by another statement such as `if`, a loop, or `try`. A bare `defer;` fails with `Expected expression`. If a deferred body raises, that exception continues to unwind and the defers that have not run yet still drain.
 
-## Parameters / Arguments
+## Order across nested scopes
 
-| Form | Argument | Description |
-| --- | --- | --- |
-| `defer expression;` | an expression | Evaluated when the scope exits, not where it is written. A non-`void` result is discarded. |
-| `defer { ... }` | a braced block | Every statement in the block runs when the scope exits, as one unit. |
-| `defer v: T = expr;` | an explicit declaration | `expr` runs immediately; `T` must declare `drop` or implement `IDisposable`. |
-| `defer v := expr;` | an inferred declaration | Same as above, with `T` inferred from the initializer. |
-
-The declared variable of a resource defer is an ordinary local of the enclosing scope: it can be read and passed after the `defer` statement, and it is not visible outside its scope. The initializer, not the release, is what runs at the point of the statement.
-
-## Returns
-
-`defer` is a statement and produces no value. The three forms differ only in what they defer:
-
-| Form | What runs immediately | What runs at scope exit |
-| --- | --- | --- |
-| `defer expression;` | nothing | the whole expression |
-| `defer { ... }` | nothing | the whole block |
-| `defer v: T = expr;` | the initializer `expr` | the release: `drop` if the type declares one, otherwise `Dispose` |
-
-## Exceptions / Errors
-
-| Diagnostic | Cause |
-| --- | --- |
-| `'defer' on a variable requires a type that declares 'drop' or implements IDisposable` | a resource defer on a type with neither a `drop` member nor an `IDisposable` conformance |
-| `'drop' needs a reference type` | a `drop` member on a type whose payload is a C value (a native layout declared by a native library) |
-| `'drop' is an instance member` | a `static drop` declaration |
-| `cannot prove that this nullable value is non-null; check for null or use ??` | a deferred body that reads a nullable local which may be `null` by the time the scope exits |
-| `nullable value is always null here` | the same, when the value is known to be `null` at scope exit |
-| `Call to 'X' may throw 'T'` | a deferred expression that calls a throwing function without the `try` prefix |
-
-A bare `defer;` is a parse error: an expression, a block, or a variable declaration must follow the keyword. `defer` is a statement, so it only appears inside a statement block: a function or accessor body, or a body owned by another statement such as an `if`, a loop, or a `try`. A bare `{ }` is not a statement of its own, so nesting a defer means nesting it in a construct that owns a body.
-
-If a deferred body itself raises, that exception continues to unwind, and the defers that have not run yet still drain on the way out.
-
-## Remarks
-
-**Every scope owns its defers.** A scope is a method body or any braced block inside it, including a loop body, an `if` body, a `try` body, and a `defer` block itself. When a block ends, the defers registered in that block run; nested blocks run their defers before the blocks that contain them.
-
-**A defer runs at scope exit, not where it is written.** The deferred code is skipped on the way through the scope. Every exit path (reaching the end of the block, `return`, `break`, `continue`, or an exception) runs the work still pending for the scopes being left.
-
-**Order is reverse registration.** Within one scope, the last `defer` written runs first. Across nested scopes, the innermost scope drains completely before the enclosing scope drains anything.
-
-**`return` evaluates first, then drains.** A `return expr` evaluates `expr`, then runs every pending defer, and only then returns. The caller cannot observe a result before the cleanup that belongs to producing it has run.
-
-**`break` and `continue` drain the loop body.** Both jumps first drain the defers registered since the loop was entered (including those registered in blocks nested inside the body) and then jump. A `defer` written in a loop body runs once per iteration on every exit path: the end of the body, a `continue`, a `break`, or an exception. See [Loops](/syntax/control-flow/loops).
-
-**Exceptions drain up to the handler.** When an exception is raised inside a `try` block, the defers registered inside that block run before the matching handler is entered. When the function has no handler left, every pending defer runs before the exception leaves the function, so each function cleans up its own scopes as the exception passes through it. A deferred body that raises stops its drain, and the remaining defers run as the next handler is reached or as the exception continues to unwind.
-
-**`drop` before `IDisposable`.** A resource defer resolves the release in this order: the type's own `drop` member, then `IDisposable.Dispose`. A type that declares both is released through `drop`, and `Dispose` does not run. A nullable resource is released through its underlying type, so `T?` where `T` declares `drop` is released the same way. Because `drop` is the type's finalizer, it also runs when an object is reclaimed without a scope releasing it; `Dispose` runs only when a `defer` (or an explicit call) reaches it.
-
-**Resource defers release exactly once.** The declaration in a resource defer adds no implicit release of its own, so the value is finalized or disposed once, at the end of the scope. That matters because a plain local of a droppable type is already released when its scope ends; write a resource defer when the type offers only `IDisposable`, when the value is nullable, or when you want the release stated at the declaration.
-
-**Nullable resource defers.** `defer v: T? = expr;` where `T` implements `IDisposable` tests the value at scope exit and calls `Dispose` only when it is not `null`; a `null` value owns nothing and is skipped. When the underlying type declares `drop` instead, the release ignores a `null` as well.
-
-**Deferred bodies are checked at scope exit.** A deferred body is checked as if it ran at the end of its scope, with the null facts that hold there. A nullable local that is still non-null at that point can be read inside the defer as a non-null value; the same code is rejected if the local is assigned `null` before the scope ends. Capture the value into a non-nullable local before deferring when the deferred body needs a snapshot.
-
-**The deferred expression sees the values of the moment it runs.** `defer expr;` evaluates `expr` at scope exit, so it reads whatever the variables hold then. A resource defer is the other way round: its initializer runs at the statement, so the object exists immediately and only its release is delayed.
-
-**Async functions keep their pending defers.** A suspended function retains its defers across `await`, so a scope that resumes and then exits still runs exactly the defers it registered.
-
-**The REPL gives every line a scope.** A `defer` typed at the interactive prompt runs when that line finishes, because each line is executed as its own scope.
-
-## Examples
-
-### A deferred expression
-
-```csharp
-using stdio;
-
-func Main() -> void
-{
-    println("start");
-
-    defer println("cleanup");
-
-    println("body");
-}
-```
-
-The program prints `start`, `body`, `cleanup`. The `defer` is registered after `println("start")` and before `println("body")`, so it runs last.
-
-### A deferred block
-
-```csharp
-using stdio;
-
-func Main() -> void
-{
-    text: string? = "kept";
-
-    defer
-    {
-        resolved: string = text;
-        println(resolved);
-    }
-
-    println("body");
-    println(text);
-}
-```
-
-The block runs as a unit at scope exit, printing `body`, `kept`, then `kept` again from the deferred body. The deferred read of `text` is legal because the compiler knows that `text` cannot be `null` once the scope ends.
-
-### Nested scopes drain inside out
+Every braced block is its own scope, including an `if` body, a loop body, a `try` body, and a `defer` block itself. When a block ends, its defers run before the enclosing block resumes. Within one scope, the last `defer` written runs first.
 
 ```csharp
 using stdio;
@@ -209,9 +80,47 @@ func Main() -> void
 }
 ```
 
-The `if` body is its own scope, so its two defers drain when the body ends, before `leave` runs. The output is `inside`, `inner-1`, `inner-2`, `leave`, `outer defer`.
+```text
+inside
+inner-1
+inner-2
+leave
+outer defer
+```
 
-### A resource defer with IDisposable
+A `return expr` evaluates the expression first, then runs every pending defer, and only then returns, so the caller cannot observe the result before the cleanup has run.
+
+## Nullable values at scope exit
+
+A deferred body is checked as if it ran at the end of its scope, using the null facts that hold there. The deferred expression also sees the values of the moment it runs. Here `text` is non-null at scope exit, so assigning it to a `string` inside the defer is legal. If the local were assigned `null` before the scope ends, the compiler would report `Nullable value is always 'null' here`.
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    text: string? = "kept";
+
+    defer
+    {
+        resolved: string = text;
+        println(resolved);
+    }
+
+    println("body");
+    println(text);
+}
+```
+
+```text
+body
+kept
+kept
+```
+
+## Resource defers
+
+A resource defer declares a variable whose initializer runs at the statement, so the object exists immediately and the name is usable afterwards. The release runs at scope exit: the type's own `drop` member when it declares one, otherwise `IDisposable.Dispose`. A type with neither is rejected. The release happens once, at the end of the scope.
 
 ```csharp
 using stdio;
@@ -250,9 +159,16 @@ func Main() -> void
 }
 ```
 
-The return path drains the defer before the value reaches the caller, so the program prints `7` and then `1`. That is one release in total.
+```text
+7
+1
+```
 
-### A resource defer with drop
+The return path drains the defer before the value reaches the caller, so `Released` is already `1` when `Main` prints it.
+
+## drop finalizers
+
+A type that declares `drop` has a finalizer. A plain local of that type is released when its scope ends even without a `defer`, and the finalizer also runs later when the value is reclaimed. Write a resource defer when the type offers only `IDisposable`, when the value is nullable, or when you want the release stated at the declaration.
 
 ```csharp
 using stdio;
@@ -289,9 +205,15 @@ func Main() -> void
 }
 ```
 
-No `defer` is needed: `session` is a local whose type declares `drop`, so its finalizer runs when `Run` exits. The output is `primary`, `1`, `0`.
+```text
+primary
+1
+0
+```
 
-### drop wins over Dispose
+## drop wins over Dispose
+
+When a type declares both `drop` and `IDisposable`, a resource defer resolves to `drop` and `Dispose` does not run.
 
 ```csharp
 using stdio;
@@ -325,9 +247,14 @@ func Main() -> void
 }
 ```
 
-`Tracked` declares both releases, so the defer resolves to `drop` when `Run` returns. The program prints `0` for `Disposed` and `1` for `Dropped`, and `Dispose` does not run.
+```text
+0
+1
+```
 
-### A nullable resource defer
+## Nullable resource defers
+
+`defer v: T? = expr;` tests the value at scope exit and releases it only when it is not `null`. A `null` value owns nothing and is skipped, whether the underlying type uses `drop` or `IDisposable`.
 
 ```csharp
 using stdio;
@@ -359,9 +286,16 @@ func Main() -> void
 }
 ```
 
-The first call releases the value it was given; the second releases nothing. The output is `body`, `1`, `body`, `1`.
+```text
+body
+1
+body
+1
+```
 
-### Defer inside a loop
+## Defer in loops
+
+A `defer` written in a loop body runs once per iteration on every exit path: the end of the body, `continue`, `break`, or an exception. Both jumps first drain the defers registered since the loop body was entered. See [Loops](/syntax/control-flow/loops).
 
 ```csharp
 using stdio;
@@ -382,9 +316,19 @@ func Main() -> void
 }
 ```
 
-`continue` drains the defers registered in the loop body before jumping to the next iteration, so the program prints `0`, `cleanup`, `cleanup`, `2`, `cleanup`. Iteration `1` skips `println(i)` but still runs its defer.
+```text
+0
+cleanup
+cleanup
+2
+cleanup
+```
 
-### Defer during exception unwinding
+Iteration `1` skips `println(i)` but still runs its defer.
+
+## Defer during exception unwinding
+
+An exception drains the defers above the handler it reaches, or all pending defers if the function has no handler. Each function cleans up its own scopes as the exception passes through it. The `try Inner();` prefix marks the call as deliberately propagating its exception; see [Exceptions and Error Handling](/syntax/control-flow/exceptions).
 
 ```csharp
 using stdio;
@@ -417,7 +361,26 @@ func Main() -> void
 }
 ```
 
-`try Inner();` marks the call as deliberately propagating its exception, which the compiler otherwise rejects. Each function drains its own defers as the exception passes through it, so the output is `inner throwing`, `inner cleanup`, `outer cleanup`, `caught`.
+```text
+inner throwing
+inner cleanup
+outer cleanup
+caught
+```
+
+An async function keeps its pending defers across `await`, so a scope that resumes and then exits runs exactly the defers it registered. At the interactive prompt, every line has its own scope, so a `defer` typed there runs when that line finishes.
+
+## Common errors
+
+| Diagnostic | Cause |
+| --- | --- |
+| `'defer' on a variable requires a type that declares 'drop' or implements IDisposable` | a resource defer on a type with neither |
+| `'drop' needs a reference type` | a `drop` member on a type whose payload is a native C value |
+| `'drop' is an instance member` | a `static drop` declaration |
+| `Nullable value is always 'null' here` | a deferred body reads a nullable local that is null at scope exit |
+| `Nullable value may be 'null' here; check for 'null' or use '??'` | a deferred body reads a nullable local that may be null at scope exit |
+| `Call to 'X' may throw 'T'` | a deferred expression that calls a throwing function without the `try` prefix |
+| `Expected expression` | a bare `defer;` |
 
 ## See also
 
@@ -426,16 +389,5 @@ func Main() -> void
 - [drop and weak](/syntax/resource-management/drop-and-weak): the `drop` finalizer and weak references in full.
 - [Object Lifetime](/syntax/resource-management/object-lifetime): who owns a value, and when it is released.
 - [Garbage Collection](/syntax/resource-management/garbage-collection): how `drop` finalizers run and why strong cycles leak.
-- [Nullability](/syntax/fundamentals/nullability): `T?`, `null`/`nil`, and the null checks a deferred body is checked against.
+- [Nullability](/syntax/fundamentals/nullability): `T?`, `null`, and the null checks a deferred body is checked against.
 - [Structs](/syntax/object-oriented/structs): where a `drop` member may be declared.
-
-## Source
-
-- `defer` classification, expression, block, and variable forms: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
-- The `drop` declaration: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp) and [`ShardScript/src/pragmatic/LayoutGenerator.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/LayoutGenerator.cpp)
-- Defer emission, scope drains, and the `drop`-before-`Dispose` resolution: [`ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Statements.cpp)
-- `DEFER`, `DEFER_BREAK`, `DEFER_DRAIN`, and `FINALIZE` opcodes: [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
-- The defer stack, `drain_defers`, and exception-time draining: [`ShardScript/include/shard/runtime/CallStackFrame.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/runtime/CallStackFrame.hpp) and [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)
-- Deferred bodies checked at scope exit: [`ShardScript/src/semantic/NullableFlowAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/NullableFlowAnalyzer.cpp)
-- The `IDisposable` interface: [`ShardScript/src/semantic/components/Interfaces.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Interfaces.cpp)
-- Resource defers, nullable defers, and `drop` finalizers: [`tests/semantic/dispose_hook.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/dispose_hook.shard), [`tests/semantic/nullable_defer_flow.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/nullable_defer_flow.shard), and [`tests/semantic/drop_finalizer.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/drop_finalizer.shard)

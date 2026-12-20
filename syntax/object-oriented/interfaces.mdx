@@ -5,7 +5,7 @@ description: "Interface contracts in ShardScript v0.7: declaration syntax, allow
 
 ## Summary
 
-An `interface` declares a named contract: methods, properties, and indexers that an implementing type must provide. ShardScript has no `class`, so a `struct` (the only user-defined type) is what implements interfaces, and a struct's base list may contain interfaces only. An interface has no base list of its own, no member bodies, and it may not declare fields, constructors, or operators. Its members are public and virtual, and a call through an interface reference runs the implementing struct's member for the receiver's concrete type.
+An `interface` declares a named contract: methods, properties, and indexers that an implementing type must provide. A `struct` (the only user-defined type) is what implements interfaces, and a struct's base list may contain interfaces only. An interface has no base list of its own, no member bodies, and it may not declare fields, constructors, or operators. Its members are public and virtual, and a call through an interface reference runs the implementing struct's member for the receiver's concrete type.
 
 ## Syntax
 
@@ -125,12 +125,13 @@ Every entry below is a compile-time error unless stated otherwise.
 | A struct whose base entry is not an interface | `Base type must be an interface` |
 | A missing or mismatched implementing member | `Type '<X>' does not implement member '<member>' of interface '<I>'` |
 | An implementing method with no body | `Method should have a Body, as it's not marked as 'abstract'` |
+| Storing a primitive or enum value in an interface-typed local | `Cannot store scalar value of type 'int' in reference-typed local 'count': boxing value types is a temporary compiler limitation` |
 
 At run time, if a null receiver ever reaches an interface call, the program raises a `RuntimeException` whose message is `NullReferenceException`. A non-nullable interface reference cannot be null, and the nullable flow analysis rejects a `T?` use that has not been proven non-null, so well-analyzed code cannot reach that path.
 
 ## Remarks
 
-**Only a struct implements an interface.** A struct lists every interface it implements after `:`; a base entry that resolves to a struct, enum, or delegate is rejected with `Base type must be an interface`. There is no class inheritance and no interface inheritance, so two interfaces cannot be combined into a derived interface. A struct lists each one.
+**Only a struct declares interfaces.** A struct lists every interface it implements after `:`; a base entry that resolves to a struct, enum, or delegate is rejected with `Base type must be an interface`. Enums do not use a base list, but every enum implements `IPrintable` automatically. There is no class inheritance and no interface inheritance, so two interfaces cannot be combined into a derived interface. A struct lists each one.
 
 **What an interface may declare.** Methods (`func Name(...) -> T;`), properties (`Name -> T { get; }` / `{ get; set; }`), and indexers (`Name[index: T] -> U { get; }` / `{ get; set; }`). Indexer contracts are fully supported and are how `IIndexable<T>` is expressed. Fields, constructors, operators, property initializers, and any accessor or method body are rejected.
 
@@ -143,7 +144,7 @@ At run time, if a null receiver ever reaches an interface call, the program rais
 | Interface | Members | Notes |
 | --- | --- | --- |
 | `IDisposable` | `func Dispose() -> void;` | A `defer name: Type = expr;` calls `Dispose` when the enclosing scope exits. |
-| `IPrintable` | `func ToString() -> string;` | `print` and `println` accept any `IPrintable`. |
+| `IPrintable` | `func ToString() -> string;` | `print` and `println` accept any `IPrintable`; every enum implements it automatically. |
 | `IHashable` | `func GetHashCode() -> int;` | Conformed to by `bool`, `int`, `float`, `char`, `byte`, `nint`, and `string`. |
 | `IComparable<T>` | `func CompareTo(other: T) -> int;` | Returns a negative value, zero, or a positive value. Each of those primitives also implements `IComparable<itself>`. |
 | `IIndexable<T>` | `Count -> int { get; }` and `Name[index: int] -> T { get; }` | The index-based iteration contract used by `for x in source`. |
@@ -152,6 +153,8 @@ At run time, if a null receiver ever reaches an interface call, the program rais
 | `IThrowable` | `message -> string { get; }` and `stack_trace -> string { get; set; }` | Implemented by a custom exception so it can be caught as `IThrowable`. |
 
 **Primitive conformance.** The primitives listed above satisfy both `IHashable` and `IComparable<Self>`, which is what makes a constrained generic such as `func CompareOf<T>(left: T, right: T) -> int where T : IComparable<T>` usable with `int`, `float`, `string`, `bool`, `char`, `byte`, and `nint`. A struct that declares neither conformance cannot satisfy those constraints.
+
+**Scalar values in interface locals.** An interface-typed local can hold a struct or a string because both are reference-shaped. A primitive or enum value cannot be stored in one: `count: IPrintable = 5;` and `ip: IPrintable = Perm.Read;` fail with `Cannot store scalar value of type 'int' in reference-typed local 'count': boxing value types is a temporary compiler limitation`. Passing the value directly to a parameter of the interface type still works, so call `Show(5)` rather than store `5` in an `IPrintable` local.
 
 **Equality helper.** The root namespace exposes a generic `Equals(left, right) -> bool` function, valid for any `T : IComparable<T>`. It reports whether `left.CompareTo(right)` is zero and is also reachable as an extension, `left.Equals(right)`.
 
@@ -548,14 +551,3 @@ A custom exception is a struct that implements `IThrowable`: it must provide a `
 - [Deferred Execution](/syntax/control-flow/deferred-execution): `defer`, which drives `IDisposable.Dispose`.
 - [Virtual Machine](/implementation-details/virtual-machine): how the runtime executes a program, including interface calls.
 - [Bytecode](/implementation-details/bytecode): the instruction set the compiler produces.
-
-## Source
-
-- Interface parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp) (`read_interface_declaration`)
-- Member restrictions and virtual/public marking: [`ShardScript/src/semantic/DeclarationCollector.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/DeclarationCollector.cpp)
-- Base-list binding and conformance: [`ShardScript/src/semantic/TypeBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/TypeBinder.cpp), [`ShardScript/src/semantic/SemanticModel.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SemanticModel.cpp)
-- Built-in interfaces: [`ShardScript/src/semantic/components/Interfaces.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Interfaces.cpp), [`ShardScript/src/semantic/components/Enumerables.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Enumerables.cpp)
-- Primitive `IHashable` / `IComparable<T>` conformance and `Equals`: [`ShardScript/src/semantic/components/PrimitiveHashAndCompare.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/PrimitiveHashAndCompare.cpp), [`ShardScript/src/semantic/components/Equality.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/components/Equality.cpp)
-- Interface vtable slots and emission: [`ShardScript/src/pragmatic/PragmaticAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/pragmatic/PragmaticAnalyzer.cpp), [`ShardScript/src/compilation/ByteCodeEmitter.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter.cpp)
-- Dispatch at run time: [`ShardScript/src/runtime/VirtualMachine.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine.cpp)
-- Tests: [`ShardScript/tests/semantic`](https://github.com/Rikitav/ShardScript/tree/master/tests/semantic)

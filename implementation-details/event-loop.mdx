@@ -302,14 +302,12 @@ The VM obtains the raw loop for a library with:
 uv_loop_t* loop = static_cast<uv_loop_t*>(state.get_vm().get_async().get_event_loop().get_native_loop());
 ```
 
-### What does not exist
+### Scheduling model
 
-There is no `RunOnThreadPool`, no `uv_async_t` hand-off, no `std::thread` and no thread pool anywhere
-in the engine. CPU-bound work is not offloaded: it runs on the loop thread like everything else, so
-heavy computation belongs in a native library that the script calls, not in an async task. There is
-also no `Task.Wait`, no `Task.Shoot`, no `ValueTask<T>` and no `CancellationToken`; the root namespace
-provides `Task`, `Task<T>`, `Task.Delay(ms)`, `ContinueWith`, `TaskCompletionSource<T>` with a
-lowercase `.task` property, and `Action`.
+CPU-bound work is not offloaded: it runs on the loop thread like everything else, so heavy
+computation belongs in a native library that the script calls, not in an async task. Asynchronous
+work uses the root-namespace types `Task`, `Task<T>`, `Task.Delay(ms)`, `ContinueWith`,
+`TaskCompletionSource<T>` with a lowercase `.task` property, and `Action`.
 
 ## Examples
 

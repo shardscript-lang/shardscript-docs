@@ -116,7 +116,7 @@ All 83 opcodes in `OperationCode.hpp`, grouped by role:
 | Deferred execution | `DEFER`, `DEFER_BREAK`, `DEFER_DRAIN` |
 
 <Note>
-There is no `NEWOBJECT`, no `CALLINTERFACE`, and no `BR_NULL`. Construction is `ALLOC_HEAP`, and it is
+Construction is `ALLOC_HEAP`, and it is
 emitted only when the placement verdict for a construction is `Heap`; a stack-placed or
 return-buffer-placed value is built directly into frame storage. Interface dispatch reuses
 `CALLMETHODSYMBOL`: when the interface-slot operand is not `DirectCallSlot`, the implementation is
@@ -137,7 +137,7 @@ objects instead of `NEWDELEGATE`.
 - `CALLMETHODSYMBOL` has three operands: the `MethodSymbol*`, a `std::uint32_t` interface slot (or
   `DirectCallSlot`), and a `std::uint16_t` return slot. Its full encoding is 2 + 8 + 4 + 2 = 16 bytes.
 - `JUMP_TABLE` carries a `std::uint32_t` count followed by that many 8-byte targets. It exists for
-  dense dispatch tables; the language has no `switch` statement.
+  dense dispatch tables.
 - `SET_FIELD_SCALAR`, `INIT_FIELD_PTR`, `SET_FIELD_NULL`, and `SET_FIELD_PTR` are specialized write
   barriers. `STOREFIELD` is the generic form that inspects the field kind at run time.
 - `LOAD_SLOT_ADDR` pushes the address of a frame slot instead of its value, which is how a

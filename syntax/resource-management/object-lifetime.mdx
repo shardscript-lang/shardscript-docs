@@ -22,7 +22,7 @@ Knowing what keeps an object alive and how cycles behave is what makes memory be
 
 ### Reference semantics
 
-`struct` is the only user-defined type kind. There is no `class`, and a `struct` cannot inherit, only implement interfaces. Every `struct` instance is an object with identity. Assignment and argument passing copy the reference, so two names can denote one object:
+`struct` is the only user-defined type kind, and it implements interfaces. Every `struct` instance is an object with identity. Assignment and argument passing copy the reference, so two names can denote one object:
 
 ```csharp
 using stdio;
@@ -221,7 +221,7 @@ A managed wrapper can hold an opaque native pointer in an `nint` field. The runt
 - [Deferred Execution](/syntax/control-flow/deferred-execution): `defer` in its statement and resource forms.
 - [Structs](/syntax/object-oriented/structs): the only user-defined type kind, and why it has reference semantics.
 - [Primitive Types](/syntax/fundamentals/primitive-types): the inline scalar types.
-- [Nullability](/syntax/fundamentals/nullability): `T?`, `nil`, and narrowing a cleared weak or nullable field.
+- [Nullability](/syntax/fundamentals/nullability): `T?`, `null`, and narrowing a cleared weak or nullable field.
 - [Fields and Properties](/syntax/object-oriented/fields-and-properties): instance fields, the `weak` modifier, and static fields.
 - [Async Functions](/syntax/async/async-functions): suspended functions, structured concurrency, and child lifetimes.
 - [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime): pinning wrappers and releasing native handles.

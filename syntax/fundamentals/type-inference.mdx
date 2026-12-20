@@ -1,43 +1,28 @@
 ---
 title: Type Inference
-description: How ShardScript infers local variable, return, loop-variable, array-element and generic type arguments at compile time, always to a concrete type.
+description: How ShardScript infers local variable, return, loop-variable, array-element, and generic type arguments at compile time, always to a concrete type.
 ---
 
 ## Summary
 
-ShardScript is statically typed: every expression has one concrete type before the program runs. Type inference determines that type from context: an initializer, a target type, the `return` expressions of a function, or the arguments of a generic call. Inference is a source-level convenience. It introduces no dynamic type and postpones no type check to runtime.
+Every expression in ShardScript has one concrete type before the program runs. Inference determines that type from context: an initializer, a target type, the `return` expressions of a function, or the arguments of a generic call. It introduces no dynamic type and postpones no type check to runtime.
 
-## What problem it solves
+## What this page covers
 
-Without inference, every local variable repeats a type that its initializer already states:
+| Case | What you will see |
+| --- | --- |
+| [Local variables](#local-variables) | What `:=` infers from an initializer |
+| [Target-typed literals](#target-typed-literals) | Integer literals bound by an explicit annotation |
+| [Return types](#return-types) | Omitting the `-> Type` clause |
+| [Array literals and ranges](#array-literals-and-ranges) | Element-type selection and lazy ranges |
+| [Loop variables](#loop-variables) | The type the `for` identifier receives |
+| [Null, default, and nullable values](#null-default-and-nullable-values) | Why these initializers need a type |
+| [Generic type arguments](#generic-type-arguments) | Inferring type parameters from arguments |
+| [Common errors](#common-errors) | Inference failures and their messages |
 
-```csharp
-func Main() -> void
-{
-    count: int = 42;
-    ratio: float = 3.5;
-    values: int[] = [10, 20, 30];
-}
-```
+## Local variables
 
-The declare-assign operator `:=` removes the repetition while producing the same typed variable:
-
-```csharp
-func Main() -> void
-{
-    count := 42;
-    ratio := 3.5;
-    values := [10, 20, 30];
-}
-```
-
-Each variable still has a concrete type, so later assignments and overload resolution behave exactly as if the annotation had been written.
-
-## How it works
-
-### Local variables
-
-A declaration with `:=` has no type annotation. The type of the initializer becomes the variable's type. From then on the variable is fixed:
+A declaration with `:=` has no type annotation. The type of the initializer becomes the variable's type, and that type is fixed from then on.
 
 ```csharp
 using stdio;
@@ -63,7 +48,15 @@ func Main() -> void
 }
 ```
 
-The inferred types in that program are:
+```text
+42
+3.5
+true
+65
+ShardScript
+3
+20
+```
 
 | Initializer | Inferred type |
 | --- | --- |
@@ -73,15 +66,42 @@ The inferred types in that program are:
 | `'A'` | `char` |
 | `"ShardScript"` | `string` |
 | `[10, 20, 30]` | `int[]` |
-| `new Widget("first")` | `Widget` |
-| a call expression | the callee's return type |
-| `1..&4` | a lazy range |
 
-`var` is not an inference keyword. `var value = 5;` does not parse, and `var` used as a type is rejected with "Implicitly typed variables are not supported". There is also no `any` type: an inferred variable ends up with a concrete type, and an unknown type name fails binding.
+A constructor call infers the constructed type, a function call infers the callee's return type, and a range literal infers a lazy range. An unknown type name fails binding.
 
-### Return types
+## Target-typed literals
 
-The `-> Type` clause on a function is optional. When it is omitted, the return type is inferred from the expressions the body returns, or from the expression body of an arrow-shaped function:
+An explicit type annotation supplies a target for an integer literal. When the target is `float`, `char`, `byte`, or `nint`, including a nullable form such as `float?`, the literal is bound to that type instead of `int`.
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    scale: float = 2;
+    code: char = 65;
+    small: byte = 10;
+    address: nint = 0;
+
+    println(scale);
+    println(code.ToString());
+    println(small);
+    println(address);
+}
+```
+
+```text
+2
+A
+10
+0
+```
+
+Inference with `:=` has no target type, so `count := 2;` stays `int`. The same target typing applies in an assignment, a `return` value, a call or constructor argument, an array literal element, and a unary `-` or `+` directly on the literal. It does not flow into binary arithmetic: `scale: float = 1 + 2;` adds two `int` literals, so write a `float` operand or `as float` when the result must be a `float`.
+
+## Return types
+
+The `-> Type` clause on a function is optional. When it is omitted, the return type comes from the expressions the body returns, or from the expression body of an arrow-shaped function. A function with no `return` statement, or with a bare `return;`, infers `void`. Mutually recursive functions that both omit the clause fail with `Method '<name>' return type not resolved` because neither return type can be resolved first.
 
 ```csharp
 using stdio;
@@ -103,11 +123,14 @@ func Main() -> void
 }
 ```
 
-A function that returns no value must still say `-> void`. Without the clause its return type stays unresolved, and calling it fails with "Method ... return type not resolved".
+```text
+5
+10
+```
 
-### Array literals and ranges
+## Array literals and ranges
 
-When a collection literal has a target type, that target decides the element type. Without a target type, the element type is the one that occurs most often; the remaining elements must then be assignable to it:
+Without a target type, an array literal takes the element type that occurs most often, and every other element must be assignable to it. A range literal such as `1..&4` is a lazy sequence, not an array; wrapping it in brackets produces an array with the range as its single element.
 
 ```csharp
 using stdio;
@@ -133,33 +156,36 @@ func Main() -> void
 }
 ```
 
-`numbers` is `int[]` with three elements. `range` is a lazy range sequence, not an array. `wrapped` is an array with exactly one element, that range, because the brackets wrap the range expression rather than expanding it.
-
-The most-frequent rule means that mixing element types can fail. In `[1, 2, 3.5]` the chosen element type is `int` (two of three elements), so `3.5` is rejected with "Element have type different from collection's target type". For a mixed literal, spell every element in the element type you want, for example `[1.0, 2.0, 3.5]`.
-
-An empty literal carries no type at all. `empty := [];` fails with "collection expression without a bound element type is not yet supported by the code generator"; a target type is required:
-
-```csharp
-func Main() -> void
-{
-    empty: int[] = [];
-}
+```text
+3
+1
+11
+21
+31
+1
+2
+3
+4
 ```
 
-### Loop variables
+The frequency rule means mixed literals can fail. In `[1, 2, 3.5]` the chosen element type is `int` (two of three elements), so `3.5` is rejected with `Cannot add element of type 'float' to collection expecting 'int'`. Spell every element in the type you want, for example `[1.0, 2.0, 3.5]`.
 
-The `for` identifier carries no annotation. Its type is inferred from the expression being iterated:
+An empty literal carries no type at all. `empty := [];` fails with `Not yet supported: collection literal without an inferred element type`; annotate the declaration with `empty: int[] = [];`.
+
+## Loop variables
+
+The `for` identifier carries no annotation. Its type comes from the expression being iterated:
 
 - an array yields its element type,
 - a range yields `int`,
 - `IEnumerable<T>` yields `T`,
-- `IIndexable<T>` or a structural `Count` plus indexator yields the indexator result.
+- `IIndexable<T>`, or a structural `Count` plus indexer, yields the indexer result.
 
-### Null, default and nullable values
+## Null, default, and nullable values
 
-`null` (and its alias `nil`) has no type of its own, so it cannot drive inference. `x := null;` fails with "Cannot infer a type from 'null'; annotate the variable". The same applies to `default`: `x := default;` fails with "Cannot deduce the type of 'default'; add an explicit type". Use an explicit annotation or the explicit form `default(T)`.
+A bare `null` has no type of its own, so it cannot drive inference: `x := null;` fails with `Cannot infer a type from 'null'; annotate the variable`. The explicitly typed form supplies the type, so `x := null(int);` infers `int?`. The same applies to `default`: `x := default;` fails with `Cannot deduce the type of 'default'; add an explicit type`.
 
-A nullable initializer produces a nullable local, so a function returning `Widget?` gives the inferred variable the type `Widget?`:
+A nullable initializer produces a nullable local, so a function returning `Widget?` gives the inferred variable the type `Widget?`.
 
 ```csharp
 using stdio;
@@ -200,9 +226,13 @@ func Main() -> void
 }
 ```
 
-### Generic type arguments
+```text
+first
+```
 
-When a generic function or method is called without explicit type arguments, the declared parameter types are matched against the argument types to infer each type parameter:
+## Generic type arguments
+
+When a generic function or method is called without explicit type arguments, the declared parameter types are matched against the argument types to infer each type parameter.
 
 ```csharp
 using stdio;
@@ -222,29 +252,22 @@ func Main() -> void
 }
 ```
 
+```text
+42
+7
+```
+
 If a type parameter cannot be determined from the arguments, supply the type arguments explicitly with `Echo<int>(...)`. Inference does not guess from the assignment target.
 
-## Key ideas
+## Common errors
 
-- Inference is compile time only: `:=` behaves exactly like the explicit annotation.
-- An inferred local for `null`, `default` or `[]` is impossible; those forms need a target type.
-- The array-literal element type is chosen by frequency, not by the first element.
-- Ranges are lazy sequences. They are not arrays and have no `Length`.
-- Implicit numeric widening is part of the type system: `byte`, `char`, `nint` and enums widen to `int`, and numeric types widen to `float`.
-- Functions may omit `-> Type` when they return a value; a value-less function must declare `-> void`.
-- Fields, parameters, properties and indexers require an explicit type.
-
-## When to use it / When not to use
-
-| Situation | Recommendation |
+| Diagnostic | Cause |
 | --- | --- |
-| A local whose initializer states the type | Use `:=`. |
-| A loop variable | Infer it; the syntax has no annotation. |
-| A generic call whose arguments mention every type parameter | Let the compiler infer the arguments. |
-| A field, property, parameter or indexer | Write the type; inference is not available. |
-| A function that returns nothing | Write `-> void`. |
-| `null`, `default` or `[]` | Write the target type. |
-| A public API signature | Prefer an explicit return type for readability even though it can be inferred. |
+| `Cannot infer a type from 'null'; annotate the variable` | `x := null;` |
+| `Cannot deduce the type of 'default'; add an explicit type` | `x := default;` |
+| `Not yet supported: collection literal without an inferred element type` | `x := [];` |
+| `Cannot add element of type 'float' to collection expecting 'int'` | `values := [1, 2, 3.5];` |
+| `Method '<name>' return type not resolved` | mutually recursive functions that omit `-> Type` |
 
 ## Related articles
 

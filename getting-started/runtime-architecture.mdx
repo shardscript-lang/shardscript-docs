@@ -160,8 +160,7 @@ time; script code yields only at an `await`.
 `Task.Delay(ms)` is the canonical path. It schedules a one-shot timer on the loop; when the timer
 fires, the task settles and any code awaiting it is ready to resume.
 
-Awaiting has no compiler-generated state machine. An `async func` declares its unwrapped result
-type: `async func Double(x: int) -> int` gives callers a `Task<int>`, and the callers receive that
+An `async func` declares its unwrapped result type: `async func Double(x: int) -> int` gives callers a `Task<int>`, and the callers receive that
 task. When an `async func` reaches `await` on a task that has not settled, it suspends there with
 its locals intact and yields to the event loop. An ordinary (non-async) function that reaches
 `await`, including `Main`, runs the event loop until the task settles and then continues with the

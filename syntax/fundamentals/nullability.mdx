@@ -1,18 +1,19 @@
 ---
 title: Nullability
-description: "Nullable types in ShardScript: T?, nil, the ?? operator, lifted operators, nullable casts, default values, nullable generics, and flow-sensitive null narrowing."
+description: "Nullable types in ShardScript: T?, null, null(T), the ?? operator, lifted operators, nullable casts, default values, nullable generics, and flow-sensitive null narrowing."
 ---
 
 ## Summary
 
-Types in ShardScript are non-nullable by default. A type annotation may be suffixed with `?` to form a nullable type (`T?`) that can hold either a `T` value or `nil`. Nullable values are checked at compile time, so a use that has not been proven non-null is a compile error rather than a null dereference.
+Types in ShardScript are non-nullable by default. A type annotation may be suffixed with `?` to form a nullable type (`T?`) that can hold either a `T` value or `null`. Nullable values are checked at compile time, so a use that has not been proven non-null is a compile error rather than a null dereference.
 
 ## Syntax
 
 | Form | Meaning |
 | --- | --- |
-| `T?` | Nullable type: a `T` value or `nil`. |
-| `null`, `nil` | The null literal. Two spellings of the same value. |
+| `T?` | Nullable type: a `T` value or `null`. |
+| `null` | The untyped null literal; its type comes from context. |
+| `null(T)` | An explicitly typed null literal whose type is `T?`. |
 | `left ?? right` | Null coalescing: `left` if it is not null, otherwise `right`. |
 | `expr as T?` | Nullable cast. |
 | `default`, `default(T)` | The default value of the target type or of `T`. |
@@ -30,8 +31,9 @@ names: string?[] = new string?[4];
 | Construct | Operand rules |
 | --- | --- |
 | `T?` | `T` must not be `void` and must not already be nullable. Nested nullability is rejected. |
-| `null` / `nil` | Assignable only where a nullable type is expected. |
-| `left ?? right` | `left` must be a value of a nullable type; the bare `null` literal is not a nullable type. |
+| `null` | Assignable only where a nullable type is expected. |
+| `null(T)` | `T` must not be `void`. If `T` is nullable the result keeps that type; otherwise the literal has type `T?`. |
+| `left ?? right` | `left` must be a value of a nullable type; the untyped `null` literal is not a nullable type, while `null(T)` is. |
 | Lifted operators | Both operands must have the same underlying type. Arithmetic requires a numeric underlying type, bit operators require an integral one, and relational operators require a comparable one. |
 | `==` / `!=` | Either or both sides may be nullable or the null literal. The types must be comparable. |
 | `expr as T?` | The target must be nullable. |
@@ -43,13 +45,14 @@ The right operand of `??` may be the null literal, another nullable value with t
 
 | Construct | Result type |
 | --- | --- |
-| `T?` binding or parameter | `T` or `nil`. |
+| `T?` binding or parameter | `T` or `null`. |
+| `null(T)` | `T?`, or `T` itself when `T` is already nullable. |
 | `left ?? right` | The underlying `T` when `right` is a value assignable to `T`; otherwise `T?`. |
-| Lifted arithmetic and bit operators | Nullable of the shared underlying type. If either operand is null, the result is `nil`. |
-| Lifted `<` `<=` `>` `>=` | `bool`. A comparison involving `nil` is `false`. |
+| Lifted arithmetic and bit operators | Nullable of the shared underlying type. If either operand is null, the result is `null`. |
+| Lifted `<` `<=` `>` `>=` | `bool`. A comparison involving `null` is `false`. |
 | `==` / `!=` | `bool`. Two nulls are equal; a null and a value are not. |
 | `expr as T?` | The target nullable type. |
-| `default(T)` | The default value of `T`: zero for numeric and `bool` values, `nil` for a nullable `T`, and a fresh instance for a struct type. |
+| `default(T)` | The default value of `T`: zero for numeric and `bool` values, `null` for a nullable `T`, and a fresh instance for a struct type. |
 
 ## Exceptions / Errors
 
@@ -61,25 +64,26 @@ Every entry below is a compile-time error unless stated otherwise.
 | `void?` | Nullable of 'void' is not a valid type |
 | `value: int = null;` | Cannot assign 'null' to non-nullable type 'int' |
 | `x := null;` | Cannot infer a type from 'null'; annotate the variable |
-| Using a `T?` value where `T` is required and non-nullness is unproven | cannot prove that this nullable value is non-null; check for null or use ?? |
-| Using a `T?` value that is known to be null | nullable value is always null here |
+| `null(void)` | 'null' cannot produce type 'void' |
+| Using a `T?` value where `T` is required and non-nullness is unproven | `Nullable value may be 'null' here; check for 'null' or use '??'` |
+| Using a `T?` value that is known to be null | `Nullable value is always 'null' here` |
 | `??` with a left operand that is not nullable, including `null ?? x` | Left operand of ?? must be a nullable value |
 | `??` whose right operand does not fit the underlying type | Type mismatch in ?? |
 | `1 as float?`, `1 as IWidget?`, `"text" as int?` | Cannot cast from `<source>` to `<target>` |
-| Comparing a nullable value with an incompatible type | Type mismatch in comparison |
+| Comparing a nullable value with an incompatible type | `Operator 'op_EqualsOperator' cannot be applied to operands of type 'int?' and 'string'` |
 | `default` with no inferable target type | Cannot deduce the type of 'default'; add an explicit type |
 | `default` for `string`, `T[]`, an interface, a delegate, or a bare type parameter | 'default' cannot produce type `<type>` |
-| Accessing `Value` or `HasValue` on a nullable | Member not found in the underlying type |
-
 <Info>
-There are no `Value`, `HasValue`, or `Some` members on a nullable type. Unwrap a value with a `!= null` check, a `??` fallback, or a nullable cast.
+Unwrap a value with a `!= null` check, a `??` fallback, or a nullable cast.
 </Info>
 
 At run time, unwrapping a null value raises a `RuntimeException` whose message is `InvalidOperationException: nullable value is null`; code that passes the compile-time null checks cannot reach that path.
 
 ## Remarks
 
-**Non-nullable by default.** `string`, `int[]`, a struct instance, an interface reference, and a delegate cannot be `nil`. Only a `T?` binding can. A `T` value is accepted wherever a `T?` is expected, and using a `T?` value as a `T` requires proof that it is not null.
+**Non-nullable by default.** `string`, `int[]`, a struct instance, an interface reference, and a delegate cannot be `null`. Only a `T?` binding can. A `T` value is accepted wherever a `T?` is expected, and using a `T?` value as a `T` requires proof that it is not null.
+
+**Explicitly typed null.** `null(T)` states the nullable type directly. `x: int? = null;` and `x: int? = null(int);` are equivalent, and `x := null(int);` infers `int?` where a bare `null` cannot. If `T` is already nullable, `null(T)` keeps that type, so `null(int?)` has type `int?`. `null(void)` is rejected with `'null' cannot produce type 'void'`.
 
 **Nullable types do not nest.** `T?` where `T` is already nullable is the same type, not a `(T?)?`. Repeating `?` in source is a compile error.
 
@@ -91,23 +95,11 @@ At run time, unwrapping a null value raises a `RuntimeException` whose message i
 
 **Nullable casts.** `expr as T?` accepts a value that already has the target type, the null literal, a value whose type is exactly the underlying type, or a reference-shaped type assignable to the underlying type, which is what lets a `Struct?` widen to an `Interface?`. It performs no conversion between underlying value types, so `1 as float?` is rejected while `4 as int?`, `label as IPrintable?`, and `wrapped as Label?` are accepted.
 
-**`default` and `default(T)`.** `default` takes its type from context; `default(T)` states it. For a primitive it produces zero, for a nullable it produces `nil`, and for a struct it creates an instance and runs the struct's parameterless constructor when one exists, including the implicit constructor that runs field initializers. A struct that declares only parameterized constructors yields an instance whose fields are zero, because no parameterless constructor is selected. `default` is unavailable for types that have no zero form: `string`, `T[]`, interfaces, delegates, and bare type parameters.
+**Target-typed literals through nullable targets.** A nullable target uses its underlying type for an integer literal: `b: byte? = 5;` binds `5` as `byte`, and `f: float? = 2;` binds `2` as `float`. The value then converts to the nullable type like an ordinary `T` to `T?` assignment. This is separate from `as T?`, which performs no conversion between underlying value types.
 
-**Nullable generics.** A generic declaration may use `T?` for any type parameter, and a nullable type argument is allowed with it:
+**`default` and `default(T)`.** `default` takes its type from context; `default(T)` states it. For a primitive it produces zero, for a nullable it produces `null`, and for a struct it creates an instance and runs the struct's parameterless constructor when one exists, including the implicit constructor that runs field initializers. A struct that declares only parameterized constructors yields an instance whose fields are zero, because no parameterless constructor is selected. `default` is unavailable for types that have no zero form: `string`, `T[]`, interfaces, delegates, and bare type parameters.
 
-```csharp
-struct Crate<T>
-{
-    public Item: T?;
-}
-
-func Maybe<T>(value: T?) -> T?
-{
-    return value;
-}
-```
-
-`Crate<int>` holds an `int?`, and the `T?` field of `Crate<int?>` also collapses to `int?` because nullability does not nest. The two generic constructions remain distinct types. `default(T)` stays unavailable for an unconstrained type parameter.
+**Nullable generics.** A generic declaration may use `T?` for any type parameter, and a nullable type argument is allowed with it. Nullability still does not nest, so the `T?` field of `Crate<int?>` collapses to `int?`, while `Crate<int>` and `Crate<int?>` remain distinct types. See [Generics](/syntax/object-oriented/generics) for the full rules.
 
 **Flow-sensitive narrowing.** A nullable value has a null state (definitely null, maybe null, or not null) tracked per *path*: a local or parameter, or a member chain read from one (`outer.Part.Item`). Narrowing applies to locals, parameters, fields, static fields, and properties whose body reads a tracked path.
 
@@ -122,9 +114,32 @@ func Maybe<T>(value: T?) -> T?
 - Inside a loop, facts about any path the loop body assigns are discarded before the body is checked, so a null check performed before the loop does not carry into a body that reassigns the value.
 - A `defer` body is checked as if it ran at scope exit, using the state after the last statement of the scope, in reverse registration order.
 
-The compiler reports an unproven use as `cannot prove that this nullable value is non-null; check for null or use ??`, and a use it can prove null as `nullable value is always null here`.
+The compiler reports an unproven use as `Nullable value may be 'null' here; check for 'null' or use '??'`, and a use it can prove null as `Nullable value is always 'null' here`.
 
 ## Examples
+
+Explicitly typed null values:
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    a := null(int);
+    b: string? = null(string);
+    c: int[]? = null(int[]);
+
+    println(a == null);
+    println(b == null);
+    println(c == null);
+}
+```
+
+```text
+true
+true
+true
+```
 
 Declaring, testing, coalescing, and forwarding nullable values:
 
@@ -141,7 +156,7 @@ func Echo(value: int?) -> int?
 public static func Main() -> void
 {
     present: int? = 5;
-    missing: int? = nil;
+    missing: int? = null;
 
     println(present != null);
     println(missing == null);
@@ -351,54 +366,6 @@ true
 0
 ```
 
-Nullable type parameters and nullable generic fields:
-
-```csharp
-using stdio;
-
-namespace demo;
-
-struct Crate<T>
-{
-    public Item: T?;
-}
-
-func Maybe<T>(value: T?) -> T?
-{
-    return value;
-}
-
-func Force<T>(value: T?, fallback: T) -> T
-{
-    return value ?? fallback;
-}
-
-public static func Main() -> void
-{
-    crate: Crate<int> = new Crate<int>();
-    crate.Item = 9;
-    println(crate.Item ?? 0);
-
-    nested: Crate<int?> = new Crate<int?>();
-    nested.Item = null;
-    println(nested.Item == null);
-
-    println(Maybe<int>(null) == null);
-    println(Force<int>(Maybe<int>(5), 0));
-}
-```
-
-```text
-9
-true
-true
-5
-```
-
-<Warning>
-The standard framework libraries (collections, LINQ, streams, filesystem, math, HTTP, sockets) are not documented yet. Nothing on this page depends on them.
-</Warning>
-
 ## See also
 
 - [Variables and Types](/syntax/fundamentals/variables-and-types): declaration forms, lexical scoping, and the type vocabulary.
@@ -407,14 +374,3 @@ The standard framework libraries (collections, LINQ, streams, filesystem, math, 
 - [Conditionals](/syntax/control-flow/conditionals): the conditions that drive narrowing, including `unless` and `if` expressions.
 - [Generics](/syntax/object-oriented/generics): type parameters used as `T?`.
 - [Deferred Execution](/syntax/control-flow/deferred-execution): why a `defer` body sees scope-exit state.
-- [Compiler Pipeline](/implementation-details/compiler-pipeline): how compilation checks and narrows nullable values.
-- [Garbage Collection](/syntax/resource-management/garbage-collection): when a nullable reference's value is reclaimed.
-
-## Source
-
-- Nullable type binding and `default` typing: [`ShardScript/src/semantic/TypeBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/TypeBinder.cpp), [`ShardScript/src/semantic/ExpressionBinder_Literals.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Literals.cpp)
-- Coalescing, lifted operators, and null comparisons: [`ShardScript/src/semantic/ExpressionBinder_Binary.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Binary.cpp)
-- Nullable casts: [`ShardScript/src/semantic/ExpressionBinder_Types.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_Types.cpp)
-- Flow-sensitive narrowing: [`ShardScript/include/shard/semantic/NullableFlowAnalyzer.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/semantic/NullableFlowAnalyzer.hpp), [`ShardScript/src/semantic/NullableFlowAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/NullableFlowAnalyzer.cpp)
-- Nullable bytecode emission: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp), [`ShardScript/include/shard/compilation/OperationCode.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/compilation/OperationCode.hpp)
-- Semantic tests: [`ShardScript/tests/semantic`](https://github.com/Rikitav/ShardScript/tree/master/tests/semantic)

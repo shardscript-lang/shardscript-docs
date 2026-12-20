@@ -5,73 +5,32 @@ description: "How ShardScript binds names to values: explicit type annotations, 
 
 ## Summary
 
-A variable in ShardScript is a named binding whose type is fixed at compile time. The language has exactly two declaration forms: `name: Type = value;` and `name := value;`. There is no type-first or implicitly typed form.
+A variable in ShardScript is a named binding whose type is fixed at compile time. There are exactly two local declaration forms: `name: Type = value;` and `name := value;`. Every binding needs an initializer.
 
-## What problem it solves
+## What this page covers
 
-Every operation depends on the exact type of its operands: which overload to call and which operator to apply. ShardScript fixes the type at the declaration site instead of at run time. Assignment compatibility, operator resolution, and dispatch are all decided before the program runs, so a mistyped value is a compile error rather than a runtime surprise.
+| Case | What you will see |
+| --- | --- |
+| [Declaring a local](#declaring-a-local) | The two declaration forms and their initializer rules |
+| [Reassignment keeps the type](#reassignment-keeps-the-type) | Why a binding never changes type after declaration |
+| [Inference is static](#inference-is-static) | What `:=` fixes and why `x := null` fails |
+| [Blocks are scoped](#blocks-are-scoped) | Where a local is visible and how shadowing works |
+| [Explicit type versus concrete type](#explicit-type-versus-concrete-type) | Declaring an interface binding instead of a struct binding |
+| [Built-in types](#built-in-types) | The type vocabulary available without a `using` directive |
+| [Values and references](#values-and-references) | What assignment copies |
+| [Choosing a form](#choosing-a-form) | When to annotate and when to infer |
 
-## How it works
+## Declaring a local
 
-A declaration introduces a name, an optional explicit type, and a mandatory initializer. A declaration is recognized by the identifier followed by `:` or `:=`.
+A declaration is recognized by an identifier followed by `:` or `:=`. The explicitly typed form checks that the value is assignable to the named type. The inferred form takes the type from the initializer. Other forms are rejected: `Type name = value;` is not valid syntax, and `name: Type;` fails with `Variable declaration is missing an initializer`.
 
 | Form | Meaning |
 | --- | --- |
-| `name: Type = value;` | Declares `name` with an explicit type. The compiler checks that `value` is assignable to `Type`. |
+| `name: Type = value;` | Declares `name` with an explicit type. |
 | `name := value;` | Declares `name` and infers its type from `value`. |
-| `name = value;` | Not a declaration. Reassigns an existing binding; the declared type stays in force. |
-| `Type name = value;` | Rejected. ShardScript is name-first; there is no C-style declaration. |
+| `name = value;` | Reassigns an existing binding; the declared type stays in force. |
+| `Type name = value;` | Rejected. ShardScript is name-first. |
 | `name: Type;` | Rejected. Every local declaration requires an initializer. |
-
-The initializer is required even for nullable and reference types. Declare a starting value that fits the type: `0`, `false`, `""`, or `nil` for a nullable type.
-
-### Built-in types
-
-| Type | Category | Description |
-| --- | --- | --- |
-| `int` | Primitive value | 64-bit signed integer. |
-| `float` | Primitive value | 64-bit IEEE 754 floating-point. The keyword is `float`; there is no `double`. |
-| `bool` | Primitive value | `true` or `false`. |
-| `char` | Primitive value | One wide character (`wchar_t`): 2 bytes on Windows, 4 bytes on Unix-like systems. |
-| `byte` | Primitive value | Unsigned 8-bit integer. |
-| `nint` | Primitive value | Pointer-sized signed integer. |
-| `string` | Primitive reference | Immutable sequence of wide characters (`wchar_t`). |
-| `T[]` | Array | Fixed-length array whose elements are of type `T`. |
-| `T?` | Nullable | Either a `T` value or `nil`. See [Nullability](/syntax/fundamentals/nullability). |
-| `void` | No value | Marks the absence of a value; valid as a return type (`-> void`). No expression has type `void`, so a `void` binding cannot be initialized. |
-
-`null` and its alias `nil` form the null literal. They are values, not types, and are assignable only to a nullable type.
-
-<Note>
-Integer values widen into wider integer types implicitly, but converting an integer to a `float` needs an explicit `as float` (or an expression that already contains a `float` operand). Write `as float` when you need the converted value; an implicit integer-to-`float` assignment is accepted without converting it.
-</Note>
-
-Names for user-defined types come from `struct`, `interface`, `enum`, and `delegate` declarations. A binding can hold a `struct` instance, an interface reference, an enum member, a delegate, or a generic construction such as `Box<int>`.
-
-## Key ideas
-
-**The declared type is immutable.** Reassignment is allowed as often as needed, but every new value must be assignable to the original type. Assigning a `string` to an `int` binding, or a `bool` to a `float` binding, is a compile error.
-
-**Inference is static.** `:=` is shorthand for writing the type by hand; the compiler determines the type from the initializer and fixes it permanently. `x := 10` is exactly as strongly typed as `x: int = 10`. Because `null` has no type of its own, `x := null` is rejected with a request to annotate the variable. See [Type Inference](/syntax/fundamentals/type-inference).
-
-**Blocks are lexically scoped.** A statement block introduces a scope: `if` / `unless` bodies, `while` / `until` bodies, `for` bodies, `try` blocks and `catch` clauses, and the bodies of methods and accessors. A local declared inside a block is visible only until that block ends. The loop variable of `for ident in expr` is scoped to the loop. A nested block may declare a name that shadows an outer binding; declaring the same name twice in one scope is rejected.
-
-**Bodies are scopes too.** A method, constructor, operator, property accessor, or lambda body is a separate scope that sees the enclosing type's members but not the locals of another body.
-
-**Only declarations bind names.** Fields, parameters, properties, and return types use their own syntax rather than the local declaration forms above. See [Fields and Properties](/syntax/object-oriented/fields-and-properties), [Methods](/syntax/object-oriented/methods), and [Constructors](/syntax/object-oriented/constructors).
-
-**Values and references.** Primitive values are stored inline in the variable, so assigning one copies the value. Strings, arrays, and struct instances are references, so assigning one copies the reference to the same object. How long an object stays alive is covered in [Object Lifetime](/syntax/resource-management/object-lifetime).
-
-## When to use / When not to use
-
-- Use `name: Type = value;` when the type carries information the initializer does not show: an interface, or a nullable type where inference would have chosen the non-nullable underlying type.
-- Use `name := value;` when the initializer makes the type obvious: a literal, a constructor call, or a well-named factory method.
-- Do not reach for either form outside local declarations. Members, parameters, and return types have dedicated syntax.
-- Do not use `var` or a type-first declaration; neither is part of the language.
-
-## Examples
-
-Explicit annotation for one value of every primitive kind, followed by two inferred bindings:
 
 ```csharp
 using stdio;
@@ -115,7 +74,11 @@ ShardScript
 ShardScript
 ```
 
-Reassignment keeps the declared type. Narrow values widen into wider integer types; a nullable binding can take a plain value of its underlying type:
+The initializer is required even for nullable and reference types. Declare a starting value that fits the type: `0`, `false`, `""`, or `null` for a nullable type. `null(T)` states the nullable type when the target is not otherwise known.
+
+## Reassignment keeps the type
+
+The declared type never changes. Every later assignment must be assignable to it, and a nullable binding also accepts a plain value of its underlying type.
 
 ```csharp
 using stdio;
@@ -142,7 +105,22 @@ public static func Main() -> void
 }
 ```
 
-Blocks are lexically scoped, so a nested block can shadow an outer name without changing the outer binding. `inner` is not visible after its block:
+```text
+200
+finish
+10
+true
+```
+
+Assigning a `string` to an `int` binding, or a `bool` to a `float` binding, is a compile error.
+
+## Inference is static
+
+`:=` is shorthand for writing the type by hand. The compiler determines the type from the initializer and fixes it permanently, so `x := 10` is exactly as strongly typed as `x: int = 10`. Because `null` has no type of its own, `x := null` is rejected with `Cannot infer a type from 'null'; annotate the variable`; write `x := null(int)` or annotate the declaration. See [Type Inference](/syntax/fundamentals/type-inference).
+
+## Blocks are scoped
+
+A statement block introduces a scope: `if` and `unless` bodies, `while` and `until` bodies, `for` bodies, `try` blocks and `catch` clauses, and the bodies of methods and accessors. A local is visible only until its block ends. A nested block may shadow an outer name, and the outer binding is unchanged when the inner block ends.
 
 ```csharp
 using stdio;
@@ -182,7 +160,11 @@ public static func Main() -> void
 10
 ```
 
-An explicit type keeps the binding at the abstraction level, while inference pins it to the concrete type:
+A nested block cannot see a local declared after the block, and declaring the same name twice in one scope is rejected. The loop variable of `for ident in expr` is scoped to the loop. A method, constructor, operator, property accessor, or lambda body is its own scope: it sees the enclosing type's members but not the locals of another body.
+
+## Explicit type versus concrete type
+
+An explicit annotation keeps the binding at the abstraction level, while inference pins it to the concrete type. Here `shape` is an `IShape`, so only interface members are reachable, while `concrete` is a `Circle` with its own fields.
 
 ```csharp
 using stdio;
@@ -219,9 +201,44 @@ public static func Main() -> void
 }
 ```
 
+```text
+12.5664
+2
+```
+
+Names for user-defined types come from `struct`, `interface`, `enum`, and `delegate` declarations. Fields, parameters, properties, and return types have their own syntax rather than the local declaration forms above; see [Fields and Properties](/syntax/object-oriented/fields-and-properties), [Methods](/syntax/object-oriented/methods), and [Constructors](/syntax/object-oriented/constructors).
+
+## Built-in types
+
+| Type | Category | Description |
+| --- | --- | --- |
+| `int` | Primitive value | 64-bit signed integer. |
+| `float` | Primitive value | 64-bit IEEE 754 floating-point. |
+| `bool` | Primitive value | `true` or `false`. |
+| `char` | Primitive value | One wide character: 2 bytes on Windows, 4 bytes on Unix-like systems. |
+| `byte` | Primitive value | Unsigned 8-bit integer. |
+| `nint` | Primitive value | Pointer-sized signed integer. |
+| `string` | Primitive reference | Immutable sequence of wide characters. |
+| `T[]` | Array | Fixed-length array whose elements are of type `T`. |
+| `T?` | Nullable | Either a `T` value or `null`. See [Nullability](/syntax/fundamentals/nullability). |
+| `void` | No value | Marks the absence of a value; valid as a return type. No expression has type `void`. |
+
+An integer literal in a `float` target binds directly as a `float`, so `ratio: float = 3;` needs no cast. For a value held in a variable or produced by a binary expression, write `as float` or include a `float` operand; the target type does not convert the result for you.
+
+## Values and references
+
+Primitive values are stored inline in the variable, so assigning one copies the value. Strings, arrays, and struct instances are references, so assigning one copies the reference to the same object. How long an object stays alive is covered in [Object Lifetime](/syntax/resource-management/object-lifetime).
+
+## Choosing a form
+
+- Use `name: Type = value;` when the type carries information the initializer does not show, such as an interface or a nullable type.
+- Use `name := value;` when the initializer makes the type obvious: a literal, a constructor call, or a well-named factory function.
+- Do not use either form outside local declarations; members, parameters, and return types have dedicated syntax.
+- Do not use a type-first declaration; it is not part of the language.
+
 ## Related articles
 
-- [Nullability](/syntax/fundamentals/nullability): `T?` bindings, `nil`, `??`, and flow-sensitive checks.
+- [Nullability](/syntax/fundamentals/nullability): `T?` bindings, `null`, `??`, and flow-sensitive checks.
 - [Type Inference](/syntax/fundamentals/type-inference): how `:=` resolves a type.
 - [Primitive Types](/syntax/fundamentals/primitive-types): literal syntax and value ranges.
 - [Operators](/syntax/fundamentals/operators): assignment, compound assignment, and widening in expressions.

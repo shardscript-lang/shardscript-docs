@@ -79,7 +79,7 @@ state.
 - **Front-end errors** are reported by the lexer and parser as they read. The parser is
   recursive-descent with depth and progress guards, so malformed input fails with a diagnostic rather
   than hanging.
-- **Semantic errors** include type mismatches, illegal inheritance (only `interface` bases are
+- **Semantic errors** include type mismatches, invalid base types (only `interface` bases are
   allowed), non-nullable `null` assignment, and missing returns.
 - **Effect errors** are compile-time errors, not warnings: a call to a member that may throw, and is
   neither wrapped in `try` nor guarded by a matching `catch`, fails to compile.
@@ -116,7 +116,7 @@ an unresolved type does not reach nullability analysis.
 
 ### Closure lowering
 
-Lambdas are pipe lambdas (`|params| => expr` or `|params| { ... }`). Lowering happens in two stages, with no separate synthesized class name:
+Lambdas are pipe lambdas (`|params| => expr` or `|params| { ... }`). Lowering happens in two stages:
 
 - `DeclarationCollector::visit_lambda_expression` emits a private `struct` named `CaptureBox` with a
   single instance method `Invoke`, and visits the lambda body inside that method's scope.

@@ -5,7 +5,7 @@ description: "The where clause in ShardScript v0.7.0: constraining type paramete
 
 ## Summary
 
-A `where` clause restricts a generic type parameter to type arguments that satisfy a list of constraint types. The constraint tells the compiler which members are available on a value whose declared type is the type parameter. Constraints name `struct` or `interface` types; there is no `class` in ShardScript.
+A `where` clause restricts a generic type parameter to type arguments that satisfy a list of constraint types. The constraint tells the compiler which members are available on a value whose declared type is the type parameter. Constraints name `struct` or `interface` types.
 
 ## Syntax
 
@@ -57,7 +57,6 @@ A `where` clause produces no value. It is a compile-time requirement checked whe
 - **Unknown type parameter.** A `where` clause that names an identifier which is not a declared type parameter of the same declaration reports `Type parameter '<name>' not found`.
 - **Unresolvable constraint type.** A constraint that does not resolve to a usable type reports `Could not resolve constraint type for type parameter '<name>'`.
 - **Missing constraint type.** A colon with no constraint types after it is a syntax error; at least one constraint type is required.
-- **Unsupported constraint kinds.** Special constraint keywords such as `class`, `struct`, or `new()` are not part of the language; constraints are ordinary type names.
 - **Operators cannot be constrained.** Operators cannot declare generic type parameters at all (`Operators cannot declare generic type parameters`), so they cannot carry a `where` clause.
 
 ## Remarks
@@ -298,11 +297,3 @@ func Main() -> void
 - [Interfaces](/syntax/object-oriented/interfaces): Contracts, including `IHashable`, `IComparable<T>`, and `IIndexable<T>`.
 - [Structs](/syntax/object-oriented/structs): Where a `where` clause is placed on a type declaration.
 - [Functions and Delegates](/syntax/functional/functions-and-delegates): Function and delegate declarations that accept `where` clauses.
-
-## Source
-
-- Parser: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/parsing/SourceParser.cpp) (`read_where_clause`, `read_where_clauses`, `read_struct_declaration`, `read_delegate_declaration`)
-- Where-clause AST node: [`ShardScript/include/shard/parsing/nodes/WhereClauseSyntax.hpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/include/shard/parsing/nodes/WhereClauseSyntax.hpp)
-- Constraint binding: [`ShardScript/src/semantic/TypeBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/semantic/TypeBinder.cpp) (`bind_where_clauses`, `visit_delegate_declaration`)
-- Built-in interfaces: [`ShardScript/src/semantic/components/Interfaces.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/semantic/components/Interfaces.cpp)
-- Primitive conformance: [`ShardScript/src/semantic/components/PrimitiveHashAndCompare.cpp`](https://github.com/Rikitav/ShardScript/blob/main/ShardScript/src/semantic/components/PrimitiveHashAndCompare.cpp)

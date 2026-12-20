@@ -61,7 +61,7 @@ An extension method evaluates to its declared return type, exactly like a normal
 - **Constraint failure.** A generic extension's inferred type argument must satisfy the type parameter's `where` constraints, or the call reports that it does not.
 
 <Note>
-Return values that are non-nullable are non-nullable here too. A function returning `T?` is what makes `receiver.Something()` capable of producing `nil`, and the usual `??`, null checks, and flow narrowing apply.
+Return values that are non-nullable are non-nullable here too. A function returning `T?` is what makes `receiver.Something()` capable of producing `null`, and the usual `??`, null checks, and flow narrowing apply.
 </Note>
 
 ## Remarks
@@ -260,10 +260,3 @@ The `async`/`Task` example uses the root-namespace runtime types documented unde
 - [Generic Constraints](/syntax/object-oriented/generic-constraints): constraining inferred type parameters.
 - [Functions and Delegates](/syntax/functional/functions-and-delegates): plain static functions.
 - [Operator Overloading](/syntax/object-oriented/operator-overloading): the other form of compile-time syntactic sugar over static functions.
-
-## Source
-
-- Candidate collection and resolution order: [`ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp)
-- Root-namespace function lookup: [`ShardScript/src/semantic/SymbolTable.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/SymbolTable.cpp)
-- Extension-call detection and emission: [`ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/compilation/ByteCodeEmitter_Expressions.cpp)
-- Overload scoring and argument matching: [`ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/ExpressionBinder_FunctionsResolution.cpp)

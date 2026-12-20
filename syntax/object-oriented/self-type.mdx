@@ -72,7 +72,7 @@ Every entry below is a compile-time error.
 | `Self` or `self` inside an `interface` declaration | `'Self' can only be used inside a struct declaration` (with the spelling written) |
 | Using the name as a value, for example `return Self.Value;` | `Symbol 'Self' not found in current scope` |
 
-The diagnostic quotes the spelling that appeared in the source: use `self` and it reads `'self' can only be used inside a struct declaration`. There is no `class` keyword, so "struct declaration" is the only scope in which the name resolves.
+The diagnostic quotes the spelling that appeared in the source: use `self` and it reads `'self' can only be used inside a struct declaration`.
 
 ## Remarks
 
@@ -238,10 +238,3 @@ public static func Build(value: Self) -> Self
 - [Generics](/syntax/object-oriented/generics): how `Self` becomes a constructed generic type.
 - [Generic Constraints](/syntax/object-oriented/generic-constraints): `where T : IComparable<T>` and its `Self`-based implementations.
 - [Operator Overloading](/syntax/object-oriented/operator-overloading): operator parameters and return types written as `Self`.
-
-## Source
-
-- Resolution of `Self` and `self`: [`ShardScript/src/semantic/TypeBinder.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/semantic/TypeBinder.cpp) (`visit_identifier_name_type`)
-- The `self` keyword: [`ShardScript/src/lexical/LexicalAnalyzer.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/lexical/LexicalAnalyzer.cpp), [`ShardScript/include/shard/parsing/TokenType.hpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/include/shard/parsing/TokenType.hpp)
-- Type-name parsing: [`ShardScript/src/parsing/SourceParser.cpp`](https://github.com/Rikitav/ShardScript/blob/master/ShardScript/src/parsing/SourceParser.cpp)
-- Tests: [`ShardScript/tests/semantic/self_alias.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/self_alias.shard), [`ShardScript/tests/semantic/self_alias_errors.shard`](https://github.com/Rikitav/ShardScript/blob/master/tests/semantic/self_alias_errors.shard)

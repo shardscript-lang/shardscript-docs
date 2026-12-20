@@ -57,7 +57,7 @@ host:
 
 - Loads native libraries and the runtime it links against.
 - Registers the host-provided `stdio` functions in `StandardLibrary.cpp`: `print`, `println`,
-  `parse_int`, and `sum`. There is no `input`, `clear`, or cursor-control function.
+  `eprint`, `eprintln`, `input`, `input_or_null`, `read_char`, `flush`, and `clear`.
 - Implements the interactive console (`InteractiveConsole.cpp`), reachable through `shard`'s
   interactive and REPL flags.
 - Bundles `cppdap` as part of its sources.

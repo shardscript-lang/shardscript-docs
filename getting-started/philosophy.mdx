@@ -13,7 +13,7 @@ Applications that expose scripting to users or mod authors usually pick between 
 
 ShardScript targets the gap. It is meant for hosts that want:
 
-- **A simple language.** A small type vocabulary, a familiar C-style syntax, and one object model without class hierarchies. Script authors have few constructs to learn, and hosts have fewer rules to explain.
+- **A simple language.** A small type vocabulary, a familiar C-style syntax, and one object model. Script authors have few constructs to learn, and hosts have fewer rules to explain.
 - **Easy embedding.** The compiler and runtime are one C++20 library with no JIT and no separate runtime process. A host compiles and runs scripts in-process, and can add its own features through shared libraries.
 - **Compile-time confidence in script code.** Typos, missing members, type mismatches, null misuse, and unhandled exceptions are reported before the script runs.
 - **Runtime features from libraries.** Collections, LINQ, filesystem access, and host-specific services are available to scripts as namespaces and types. A host can add its own service as a library that scripts import and use like the rest of the language.
@@ -34,7 +34,7 @@ A host compiles through the public C++ API: call `parse_file` or `parse_source`,
 
 **Compiled, not interpreted.** ShardScript pays the compile cost once and runs the resulting bytecode. That yields fast, predictable startup on hot paths, earlier error detection, and the option to validate scripts during a build step rather than in production.
 
-**Small and simple by design.** Every value has a compile-time type. The user-defined types are `struct`, `interface`, `enum`, and `delegate`. There is no `class` and no struct inheritance, so an object model has one shape to reason about. Types are non-nullable by default, and `T?` plus flow-sensitive narrowing make null handling explicit. The syntax stays close to C-style languages, so script authors have few new constructs to learn.
+**Small and simple by design.** Every value has a compile-time type. The user-defined types are `struct`, `interface`, `enum`, and `delegate`, so an object model has one shape to reason about. Types are non-nullable by default, and `T?` plus flow-sensitive narrowing make null handling explicit. The syntax stays close to C-style languages, so script authors have few new constructs to learn.
 
 ```csharp
 interface IMetric
