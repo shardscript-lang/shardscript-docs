@@ -5,7 +5,7 @@ description: if, unless, else-if chains, and if expressions in ShardScript. Pare
 
 ## Summary
 
-ShardScript branches on a `bool` with `if` and `unless`. Parentheses around the condition are optional; braces around every body are mandatory. The same `if` keyword also forms an expression that selects one of two values.
+ShardScript branches on a `bool` with `if` and `unless`. Parentheses around the condition are optional; braces around every body are mandatory. The same `if` keyword also forms an expression, `if condition then value else value`, that selects one of two values.
 
 ## What this page covers
 
@@ -14,7 +14,7 @@ ShardScript branches on a `bool` with `if` and `unless`. Parentheses around the 
 | [if and else-if chains](#if-and-else-if-chains) | Choosing one of several blocks |
 | [unless](#unless) | Running a block when the condition is `false` |
 | [Writing a condition](#writing-a-condition) | Parentheses, operators, and the `bool` requirement |
-| [if expressions](#if-expressions) | Selecting a value without a statement |
+| [if expressions](#if-expressions) | Selecting a value with `then` and `else` |
 | [Narrowing nullable values](#narrowing-nullable-values) | How checks inside a condition narrow `T?` |
 | [Common errors](#common-errors) | Compile-time failures and their messages |
 
@@ -117,7 +117,7 @@ Every body must start with `{`. A single statement without braces, such as `if r
 
 ## if expressions
 
-The `if` keyword also forms an expression that selects one of two values: `if condition thenValue else elseValue`. Only the selected arm is evaluated, and its value becomes the result. Both arms must be expressions, not blocks, and their types must be compatible.
+The `if` keyword also forms an expression that selects one of two values: `if condition then value else otherValue`. The `then` keyword is required. Only the selected arm is evaluated, and its value becomes the result. Both arms must be expressions, not blocks, and their types must be compatible. An `else` arm may start another `if` expression, so `else if ... then ... else ...` chains work.
 
 ```csharp
 using stdio;
@@ -126,20 +126,23 @@ func Main() -> void
 {
     score: int = 72;
 
-    label: string = if (score >= 60) "pass" else "fail";
-    weight: float = if (score >= 90) 1.0 else 0.5;
+    label: string = if (score >= 60) then "pass" else "fail";
+    weight: float = if (score >= 90) then 1.0 else 0.5;
+    band: string = if score >= 90 then "A" else if score >= 70 then "B" else "C";
 
     println(label);
     println(weight);
+    println(band);
 }
 ```
 
 ```text
 pass
 0.5
+B
 ```
 
-The result type is the type the two arms share. When one arm is nullable and the other is its underlying type, the result is the nullable type, so `if ready 1 else null(int)` has type `int?`. When neither arm is assignable to the other, the compiler reports `Branches of conditional expression have incompatible types 'int' and 'string'`.
+The result type is the type the two arms share. When one arm is nullable and the other is its underlying type, the result is the nullable type, so `if ready then 1 else null(int)` has type `int?`. When neither arm is assignable to the other, the compiler reports `Branches of conditional expression have incompatible types 'int' and 'string'`.
 
 ## Narrowing nullable values
 
@@ -194,7 +197,8 @@ missing
 | `Condition of 'if' must be of type 'bool', but got 'int'` | `if count` with a non-`bool` value |
 | `Condition of 'unless' must be of type 'bool', but got 'int'` | `unless count` with a non-`bool` value |
 | `Expected '{'` | `if ready return;` or another body without braces |
-| `Branches of conditional expression have incompatible types 'int' and 'string'` | `if ok 1 else "no"` |
+| `Expected 'then'` | `if ready 1 else 0` in an expression |
+| `Branches of conditional expression have incompatible types 'int' and 'string'` | `if ok then 1 else "no"` |
 
 ## See also
 
