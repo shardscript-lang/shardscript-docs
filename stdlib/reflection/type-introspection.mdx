@@ -1,22 +1,25 @@
 ---
 title: Type Introspection
+description: Inspect runtime types, their kind, implemented interfaces, assignability, and declared members with the shard.reflection library.
 ---
 
 ## Summary
 
-  The `shard.reflection` library exposes a runtime `Type`
-  class in the `reflection` namespace for inspecting types, members, and
-  assignability relationships. It also provides `MethodInfo`,
-  `FieldInfo`, `PropertyInfo`, and
-  `ParameterInfo` wrappers for enumerating the members of a type.
+  The `shard.reflection` library exposes a `Type` wrapper in the `reflection`
+  namespace for inspecting types, implemented interfaces, assignability
+  relationships, and declared members at runtime. It also provides
+  `MethodInfo`, `FieldInfo`, `PropertyInfo`, and `ParameterInfo` wrappers for
+  enumerating the members of a type.
 
 ## Syntax
 
-  All reflection types live in the `reflection` namespace. The entry point is
-  the static `Type` class:
+  All reflection types and the `typeof` functions live in the `reflection`
+  namespace. Import them with `using reflection;`. `Type` carries the runtime
+  type descriptor; its `kind` property classifies the type through the
+  `TypeKind` enum.
 
-// type_basics.shard
 ```csharp
+// type_basics.shard
 using stdio;
 using reflection;
 
@@ -24,172 +27,151 @@ namespace demo;
 
 public static func Main() -> void
 {
-    // Obtain a Type from an instance.
     value: int = 42;
-    runtimeType: Type = Type.Of(value);
+    runtimeType: Type? = typeof(value);
+    if (runtimeType != null)
+    {
+        println(runtimeType.name);
+        println(runtimeType.kind == TypeKind.Primitive);
+    }
 
-    // Obtain a Type by name.
-    namedType: Type = Type.GetType("Integer");
+    declaredType: Type = typeof<int>();
+    println(declaredType.name);
 
-    println(runtimeType.Name);
-    println(namedType.Name);
+    namedType: Type = Type.get_type("int");
+    println(namedType.name);
 }
 ```
 
 | Type | Description |
-| --- | ---
+| --- | --- |
 | `Type` | Runtime descriptor for a ShardScript type. |
+| `TypeKind` | Classification enum returned by `Type.kind`. |
 | `MethodInfo` | Descriptor for a method or function declared on a type. |
 | `FieldInfo` | Descriptor for a field declared on a type. |
 | `PropertyInfo` | Descriptor for a property declared on a type. |
 | `ParameterInfo` | Descriptor for a single parameter of a method. |
+| `ReflectionEnumerable<T>` | Indexable, lazily produced view returned by reflection member queries. |
 
-| Member | Signature | Description |
-| --- | --- | ---
-| `Type.Of(instance)` | `static func Of(object: any) -> Type` | Returns the runtime type of an object. |
-| `Type.GetType(name)` | `static func GetType(name: string) -> Type` | Looks up a type by simple name or fully-qualified name. |
-| `Type.Name` | `property Name: string` | Simple name of the type. |
-| `Type.FullName` | `property FullName: string` | Fully-qualified name including namespace. |
-| `Type.Namespace` | `property Namespace: string` | Namespace portion of the full name, or an empty string. |
-| `Type.IsArray` | `property IsArray: bool` | True when the type is an array type. |
-| `Type.IsClass` | `property IsClass: bool` | True when the type is a class. |
-| `Type.IsStruct` | `property IsStruct: bool` | True when the type is a struct. |
-| `Type.IsInterface` | `property IsInterface: bool` | True when the type is an interface. |
-| `Type.IsEnum` | `property IsEnum: bool` | True when the type is an enum. |
-| `Type.IsGeneric` | `property IsGeneric: bool` | True when the type is a constructed generic type. |
-| `Type.IsPrimitive` | `property IsPrimitive: bool` | True when the type is a primitive such as int, bool, or string. |
-| `Type.GetElementType()` | `func GetElementType() -> Type` | Returns the element type of an array, or null. |
-| `Type.GetInterfaces()` | `func GetInterfaces() -> Type[]` | Returns all interfaces implemented by the type. |
-| `Type.IsAssignableFrom(other)` | `func IsAssignableFrom(other: Type) -> bool` | True when the target type can be assigned from the other type. |
-| `Type.GetMethods()` | `func GetMethods() -> MethodInfo[]` | Returns all methods declared on the type. |
-| `Type.GetFields()` | `func GetFields() -> FieldInfo[]` | Returns all fields declared on the type. |
-| `Type.GetProperties()` | `func GetProperties() -> PropertyInfo[]` | Returns all properties declared on the type. |
+| `Type` member | Signature | Description |
+| --- | --- | --- |
+| `typeof<T>()` | `public static func typeof<T>() -> Type` | Returns the type described by the type argument `T`. |
+| `typeof<T>(value)` | `public static func typeof<T>(value: T) -> Type?` | Returns the runtime type of a value, or `null` when the value is null. |
+| `Type.get_type` | `public static func get_type(name: string) -> Type` | Looks up a type by simple name or namespace-qualified name. |
+| `name` | `property name: string` | Display name of the type, such as `int`, `List<int>`, or `int[]`. |
+| `fullName` | `property fullName: string` | Namespace-qualified name, such as `collections.List<int>`. |
+| `namespaceName` | `property namespaceName: string` | Namespace portion of the name, or an empty string. |
+| `kind` | `property kind: TypeKind` | Classification of the type. |
+| `get_element_type` | `public func get_element_type() -> Type?` | Element type of an array, or `null` for any other type. |
+| `get_underlying_type` | `public func get_underlying_type() -> Type?` | Underlying type of a nullable type, or `null` for any other type. |
+| `get_interfaces` | `public func get_interfaces() -> ReflectionEnumerable<Type>` | Direct and transitive interfaces implemented by the type. |
+| `is_assignable_from` | `public func is_assignable_from(other: Type) -> bool` | True when a value of `other` can be assigned to this type. |
+| `get_methods` | `public func get_methods() -> ReflectionEnumerable<MethodInfo>` | Methods declared on the type. |
+| `get_fields` | `public func get_fields() -> ReflectionEnumerable<FieldInfo>` | Fields declared on the type. |
+| `get_properties` | `public func get_properties() -> ReflectionEnumerable<PropertyInfo>` | Properties declared on the type. |
 
-| Member | Signature | Description |
-| --- | --- | ---
-| `MethodInfo.Name` | `property Name: string` | Name of the method. |
-| `MethodInfo.ReturnType` | `property ReturnType: Type` | Declared return type of the method. |
-| `MethodInfo.IsStatic` | `property IsStatic: bool` | True when the method is declared static. |
-| `MethodInfo.GetParameters()` | `func GetParameters() -> ParameterInfo[]` | Returns the parameters of the method in declaration order. |
-| `FieldInfo.Name` | `property Name: string` | Name of the field. |
-| `FieldInfo.FieldType` | `property FieldType: Type` | Declared type of the field. |
-| `FieldInfo.IsStatic` | `property IsStatic: bool` | True when the field is declared static. |
-| `PropertyInfo.Name` | `property Name: string` | Name of the property. |
-| `PropertyInfo.PropertyType` | `property PropertyType: Type` | Declared type of the property. |
-| `PropertyInfo.IsStatic` | `property IsStatic: bool` | True when the property is declared static. |
-| `ParameterInfo.Name` | `property Name: string` | Name of the parameter. |
-| `ParameterInfo.ParameterType` | `property ParameterType: Type` | Declared type of the parameter. |
+| `TypeKind` value | Description |
+| --- | --- |
+| `Primitive` | Built-in types such as `int`, `bool`, `string`, `void`, and `null`. |
+| `Struct` | Non-generic user-declared struct type. |
+| `Interface` | Non-generic interface type. |
+| `Enum` | Enum type. |
+| `Delegate` | Non-generic delegate type. |
+| `Array` | Array type, such as `int[]`. |
+| `Nullable` | Nullable type, such as `int?`. |
+| `Generic` | Generic type definition or constructed generic type, such as `List` or `List<int>`. |
+| `TypeParameter` | Unresolved generic type parameter, such as `T`. |
+
+| Member descriptor | Member | Signature | Description |
+| --- | --- | --- | --- |
+| `MethodInfo` | `name` | `property name: string` | Name of the method. |
+| `MethodInfo` | `returnType` | `property returnType: Type` | Declared return type of the method. |
+| `MethodInfo` | `isStatic` | `property isStatic: bool` | True when the method is declared static. |
+| `MethodInfo` | `get_parameters` | `public func get_parameters() -> ReflectionEnumerable<ParameterInfo>` | Parameters in declaration order. |
+| `FieldInfo` | `name` | `property name: string` | Name of the field. |
+| `FieldInfo` | `fieldType` | `property fieldType: Type` | Declared type of the field. |
+| `FieldInfo` | `isStatic` | `property isStatic: bool` | True when the field is declared static. |
+| `PropertyInfo` | `name` | `property name: string` | Name of the property. |
+| `PropertyInfo` | `propertyType` | `property propertyType: Type` | Declared type of the property. |
+| `PropertyInfo` | `isStatic` | `property isStatic: bool` | True when the property is declared static. |
+| `ParameterInfo` | `name` | `property name: string` | Name of the parameter. |
+| `ParameterInfo` | `parameterType` | `property parameterType: Type` | Declared type of the parameter. |
 
 ## Parameters / Arguments
 
-| Parameter | Type | Description |
-| --- | --- | ---
-| `object` | any | The instance whose runtime type is requested. |
-| `name` | string | The simple name or fully-qualified name of a type. Examples: "Integer", "collections.List", "IEnumerable". |
-| `other` | Type | The candidate source type in an assignability check. |
+| Member | Parameter | Type | Description |
+| --- | --- | --- | --- |
+| `typeof<T>(value)` | `value` | `T` | The instance whose runtime type is requested. |
+| `Type.get_type` | `name` | `string` | Simple name such as `Point` or `collections.List`, or namespace-qualified name such as `demo.Point`. |
+| `Type.is_assignable_from` | `other` | `Type` | Candidate source type in the assignability check. |
 
 ## Returns
 
 | Member | Return Type | Description |
-| --- | --- | ---
-| `Type.Of(instance)` | `Type` | The runtime type of the instance, or null when the instance is null. |
-| `Type.GetType(name)` | `Type` | The type whose name matches, or a runtime error when no match exists. |
-| `Type.Name` | `string` | Simple type name such as "List" or "Integer". |
-| `Type.FullName` | `string` | Fully-qualified name such as "collections.List". |
-| `Type.Namespace` | `string` | Namespace such as "collections", or an empty string for global types. |
-| `Type.Is*` | `bool` | Classification flag for the represented type. |
-| `Type.GetElementType()` | `Type` | Element type for arrays, otherwise null. |
-| `Type.GetInterfaces()` | `Type[]` | Array of implemented interfaces. Empty when none. |
-| `Type.IsAssignableFrom(other)` | `bool` | True when a value of the other type can be assigned to the represented type. |
-| `Type.GetMethods()` | `MethodInfo[]` | Array of methods declared on the type. |
-| `Type.GetFields()` | `FieldInfo[]` | Array of fields declared on the type. |
-| `Type.GetProperties()` | `PropertyInfo[]` | Array of properties declared on the type. |
-| `MethodInfo.GetParameters()` | `ParameterInfo[]` | Array of parameters for the method. |
+| --- | --- | --- |
+| `typeof<T>()` | `Type` | Type described by `T`, including nullable and composite types. |
+| `typeof<T>(value)` | `Type?` | Runtime type of the value, or `null` when the value is null. |
+| `Type.get_type` | `Type` | Matching type; raises when no type matches. |
+| `Type.kind` | `TypeKind` | Classification of the represented type. |
+| `Type.name` | `string` | Display name, such as `int`, `List<int>`, or `int[]`. |
+| `Type.fullName` | `string` | Namespace-qualified name, such as `collections.List<int>`. |
+| `Type.namespaceName` | `string` | Namespace name, or an empty string for root-level and composite primitive types. |
+| `Type.get_element_type` | `Type?` | Array element type, or `null`. |
+| `Type.get_underlying_type` | `Type?` | Nullable underlying type, or `null`. |
+| `Type.get_interfaces` | `ReflectionEnumerable<Type>` | Implemented interfaces; empty when none. |
+| `Type.is_assignable_from` | `bool` | True when the source type is assignable to the target type. |
+| `Type.get_methods` | `ReflectionEnumerable<MethodInfo>` | Declared methods; empty when none. |
+| `Type.get_fields` | `ReflectionEnumerable<FieldInfo>` | Declared fields; empty when none. |
+| `Type.get_properties` | `ReflectionEnumerable<PropertyInfo>` | Declared properties; empty when none. |
+| `MethodInfo.get_parameters` | `ReflectionEnumerable<ParameterInfo>` | Declared parameters; empty when none. |
+
+`ReflectionEnumerable<T>` exposes:
+
+| Member | Signature | Description |
+| --- | --- | --- |
+| `Count` | `property Count: int` | Number of elements in the view. |
+| `index` | `index[index: int]: T` | Element at the given position; raises `RuntimeException` when out of range. |
+
+`ReflectionEnumerable<T>` is indexable, so it can be used both with `view[index]` and directly as a `for-in` range.
 
 ## Exceptions / Errors
 
-  - **Compile-time namespace resolution** — The  `reflection` namespace must be imported with  `using reflection;` before `Type` or the member-info types can be referenced.
-  - **Type not found** — `Type.GetType(name)`  throws a runtime exception when the supplied name does not match any loaded type by simple or fully-qualified name.
-  - **Null instance introspection** —  `Type.Of(null)` returns `null`. It does not throw, so the result must be checked before accessing members.
-  - **Invalid element-type query** —  `Type.GetElementType()` returns `null` when the type is not an array.
+  - **Compile-time namespace resolution.** The `reflection` namespace must be imported with `using reflection;` before `Type`, `TypeKind`, or the member descriptor types can be referenced.
+  - **Type not found.** `Type.get_type` raises a `RuntimeException` when the supplied name does not match a primitive, standard library type, or type declared in a namespace.
+  - **Null instance introspection.** `typeof(null)` returns `null` and does not throw; check the result before accessing members. `typeof<T>()` always returns a non-null `Type`.
+  - **Invalid element or underlying type query.** `get_element_type` and `get_underlying_type` return `null` when the type does not have the requested component.
+  - **Null reflection receiver.** Accessing a property or method through a null `Type`, `MethodInfo`, `FieldInfo`, `PropertyInfo`, or `ParameterInfo` raises a `RuntimeException`.
 
 ## Remarks
 
-  **Type lookup rules.** `Type.GetType` accepts either a simple
-  name or a fully-qualified name. It first checks the built-in primitives
-  (`Void`, `Null`, `Any`,
-  `Boolean`, `Integer`, `Double`,
-  `Char`, `String`, `Array`,
-  `NativeInteger`) and standard library types such as
-  `RuntimeException`, `IDisposable`, and
-  `IEnumerable`. It then searches all user-defined types loaded in the current
-  symbol table. Names are matched case-sensitively.
+  **Type storage.** A `Type` wrapper holds the runtime `TypeShape` descriptor. `typeof<T>(value)` describes the value's concrete runtime shape, so a value stored in an interface-typed variable reports its runtime implementation type. `typeof<T>()` and metadata APIs such as `get_element_type`, `fieldType`, or `get_type` describe the declared type symbol, including nullable, generic, and type-parameter forms.
 
-  **Assignability semantics.** `target.IsAssignableFrom(source)`
-  follows the same rules as the compiler. It returns `true` when a value of the
-  source type can be used where the target type is expected, including inheritance, interface
-  implementation, and primitive widening.
+  **Type lookup rules.** `Type.get_type` accepts a simple name or a namespace-qualified name using `.` separators. It checks primitives (`void`, `bool`, `int`, `float`, `char`, `string`, `byte`, `nint`, `null`) first, then searches the symbol table recursively for the simple name, and also resolves standard library types such as `RuntimeException`, `IDisposable`, and `IEnumerable`. Names are matched case-sensitively. Only named types declared in a namespace can be discovered by name; constructed spellings such as `List<int>` are inspected through `typeof<List<int>>()`, `typeof` on an instance, or member metadata.
 
-  **Generic types.** When reflecting over a constructed generic instance such as
-  `List<int>`, the returned `Type` reports
-  `IsGeneric = true` and its `Name` is the simple name of
-  the generic definition. Member enumeration methods such as `GetMethods`,
-  `GetFields`, and `GetProperties` operate on the
-  underlying generic definition, so the returned `MethodInfo`,
-  `FieldInfo`, and `PropertyInfo` objects describe the
-  members declared by `List<T>` rather than a constructed specialization.
+  **Assignability semantics.** `target.is_assignable_from(source)` follows the compiler's assignability rules, including interface implementation, generic interface construction, nullability, and primitive widening.
 
-  **Member visibility.** Reflection enumerates members declared on the type itself. It does
-  not currently walk the inheritance hierarchy or surface inherited members, and it does not filter by
-  access modifier. The set returned by `GetMethods` includes all methods known to
-  the compiler symbol table for that type definition.
+  **Generic types.** A constructed generic such as `List<int>` reports `kind == TypeKind.Generic`, `name == "List<int>"`, and `fullName == "collections.List<int>"`. Member enumeration resolves declared member types against the constructed type arguments, so `Add` reports an `int` parameter and `Box<int>.Get` reports an `int` return type. Reflecting a generic definition such as `Type.get_type("collections.List")` keeps `T` as a `Type` with `kind == TypeKind.TypeParameter`. `typeof<List<int>>()` returns the constructed generic type directly.
+
+  **Nullable types.** Nullable types appear in `typeof<T>()` and in metadata such as field types and parameter types. They report `kind == TypeKind.Nullable`, and `get_underlying_type` returns the wrapped type. Values returned by `typeof<T>(value)` report the concrete runtime type of a non-null value.
+
+  **Member visibility.** Member enumeration returns members declared on the type itself. It does not walk an inheritance hierarchy and does not filter by access modifier. Constructors, operators, indexators, custom attributes, and dynamic invocation are not exposed.
+
+  **Caller placement and lazy elements.** Member queries return `ReflectionEnumerable<T>` instead of allocating an array. The view stores only the source symbol handle and is indexable through `Count` and its `int` indexator. When the query call is used directly as a `for-in` range, the compiler emits `call_method_into` and constructs the view in the loop's stack slot, avoiding both the wrapper array and the heap allocation for the view itself. Element descriptors are produced on demand by the indexator.
 
 <Info>
-Prefer `Type.Of(instance)` when you already have an object. Use
-  `Type.GetType("Full.Name")` only when you need to resolve a type dynamically by
-  name.
+Prefer `typeof(value)` when you already have an instance and `typeof<T>()` when the type is known statically. Use `Type.get_type("Full.Name")` only when you need to resolve a type by name.
 </Info>
 
 <Warning title="Not implemented">
 `shard.reflection` does not currently expose constructors, events, base-type
-  traversal, generic type arguments, custom attributes, or dynamic invocation of methods and property
-  accessors. It is a read-only inspection API.
+traversal, custom attributes, or dynamic invocation of methods and property
+accessors. It is a read-only inspection API.
 </Warning>
 
 ## Examples
 
-  **Basic type inspection of a generic list.**
-
-// type_list.shard
 ```csharp
-using stdio;
-using collections;
-using reflection;
-
-namespace demo;
-
-public static func Main() -> void
-{
-    listOfInts: List<int> = new List<int>();
-    listOfInts.Add(10);
-    listOfInts.Add(20);
-
-    listType: Type = Type.Of(listOfInts);
-
-    println("Name      : " + listType.Name);
-    println("FullName  : " + listType.FullName);
-    println("Namespace : " + listType.Namespace);
-    println("IsClass   : " + listType.IsClass);
-    println("IsGeneric : " + listType.IsGeneric);
-    println("IsArray   : " + listType.IsArray);
-    println("IsPrimitive : " + listType.IsPrimitive);
-}
-```
-
-  **Array introspection and element types.**
-
 // type_array.shard
-```csharp
 using stdio;
 using reflection;
 
@@ -197,33 +179,41 @@ namespace demo;
 
 public static func Main() -> void
 {
-    arrayOfInts: int[] = 1..3;
+    arrayOfInts: int[] = [1, 2, 3];
+    arrayType: Type? = typeof(arrayOfInts);
+    if (arrayType == null)
+    {
+        return;
+    }
 
-    arrayType: Type = Type.Of(arrayOfInts);
+    println("Name    : " + arrayType.name);
 
-    println("Name    : " + arrayType.Name);
-    println("IsArray : " + arrayType.IsArray);
+    if (arrayType.kind == TypeKind.Array)
+    {
+        println("IsArray : true");
+    }
+    else
+    {
+        println("IsArray : false");
+    }
 
-    elementType: Type = arrayType.GetElementType();
+    elementType: Type? = arrayType.get_element_type();
     if (elementType != null)
     {
-        println("Element : " + elementType.Name);
+        println("Element : " + elementType.name);
     }
 
-    // Demonstrate the null fallback for non-array types.
-    intType: Type = Type.GetType("Integer");
-    nonElement: Type = intType.GetElementType();
+    intType: Type = Type.get_type("int");
+    nonElement: Type? = intType.get_element_type();
     if (nonElement == null)
     {
-        println("Integer has no element type");
+        println("int has no element type");
     }
 }
 ```
 
-  **Looking up types by name.**
-
+```csharp
 // type_by_name.shard
-```csharp
 using stdio;
 using reflection;
 
@@ -231,55 +221,82 @@ namespace demo;
 
 public static func Main() -> void
 {
-    intType: Type = Type.GetType("Integer");
-    println("int name        : " + intType.Name);
-    println("int IsPrimitive : " + intType.IsPrimitive);
+    intType: Type = Type.get_type("int");
+    println("int name        : " + intType.name);
+    println("int primitive   :");
+    println(intType.kind == TypeKind.Primitive);
 
-    listType: Type = Type.GetType("collections.List");
-    println("list name       : " + listType.Name);
-    println("list IsClass    : " + listType.IsClass);
+    listType: Type = Type.get_type("collections.List");
+    println("list name       : " + listType.name);
+    println("list generic    :");
+    println(listType.kind == TypeKind.Generic);
+    println("list FullName   : " + listType.fullName);
 
-    iEnumerableType: Type = Type.GetType("IEnumerable");
-    println("IEnumerable name : " + iEnumerableType.Name);
-    println("IsInterface      : " + iEnumerableType.IsInterface);
+    disposableType: Type = Type.get_type("IDisposable");
+    println("IDisposable     : " + disposableType.name);
+    println("interface       :");
+    println(disposableType.kind == TypeKind.Interface);
 }
 ```
 
-  **Checking assignability and implemented interfaces.**
-
-// type_assignability.shard
 ```csharp
+// type_assignability.shard
 using stdio;
-using collections;
 using reflection;
 
 namespace demo;
 
+public interface IShape
+{
+    func Area() -> int;
+}
+
+public struct Square : IShape
+{
+    public Side: int;
+
+    public new(side: int)
+    {
+        this.Side = side;
+    }
+
+    public func Area() -> int
+    {
+        return this.Side * this.Side;
+    }
+}
+
 public static func Main() -> void
 {
-    listOfInts: List<int> = new List<int>();
-    arrayOfInts: int[] = 1..3;
+    square: Square = new Square(4);
+    squareType: Type? = typeof(square);
+    shapeType: Type = Type.get_type("IShape");
 
-    listType: Type = Type.Of(listOfInts);
-    arrayType: Type = Type.Of(arrayOfInts);
-    iEnumerableType: Type = Type.GetType("IEnumerable");
-
-    println("IEnumerable <- int[]      : " + iEnumerableType.IsAssignableFrom(arrayType));
-    println("IEnumerable <- List<int>  : " + iEnumerableType.IsAssignableFrom(listType));
-
-    println("Interfaces of List<int>:");
-    ifaces: Type[] = listType.GetInterfaces();
-    foreach (iface in ifaces)
+    if (squareType == null)
     {
-        println("  " + iface.FullName);
+        return;
+    }
+
+    println("IShape <- Square :");
+    println(shapeType.is_assignable_from(squareType));
+
+    interfaces: ReflectionEnumerable<Type> = squareType.get_interfaces();
+    index: int = 0;
+    while index < interfaces.Count
+    {
+        println("  " + interfaces[index].fullName);
+        index = index + 1;
+    }
+
+    for iface in squareType.get_interfaces()
+    {
+        println("  for: " + iface.fullName);
     }
 }
 ```
 
-  **Enumerating methods, fields, and properties.**
-
-// type_members.shard
 ```csharp
+// type_members.shard
 using stdio;
 using collections;
 using reflection;
@@ -289,35 +306,27 @@ namespace demo;
 public static func Main() -> void
 {
     listOfInts: List<int> = new List<int>();
-    listType: Type = Type.Of(listOfInts);
+    listType: Type = typeof<List<int>>();
 
     println("Methods:");
-    methods: MethodInfo[] = listType.GetMethods();
-    foreach (m in methods)
+    methods: ReflectionEnumerable<MethodInfo> = listType.get_methods();
+    value: int = 0;
+    while value < methods.Count
     {
-        println("  " + m.Name + " -> " + m.ReturnType.Name);
-    }
-
-    println("Fields:");
-    fields: FieldInfo[] = listType.GetFields();
-    foreach (f in fields)
-    {
-        println("  " + f.Name + " : " + f.FieldType.Name + " (static=" + f.IsStatic + ")");
+        println("  " + methods[value].name + " -> " + methods[value].returnType.name);
+        value = value + 1;
     }
 
     println("Properties:");
-    props: PropertyInfo[] = listType.GetProperties();
-    foreach (p in props)
+    for property in listType.get_properties()
     {
-        println("  " + p.Name + " : " + p.PropertyType.Name + " (static=" + p.IsStatic + ")");
+        println("  " + property.name + " : " + property.propertyType.name);
     }
 }
 ```
 
-  **Inspecting method parameters.**
-
-// type_parameters.shard
 ```csharp
+// type_parameters.shard
 using stdio;
 using collections;
 using reflection;
@@ -327,31 +336,36 @@ namespace demo;
 public static func Main() -> void
 {
     listOfInts: List<int> = new List<int>();
-    listType: Type = Type.Of(listOfInts);
+    listType: Type = typeof<List<int>>();
 
-    methods: MethodInfo[] = listType.GetMethods();
-    foreach (m in methods)
+    for m in listType.get_methods()
     {
-        if (m.Name == "Add")
+        if (m.name == "Add")
         {
-            println("Method: " + m.Name);
-            println("ReturnType: " + m.ReturnType.Name);
-            println("IsStatic: " + m.IsStatic);
+            println("Method: " + m.name);
+            println("ReturnType: " + m.returnType.name);
+            println("IsStatic:");
+            println(m.isStatic);
 
-            parameters: ParameterInfo[] = m.GetParameters();
-            foreach (p in parameters)
+            parameters: ReflectionEnumerable<ParameterInfo> = m.get_parameters();
+            parameterIndex: int = 0;
+            while parameterIndex < parameters.Count
             {
-                println("  Parameter: " + p.Name + " : " + p.ParameterType.Name);
+                println("  Parameter: " + parameters[parameterIndex].name + " : " + parameters[parameterIndex].parameterType.name);
+                parameterIndex = parameterIndex + 1;
+            }
+
+            for parameter in m.get_parameters()
+            {
+                println("  for: " + parameter.name + " : " + parameter.parameterType.name);
             }
         }
     }
 }
 ```
 
-  **Handling null instances safely.**
-
-// type_null.shard
 ```csharp
+// type_null.shard
 using stdio;
 using reflection;
 
@@ -359,17 +373,16 @@ namespace demo;
 
 public static func Main() -> void
 {
-    maybe: object = null;
+    maybe: string? = null;
 
-    // Type.Of returns null when the instance is null.
-    type: Type = Type.Of(maybe);
+    type: Type? = typeof(maybe);
     if (type == null)
     {
         println("Cannot reflect a null instance");
-        return;
     }
 
-    println(type.Name);
+    declaredNullable: Type = typeof<string?>();
+    println(declaredNullable.kind == TypeKind.Nullable);
 }
 ```
 
@@ -377,12 +390,14 @@ public static func Main() -> void
 
   - [`IEnumerable & IEnumerator`](/stdlib/collections/ienumerable-and-ienumerator) — the iteration contract surfaced by reflected types.
   - [`List<T>`](/stdlib/collections/list) — a generic collection whose members are visible through reflection.
-  - [`Dictionary<K, V>`](/stdlib/collections/dictionary) — a generic collection whose members are visible through reflection.
 
 ## Source
 
   The `shard.reflection` implementation ships as part of
-  `ShardScript.Framework`. The native binding for `Type`,
-  `MethodInfo`, `FieldInfo`, `PropertyInfo`,
-  and `ParameterInfo` is in
-  `ShardScript.Framework/system/reflection.shard.cpp`.
+  `ShardScript.Framework`. The native bindings live in
+  [`ShardScript.Framework/Reflection/src/Type.cpp`](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript.Framework/Reflection/src/Type.cpp),
+  [`MethodInfo.cpp`](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript.Framework/Reflection/src/MethodInfo.cpp),
+  [`FieldInfo.cpp`](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript.Framework/Reflection/src/FieldInfo.cpp),
+  [`PropertyInfo.cpp`](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript.Framework/Reflection/src/PropertyInfo.cpp),
+  [`ParameterInfo.cpp`](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript.Framework/Reflection/src/ParameterInfo.cpp),
+  and [`ReflectionEnumerable.cpp`](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript.Framework/Reflection/src/ReflectionEnumerable.cpp).
