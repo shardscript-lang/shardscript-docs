@@ -163,9 +163,10 @@ duration of the call and writes them into the caller's storage:
 - Field and array work: `state.store_field(slot, value)`, `state.allocate_array(...)`,
   `state.allocate_byte_array(...)`, `state.array(...)`, `state.field(slot)`.
 
-Errors travel the same route: `state.throw_runtime(...)`, `state.throw_argument_null(...)`,
-`state.throw_argument_out_of_range(...)` and `state.propagate(exception)`, each followed by
-`return;`. The runtime turns a thrown `std::exception` into a script error, but it does not
+Errors travel the same route: `state.throw_runtime(...)`, the typed helpers such as
+`state.throw_argument_null(...)`, `state.throw_argument_out_of_range(...)`, and
+`state.throw_object_disposed(...)`, `state.throw_exception(type, message)`, and
+`state.propagate(exception)`, each followed by `return;`. The runtime turns a thrown `std::exception` into a script error, but it does not
 catch any other C++ exception, so a throw that is not a `std::exception` unwinds out of the
 handler and corrupts the call stack.
 
@@ -179,6 +180,7 @@ parameter or receiver: how far may the value the caller passes in travel inside 
 | `ESC_BORROW` | Read or mutate during the call only; not stored (`BORROWED_REFERENCE`) |
 | `ESC_BOUNDED` | May be stored in the receiver's own fields (`INSTANCE_BOUNDED`) |
 | `ESC_GLOBAL` | May be stored anywhere: a global, another object, a long-lived native structure (`GLOBAL`) |
+| `ESC_RETURN_ALIAS` | Not stored by the callee, but may be returned as an alias of the call result (`RETURNED_ALIAS`) |
 
 Managed code declares nothing; the compiler infers the contract from the method body. A
 native declares it explicitly, and the default is the loosest one:
@@ -225,12 +227,21 @@ The remedy in script code is the `weak` field: it does not contribute a count, a
 cleared to null when its target is reclaimed. Register the weak side of every back-reference,
 and treat every weak field as "may read as null at any time".
 
+### Raw payload helpers
+
+The collector and `ObjectInstance` also expose low-level storage helpers for native code that builds or resets objects by hand:
+
+- `ObjectInstance::copy_to(void* destination, bool counted = true)` writes a value into raw storage. A reference type stores the object pointer (`sizeof(void*)`); a value type copies its inline payload bytes (`shape->get_size()`). When `counted` is `true`, the destination must be zeroed or hold a valid previous value so overwritten references are released.
+- `ObjectInstance::copy_to(ObjectInstance destination, bool counted = true)` copies the payload into another instance's storage, using the destination's shape and updating reference counts when `counted` is `true`. A null source is handled safely.
+- `ObjectInstance::clone()` returns an independent handle: a null value or reference type returns itself; a value type allocates a fresh heap cell, copies the payload, and retains any nested reference fields.
+- `GarbageCollector::clear_payload(std::byte* destination, const TypeShape* shape, bool counted)` zeroes one object body in place, releasing counted reference fields and unregistering weak slots it held.
+
 ### Rule 5: release native resources from `drop`
 
-Script-visible cleanup is a registered method, not a C++ destructor:
+Script-visible cleanup is a registered destructor (`drop` finalizer), not a C++ destructor:
 
 ```cpp
-builder.add_method(L"drop", voidType, LINK_INSTANCE, ACS_PUBLIC)
+builder.add_destructor(ACS_PUBLIC)
     .set_instance_escape(ESC_BORROW)
     .set_mutates_instance(true)
     .set_callback(&handle_close);
@@ -274,7 +285,7 @@ allocates, so the collector can reclaim here". Every rule above is a special cas
 still keeps this value alive at the next allocating call?".
 
 **Claims are compile-time, counts are runtime.** `Borrowed` / `Bounded` / `Heaped` and
-`ESC_BORROW` / `ESC_BOUNDED` / `ESC_GLOBAL` stop a value from being stored in storage it
+`ESC_BORROW` / `ESC_BOUNDED` / `ESC_GLOBAL` / `ESC_RETURN_ALIAS` stop a value from being stored in storage it
 cannot reach. They do not keep anything alive themselves; only a pin, a call argument, a
 counted field, a `Heaped` holder or a root does that.
 
@@ -284,7 +295,7 @@ builds a graph the script can no longer reach, that graph leaks.
 
 **`drop` is at most once, and not automatic for statics.** The runtime guarantees the
 callback runs a single time; it does not guarantee a time. Anything that must be released
-deterministically needs an explicit `Dispose`/`close` path sharing the same body.
+deterministically needs an explicit `dispose`/`close` path sharing the same body.
 
 ## When to use
 
@@ -310,7 +321,7 @@ deterministically needs an explicit `Dispose`/`close` path sharing the same body
 
 ## Related articles
 
-- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime): the idempotent `drop` / `Dispose` / `close` pattern for types that own OS resources.
+- [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime): the idempotent `drop` / `dispose` / `close` pattern for types that own OS resources.
 - [What a Native Library Is](/library-building/concepts/native-library-overview): loading, metadata and the registration/callback split.
 - [Design Best Practices](/library-building/concepts/design-best-practices): where pinning and contracts fit in a well-shaped library.
 - [`ScopedPin` and `PinBatch`](/library-building/reference/scoped-pin): the reference for the two pinning guards.

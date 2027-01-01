@@ -65,7 +65,7 @@ A `where` clause produces no value. It is a compile-time requirement checked whe
 
 **What may be constrained.** The type parameter must be declared by the same generic declaration. Constraint types resolve like any other type name, so the usual `using` directives and scope rules apply. In practice constraints are interfaces (or interface constructions such as `IComparable<T>`); a concrete `struct` type is also a valid constraint.
 
-**Member access through a constraint.** Inside the declaration body, member lookup on a value of type `T` resolves against the constraint. Without a constraint, member access on `T` is rejected. So `func HashOf<T>(value: T) -> int where T : IHashable` may call `value.GetHashCode()`, while the same call without the constraint does not bind.
+**Member access through a constraint.** Inside the declaration body, member lookup on a value of type `T` resolves against the constraint. Without a constraint, member access on `T` is rejected. So `func HashOf<T>(value: T) -> int where T : IHashable` may call `value.get_hash_code()`, while the same call without the constraint does not bind.
 
 **Delegates parse but do not enforce.** A `where` clause is accepted on a delegate declaration, after the return type, but it is currently not checked. Write constraints on the types and functions that use the delegate instead of relying on a delegate-level clause.
 
@@ -73,12 +73,12 @@ A `where` clause produces no value. It is a compile-time requirement checked whe
 
 | Interface | Member | Meaning |
 | --- | --- | --- |
-| `IHashable` | `GetHashCode() -> int` | A stable integer hash for the value |
-| `IComparable<T>` | `CompareTo(other: T) -> int` | Three-way ordering: negative, zero, or positive |
+| `IHashable` | `get_hash_code() -> int` | A stable integer hash for the value |
+| `IComparable<T>` | `compare_to(other: T) -> int` | Three-way ordering: negative, zero, or positive |
 
 **Primitive conformance.** The primitive types `bool`, `int`, `float`, `char`, `byte`, `nint`, and `string` satisfy both `IHashable` and `IComparable<T>` for their own type. That makes `HashOf(42)`, `HashOf("abc")`, and `CompareOf(1.5, 2.5)` valid calls of the generic functions shown above, and it is why such primitives can be used where a hashable or comparable argument is required. A user-defined `struct` that does not implement these interfaces cannot be used as the corresponding type argument.
 
-**Equals.** A root-namespace function `Equals(left, right)` reports whether two values are equal by calling `CompareTo`, and is also reachable as a method-style extension on individual values.
+**Equality helper.** A root-namespace function `equals(left, right)` reports whether two values are equal by calling `compare_to`, and is also reachable as a method-style extension on individual values.
 
 ## Examples
 
@@ -126,12 +126,12 @@ using stdio;
 
 func HashOf<T>(value: T) -> int where T : IHashable
 {
-    return value.GetHashCode();
+    return value.get_hash_code();
 }
 
 func CompareOf<T>(left: T, right: T) -> int where T : IComparable<T>
 {
-    return left.CompareTo(right);
+    return left.compare_to(right);
 }
 
 func Main() -> void
@@ -162,11 +162,11 @@ interface ICountable
 
 struct Counter : INameable, ICountable
 {
-    public Count: int;
+    public count: int;
 
     public new(count: int)
     {
-        this.Count = count;
+        this.count = count;
     }
 
     public func GetName() -> string
@@ -176,13 +176,13 @@ struct Counter : INameable, ICountable
 
     public func GetCount() -> int
     {
-        return this.Count;
+        return this.count;
     }
 }
 
 func Describe<T>(item: T) -> string where T : INameable, ICountable
 {
-    return item.GetName() + ":" + item.GetCount().ToString();
+    return item.GetName() + ":" + item.GetCount().to_string();
 }
 
 struct Holder<T> where T : INameable

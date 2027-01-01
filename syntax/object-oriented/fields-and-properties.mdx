@@ -103,7 +103,7 @@ Declarations take no arguments. The modifiers and the accessor parts change how 
 
 **Auto properties.** Accessors written as just `get;` and `set;` store their value automatically, as if a private field backed the property; `{ get; set; }` therefore behaves like a plain field. Accessors written with bodies or with `=>` define their own behavior, and `field` inside them refers to that same automatic backing store.
 
-**The `field` keyword.** `field` is usable only inside a property accessor, not in an indexer accessor, a method, or a field initializer. It refers to the property's backing store, which exists even if the property declares no explicit backing field, and it works in both instance and `static` accessors.
+**The `field` keyword.** `field` is usable only inside a property accessor, not in an indexer accessor, a method, or a field initializer. It refers to the property's backing store, which exists even if the property declares no explicit backing field, and it works in both instance and `static` accessors. Both `field` and `value` are contextual keywords, so a member declaration may still use them as names, such as `public value: int;`.
 
 **Read-only state.** A semicolon-only getter (`Name -> Type { get; }`) receives no setter, so the property cannot be assigned (not even from a constructor), and its initializer has no effect either. Declare a private field and expose it with a getter that has a body, as in `public Area -> int { get => this.width * this.height; }`.
 

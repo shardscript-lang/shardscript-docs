@@ -30,7 +30,7 @@ func Main() -> void
 
 Three things make this program work:
 
-- `using stdio;` brings the `stdio` namespace into scope. `stdio` is embedded in the interpreter rather than shipped as a library file. It provides `print` and `println` (plus `eprint` and `eprintln` for standard error), overloaded for `bool`, `int`, `float`, `char`, `byte`, `nint`, `string`, and `IPrintable`, plus nullable variants of each; `println()` and `eprintln()` also accept no argument and write a newline. It also provides `input` (returning `string`) and `input_or_null` (returning `string?`), each with a no-argument and a `prompt: string` overload, `read_char` (returning `char?`), `flush`, and `clear`.
+- `using stdio;` brings the `stdio` namespace into scope. `stdio` is embedded in the interpreter rather than shipped as a library file. It provides `print` and `println` (plus `eprint` and `eprintln` for standard error), overloaded for `bool`, `int`, `float`, `char`, `byte`, `nint`, `string`, `IThrowable`, and `IPrintable`, plus nullable variants of each; `println()` and `eprintln()` also accept no argument and write a newline. It also provides `input` (returning `string`) and `input_or_null` (returning `string?`), each with a no-argument and a `prompt: string` overload, `read_char` (returning `char?`), `flush`, and `clear`.
 - `func Main() -> void` is the entry point. The compiler looks for a function named `Main` that is static, takes no parameters, and is not marked `async`. A function declared at file scope is static by default, so no `static` keyword is required. `public` is permitted but not needed, and the return type is not part of the check; `-> void` is the convention, and the interpreter discards whatever the entry point returns.
 - `{ }` is mandatory around every function body and every block. A braceless body is not accepted.
 
@@ -41,10 +41,10 @@ A `namespace` directive is optional. A file can declare functions and structs at
 ### 2. Run it
 
 ```bash
-shard hello.shard
+shard run hello.shard
 ```
 
-The interpreter compiles the file in memory and then executes it. If `shard` is not on your `PATH`, invoke it by path, for example `out/build/x64-release/bin/shard hello.shard` on Linux or `out\build\x64-release\bin\shard.exe hello.shard` on Windows, using whichever build directory holds your interpreter.
+The interpreter compiles the file in memory and then executes it. `shard hello.shard` without the `run` word is a supported shorthand. If `shard` is not on your `PATH`, invoke it by path, for example `out/build/x64-release/bin/shard run hello.shard` on Linux or `out\build\x64-release\bin\shard.exe run hello.shard` on Windows, using whichever build directory holds your interpreter.
 
 ### 3. Add a helper function
 
@@ -152,5 +152,5 @@ If the interpreter reports an error instead, the diagnostic names the cause. The
 - Go deeper on `T?`, `null`, and narrowing in [Nullability](/syntax/fundamentals/nullability).
 - Control the flow of a program with [Conditionals](/syntax/control-flow/conditionals) and [Loops](/syntax/control-flow/loops).
 - Try expressions interactively with the REPL, and see every interpreter flag, in [CLI and REPL](/getting-started/cli-and-repl).
-- Run `shard -d hello.shard` to see the bytecode your program compiles to, then read [Compiler Pipeline](/implementation-details/compiler-pipeline) and [Runtime Architecture](/getting-started/runtime-architecture) to understand each stage.
+- Run `shard disasm hello.shard` (or `shard -d hello.shard`) to see the bytecode your program compiles to, then read [Compiler Pipeline](/implementation-details/compiler-pipeline) and [Runtime Architecture](/getting-started/runtime-architecture) to understand each stage.
 - Build the interpreter yourself by following [Building from Source](/getting-started/building-from-source).

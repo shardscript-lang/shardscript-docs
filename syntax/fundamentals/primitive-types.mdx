@@ -19,7 +19,7 @@ ShardScript has eight built-in types: `int`, `float`, `bool`, `char`, `byte`, `n
 | [Arithmetic result types](#arithmetic-result-types) | When a result is `int`, `float`, or `string` |
 | [Default values](#default-values) | What `default` and `default(T)` produce |
 | [Casts](#casts) | Converting between scalar primitives with `as` |
-| [Printing primitives](#printing-primitives) | `print`, `println`, `ToString`, and `char` output |
+| [Printing primitives](#printing-primitives) | `print`, `println`, `to_string`, and `char` output |
 | [Common errors](#common-errors) | Compile-time and runtime failures |
 
 ## The eight primitive types
@@ -51,7 +51,7 @@ func Main() -> void
     println(count);
     println(ratio);
     println(flag);
-    println(letter.ToString());
+    println(letter.to_string());
     println(channel);
     println(handle);
     println(name);
@@ -182,7 +182,7 @@ func Main() -> void
 
     println(total);
     println(offset);
-    println(code.ToString());
+    println(code.to_string());
     println(scale);
     println(wrapped);
 }
@@ -279,7 +279,7 @@ func Main() -> void
 
     println(fraction);
     println(truncated);
-    println(letter.ToString());
+    println(letter.to_string());
     println(small);
     println(truthy);
 }
@@ -295,7 +295,7 @@ true
 
 ## Printing primitives
 
-Every primitive except `void` implements `IPrintable` through `ToString`. `print` and `println` have direct overloads for `bool`, `int`, `float`, `char`, `byte`, `nint`, `string`, and `IPrintable`, plus nullable variants; `eprint` and `eprintln` mirror them on standard error, and `println()` writes a newline. `char` is numeric: printing it writes the character, `letter as int` prints its code unit, and `letter.ToString()` returns a one-character string.
+Every primitive except `void` implements `IPrintable` through `to_string`. `print` and `println` have direct overloads for `bool`, `int`, `float`, `char`, `byte`, `nint`, `string`, `IThrowable`, and `IPrintable`, plus nullable variants; `eprint` and `eprintln` mirror them on standard error, and `println()` writes a newline. An `IThrowable` value is rendered by the exception formatter, with its message and stack frames. `char` is numeric: printing it writes the character, `letter as int` prints its code unit, and `letter.to_string()` returns a one-character string.
 
 ```csharp
 using stdio;
@@ -306,7 +306,7 @@ func Main() -> void
 
     println(letter);
     println(letter as int);
-    println(letter.ToString());
+    println(letter.to_string());
 }
 ```
 

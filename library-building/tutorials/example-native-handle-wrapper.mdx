@@ -1,6 +1,6 @@
 ---
 title: 'Example: Wrapping a Native Handle with nint and IDisposable'
-description: Build a native library that wraps a C++ class in a ShardScript struct using a nint handle field, one idempotent release callback behind drop, Dispose and close, and escape contracts on every parameter.
+description: Build a native library that wraps a C++ class in a ShardScript struct using a nint handle field, one idempotent release callback behind drop, dispose and close, and escape contracts on every parameter.
 ---
 
 This tutorial builds a native library that wraps a small C++ class inside a ShardScript
@@ -184,7 +184,7 @@ namespace
 
         if (engine == nullptr)
         {
-            state.throw_runtime(L"ObjectDisposedException: counter has been released.");
+            state.throw_object_disposed(L"counter has been released.");
             return;
         }
 
@@ -197,7 +197,7 @@ namespace
 
         if (engine == nullptr)
         {
-            state.throw_runtime(L"ObjectDisposedException: counter has been released.");
+            state.throw_object_disposed(L"counter has been released.");
             return;
         }
 
@@ -210,14 +210,14 @@ namespace
 
         if (engine == nullptr)
         {
-            state.throw_runtime(L"ObjectDisposedException: counter has been released.");
+            state.throw_object_disposed(L"counter has been released.");
             return;
         }
 
         state.set_return_integer(engine->get_value());
     }
 
-    // Registered for drop, Dispose and close: the only code that frees the engine.
+    // Registered for drop, dispose and close: the only code that frees the engine.
     // Idempotent, because more than one of those names can reach it for one instance.
     void counter_release(FuncCallState& state)
     {
@@ -244,7 +244,7 @@ Four details in that code carry weight:
   the field through `state.field(slot)` and `FieldView` is the whole interaction.
 - **Return immediately after `throw_runtime`.** Raising a fault records it on the frame; it
   does not stop the C++ function. The `return;` is what ends the handler.
-- **Clearing the handle makes release idempotent.** `close()`, `Dispose()` and `drop` may all
+- **Clearing the handle makes release idempotent.** `close()`, `dispose()` and `drop` may all
   run on the same instance. The callback checks for a null handle, clears the field, then
   deletes.
 - **The release callback is one function under three names.** There is no separate cleanup
@@ -262,6 +262,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name        = L"shard.nativecounter";
     lib.Description = L"Tutorial wrapper around a C++ CounterEngine class";
     lib.Version     = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -278,7 +279,7 @@ SHARDLIB_ENTRYPOINT(context)
     SymbolBuilder<StructSymbol> counter = counterNamespace.add_struct(L"Counter", LINK_INSTANCE, ACS_PUBLIC);
 
     // implements() records the contract; the vtable slot is filled by matching the
-    // Dispose method registered below by name and signature.
+    // dispose method registered below by name and signature.
     counter.implements(disposable);
 
     // The single private field holding the native pointer. Slot 0.
@@ -311,10 +312,10 @@ SHARDLIB_ENTRYPOINT(context)
         .set_has_unknown_side_effects(true)
         .set_callback(&counter_get_value);
 
-    // One callback registered under drop (the engine finalizer), Dispose (IDisposable)
+    // One callback registered under drop (the engine finalizer), dispose (IDisposable)
     // and close (the idiomatic alias). ESC_BORROW says the callback does not store its
     // receiver anywhere; leaving the default ESC_GLOBAL would overstate what it does.
-    for (std::wstring_view name : { L"drop", L"Dispose", L"close" })
+    for (std::wstring_view name : { L"drop", L"dispose", L"close" })
     {
         counter.add_method(name, voidType, LINK_INSTANCE, ACS_PUBLIC)
             .set_instance_escape(ESC_BORROW)
@@ -389,7 +390,7 @@ The two commands configure a Ninja build in `build/` and then compile it. The bu
 
 Create `app.shard`. Import the `stdio` host namespace and the library's `nativecounter`
 namespace. Use a resource `defer` so the compiler runs `drop` (or falls back to
-`IDisposable.Dispose`) when the variable leaves scope, even on an exception path. The
+`IDisposable.dispose`) when the variable leaves scope, even on an exception path. The
 explicit `close()` call shows the same callback running earlier and the deferred release then
 doing nothing.
 
@@ -436,8 +437,8 @@ shard app.shard -l build/libnative_counter.dylib
 
 <Note>
 The `defer` statement registers the local for deterministic cleanup at scope exit. The
-compiler prefers the type's `drop` method when one is registered and otherwise uses
-`IDisposable::Dispose()`. Either way the release callback runs once; because the handle field
+compiler prefers the type's `drop` finalizer when one is registered and otherwise uses
+`IDisposable::dispose()`. Either way the release callback runs once; because the handle field
 is cleared before the native object is freed, the second entry point is a no-op. See
 [`drop` and `weak`](/syntax/resource-management/drop-and-weak).
 </Note>

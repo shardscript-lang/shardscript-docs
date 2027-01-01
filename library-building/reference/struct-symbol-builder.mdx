@@ -23,6 +23,7 @@ public:
     SymbolBuilder(SymbolTable& table, std::wstring_view name, SyntaxSymbol* parent);
 
     SymbolBuilder<ConstructorSymbol> add_constructor(SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<DestructorSymbol> add_destructor(SymbolAccesibility access = ACS_PUBLIC);
 
     SymbolBuilder<MethodSymbol> add_method(std::wstring_view name, StructSymbol* returnType, SymbolLinking linking, SymbolAccesibility access = ACS_PUBLIC);
     SymbolBuilder<FieldSymbol> add_field(std::wstring_view name, StructSymbol* type, SymbolLinking linking, SymbolAccesibility access = ACS_PUBLIC);
@@ -42,6 +43,7 @@ public:
 | Method | Parameters | Returns | Description |
 | --- | --- | --- | --- |
 | `add_constructor` | `access` | `SymbolBuilder<ConstructorSymbol>` | Registers a constructor overload. The instance is already allocated when the handler runs. |
+| `add_destructor` | `access` | `SymbolBuilder<DestructorSymbol>` | Registers the struct's single destructor (`drop`) finalizer. Chain `set_callback`, effect setters, and escape contracts on the returned builder. |
 | `add_method` | `name`, `returnType`, `linking`, `access` | `SymbolBuilder<MethodSymbol>` | Registers a method. Chain `add_parameter`, effect setters, and `set_callback`. |
 | `add_field` | `name`, `type`, `linking`, `access` | `SymbolBuilder<FieldSymbol>` | Registers a field. Store `get()` and use it for `ObjectInstance::get_field` / `set_field`. |
 | `add_property` | `name`, `type`, `linking`, `access` | `SymbolBuilder<PropertySymbol>` | Registers a property. Call `add_getter` / `add_setter` on this builder variable. |
@@ -68,13 +70,14 @@ public:
 | `operatorToken` | `TokenType` | Operator being overloaded, for example `TokenType::AddOperator` or `TokenType::EqualsOperator`. |
 | `targetType` | `StructSymbol*` | Result type of a cast operator. |
 
-Method and constructor parameters are added on their child builders with `add_parameter(name, type, escapeContract = EscapeContract::GLOBAL)`. The escape contract tells the compiler how far a reference argument may travel: `ESC_BORROW`, `ESC_BOUNDED`, or `ESC_GLOBAL`.
+Method and constructor parameters are added on their child builders with `add_parameter(name, type, escapeContract = EscapeContract::GLOBAL)`. The escape contract tells the compiler how far a reference argument may travel: `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`, or `ESC_RETURN_ALIAS`.
 
 ## Returns
 
 | Call | Return type |
 | --- | --- |
 | `add_constructor` | `SymbolBuilder<ConstructorSymbol>` |
+| `add_destructor` | `SymbolBuilder<DestructorSymbol>` |
 | `add_method` | `SymbolBuilder<MethodSymbol>` |
 | `add_field` | `SymbolBuilder<FieldSymbol>` |
 | `add_property` | `SymbolBuilder<PropertySymbol>` |
@@ -117,6 +120,8 @@ Child builders chain their own configuration calls, which return `SymbolBuilder<
 
 **Interface contracts.** `implements(interface)` records the contract; conformance is structural, matching each interface member by name, return type, and parameter types. Implementing members are ordinary instance members on the struct and need no special marking; only the interface declares the members script code can call through an interface reference.
 
+**Destructors.** `add_destructor(access)` returns `SymbolBuilder<DestructorSymbol>` for the struct's single `drop` finalizer. The destructor builder exposes `set_callback`, the effect setters (`set_may_throw`, `set_throws_type`, `set_mutates_instance`, `set_mutates_static`, `set_mutates_arguments`, `set_has_unknown_side_effects`), `set_instance_escape`, `promise_pure_function`, and `add_attribute`. The destructor receives the released instance at argument `0` and returns `void`.
+
 **Effects and escape contracts.** The method, constructor, operator, and accessor builders expose `set_may_throw`, `set_throws_type`, `set_mutates_instance`, `set_mutates_static`, `set_mutates_arguments`, `set_has_unknown_side_effects`, `set_instance_escape`, and `promise_pure_function`. The compiler uses them to decide whether a value can stay in the caller's frame and to drop pins it can prove unnecessary; declare them accurately.
 
 ## Examples
@@ -154,7 +159,7 @@ SHARDLIB_ENTRYPOINT(context)
     g_vectorX = vector.add_field(L"X", floatType, LINK_INSTANCE, ACS_PUBLIC).get();
     g_vectorY = vector.add_field(L"Y", floatType, LINK_INSTANCE, ACS_PUBLIC).get();
 
-    vector.add_method(L"Length", floatType, LINK_INSTANCE, ACS_PUBLIC)
+    vector.add_method(L"length", floatType, LINK_INSTANCE, ACS_PUBLIC)
         .set_callback(&vector2_length);
 }
 ```
@@ -170,7 +175,7 @@ func Main() -> void
     vector.X = 3.0;
     vector.Y = 4.0;
 
-    length: float = vector.Length();
+    length: float = vector.length();
     println(length);   // 5
 }
 ```
@@ -220,7 +225,7 @@ SHARDLIB_ENTRYPOINT(context)
         .add_parameter(L"y", floatType, ESC_GLOBAL)
         .set_callback(&vector2_constructor);
 
-    SymbolBuilder<PropertySymbol> length = vector.add_property(L"Length", floatType, LINK_INSTANCE, ACS_PUBLIC);
+    SymbolBuilder<PropertySymbol> length = vector.add_property(L"length", floatType, LINK_INSTANCE, ACS_PUBLIC);
     length.add_getter().set_callback(&vector2_length_get);
 }
 ```
@@ -233,7 +238,7 @@ using stdio;
 func Main() -> void
 {
     vector: geometry::Vector2 = new geometry::Vector2(3.0, 4.0);
-    println(vector.Length);   // 5
+    println(vector.length);   // 5
 }
 ```
 

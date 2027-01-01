@@ -14,7 +14,7 @@ ShardScript has three loop statements: `while`, `until`, and `for ... in`. `for 
 | [while and until](#while-and-until) | Condition-driven loops and the inverted `until` form |
 | [for ... in](#for--in) | Iterating arrays and ranges |
 | [Iterating an IEnumerable](#iterating-an-ienumerable) | A custom enumerable type in a loop |
-| [Iterating an indexable collection](#iterating-an-indexable-collection) | `Count` plus an indexer in a loop |
+| [Iterating an indexable collection](#iterating-an-indexable-collection) | `count` plus an indexer in a loop |
 | [break and continue](#break-and-continue) | Leaving a loop early, skipping an iteration, and defer cleanup |
 | [Nested loops](#nested-loops) | How `break` affects only the innermost loop |
 | [Common errors](#common-errors) | Compile-time and runtime failures |
@@ -74,7 +74,7 @@ func Main() -> void
         println(name);
     }
 
-    for i in 0..names.Length
+    for i in 0..names.length
     {
         print(i);
         print(" ");
@@ -102,7 +102,7 @@ The exclusive range stops below its upper bound; the inclusive form (`..&`) incl
 
 ## Iterating an IEnumerable
 
-A struct that lists `IEnumerable<E>` and provides `GetEnumerator` plus an enumerator type is consumed by `for ... in`. The loop calls `GetEnumerator` once, then `MoveNext` and `Current` for each step.
+A struct that lists `IEnumerable<E>` and provides `get_enumerator` plus an enumerator type is consumed by `for ... in`. The loop calls `get_enumerator` once, then `move_next` and `current` for each step.
 
 ```csharp
 using stdio;
@@ -112,13 +112,13 @@ struct Stepper : IEnumerator<int>
     public Index: int;
     public Limit: int;
 
-    public func MoveNext() -> bool
+    public func move_next() -> bool
     {
         this.Index = this.Index + 1;
         return this.Index < this.Limit;
     }
 
-    public Current -> int
+    public current -> int
     {
         get
         {
@@ -132,7 +132,7 @@ struct Counter : IEnumerable<int>
     public From: int;
     public To: int;
 
-    public func GetEnumerator() -> IEnumerator<int>
+    public func get_enumerator() -> IEnumerator<int>
     {
         cursor: Stepper = new Stepper();
         cursor.Index = this.From - 1;
@@ -160,11 +160,11 @@ func Main() -> void
 3
 ```
 
-A range declared as `IEnumerable<int>` calls `MoveNext` and `Current` through the interface instead of the concrete enumerator.
+A range declared as `IEnumerable<int>` calls `move_next` and `current` through the interface instead of the concrete enumerator.
 
 ## Iterating an indexable collection
 
-A type is indexable when it exposes a `Count` property of type `int` and an indexer whose single parameter is `int`. No interface declaration is required; the members are matched structurally.
+A type is indexable when it exposes a `count` property of type `int` and an indexer whose single parameter is `int`. No interface declaration is required; the members are matched structurally.
 
 ```csharp
 using stdio;
@@ -173,11 +173,11 @@ struct Shelf
 {
     public Items: int[];
 
-    public Count -> int
+    public count -> int
     {
         get
         {
-            return this.Items.Length;
+            return this.Items.length;
         }
     }
 
@@ -331,7 +331,7 @@ Labeled jumps are not supported: `break outer;` fails with `Not yet supported: l
 
 - [Conditionals](/syntax/control-flow/conditionals): `if`, `unless`, and the `if` expression, which share the mandatory-braces rule.
 - [Deferred Execution](/syntax/control-flow/deferred-execution): how `break` and `continue` drain the defers registered in a loop body.
-- [Arrays](/syntax/fundamentals/arrays): `T[]`, `Length`, and how ranges differ from arrays.
+- [Arrays](/syntax/fundamentals/arrays): `T[]`, `length`, and how ranges differ from arrays.
 - [Sequences, Iteration, and Indexing](/syntax/fundamentals/lists-and-dictionaries): the contracts behind `for ... in`.
 - [Variables and Types](/syntax/fundamentals/variables-and-types): declaration forms and the loop variable's scope.
 - [Operators](/syntax/fundamentals/operators): the comparisons and short-circuiting `and`/`or` used in conditions.

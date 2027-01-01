@@ -32,11 +32,11 @@ There is no dedicated modifier, attribute, or `this` parameter. Any static funct
 
 The compiler resolves `receiver.Name(args)` in this order:
 
-1. **Receiver members.** Instance and static members declared on the receiver type are searched first, including methods reached through the receiver's generic constraints when the receiver is a type parameter.
+1. **Receiver members.** Instance and static members declared on the receiver type are added to the candidate set, including methods reached through the receiver's generic constraints when the receiver is a type parameter.
 2. **Current scope and imported namespaces.** Functions declared in the current scope, plus members of namespaces brought in with `using`, are matched with the receiver prepended to the argument list.
-3. **Root-namespace functions.** Functions defined in the root namespace are also candidates. The root namespace cannot be imported, so its functions act as globally visible extensions. That is how runtime-provided helpers such as `ContinueWith` on a `Task` are reachable.
+3. **Root-namespace functions.** Functions defined in the root namespace are also candidates. The root namespace cannot be imported, so its functions act as globally visible extensions. That is how runtime-provided helpers such as `continue_with` on a `Task` are reachable.
 
-All candidates gathered across these three steps go through the same overload scoring, generic type inference, and lambda binding.
+All candidates gathered across these three steps go through the same overload scoring, generic type inference, and lambda binding. When a concrete candidate and a substituted generic candidate score equally, the concrete candidate wins, so a non-generic extension is preferred over a generic extension with the same conversion score.
 
 A static function qualifies as an extension candidate when:
 
@@ -70,7 +70,7 @@ Return values that are non-nullable are non-nullable here too. A function return
 
 **No runtime cost.** Resolution happens entirely at compile time: `receiver.Name(args)` is exactly a call to `Name(receiver, args)`. Nothing is looked up by name at run time and no object is created for the binding.
 
-**Instance members win.** If the receiver type declares a matching member, that member is added to the candidate set first and is normally selected ahead of any extension. Extensions cannot override or hide instance members.
+**Instance members do not hide extensions by name.** A member declared on the receiver type and a matching static function are both candidates for a dot call and are scored together. A same-named extension with the same argument count makes the call ambiguous. Give the extension a different name or a different argument list.
 
 **Visibility, not `using`, gates lookup.** Any static function the compiler can see (in the current scope, in an imported namespace, or in the root namespace) is a candidate. This differs from languages that require a dedicated import to activate extensions.
 
@@ -190,7 +190,7 @@ func Main() -> void
 }
 ```
 
-**Instance members take precedence.**
+**Instance and extension candidates compete.**
 
 ```csharp
 using stdio;
@@ -210,21 +210,24 @@ struct Greeter
     }
 }
 
-func Greet(greeter: Greeter) -> string
+func Greet(greeter: Greeter, punctuation: string) -> string
 {
-    return "extension: " + greeter.Name;
+    return "extension: " + greeter.Name + punctuation;
 }
 
 func Main() -> void
 {
     greeter: Greeter = new Greeter("world");
 
-    // The instance method is chosen; the static function is not called.
+    // No arguments matches the instance method; one argument matches the extension.
     println(greeter.Greet());
+    println(greeter.Greet("!"));
 }
 ```
 
-**Root-namespace functions as extensions.** Runtime helpers such as `ContinueWith` are defined in the root namespace and reached without any `using`:
+An extension with the same name and argument count as the instance method makes the call fail with `The call to 'Greet' is ambiguous between multiple overloads`.
+
+**Root-namespace functions as extensions.** Runtime helpers such as `continue_with` are defined in the root namespace and reached without any `using`:
 
 ```csharp
 using stdio;
@@ -233,9 +236,9 @@ func Main() -> void
 {
     task: Task = Work();
 
-    // ContinueWith is a root-namespace function: the receiver binds to its
+    // continue_with is a root-namespace function: the receiver binds to its
     // first parameter and the lambda binds to its second.
-    follow: Task = task.ContinueWith(| | {
+    follow: Task = task.continue_with(| | {
         println("done");
     });
 
@@ -244,7 +247,7 @@ func Main() -> void
 
 async func Work() -> void
 {
-    await Task.Delay(10);
+    await Task.delay(10);
 }
 ```
 

@@ -11,12 +11,12 @@ This guide resolves `geometry.Point` from a dependency, caches the `StructSymbol
 
 - A native library project that exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint` and links against the ShardScript runtime; see [Library Build Setup](/library-building/how-to/library-build-setup).
 - `#include <ShardScript.hpp>` before any platform header. The umbrella header raises `#error` if `<Windows.h>` was included first.
-- A second native library, `shard.geometry`, that registers a `geometry.Point` struct with `X` and `Y` fields, a constructor, and a `Length() -> float` instance method. Its symbols must exist before your entry point runs, so declare it as a dependency (step 1).
+- A second native library, `shard.geometry`, that registers a `geometry.Point` struct with `X` and `Y` fields, a constructor, and a `length() -> float` instance method. Its symbols must exist before your entry point runs, so declare it as a dependency (step 1).
 - The callback model from [Reading Arguments](/library-building/how-to/reading-arguments) and [Working with Objects](/library-building/how-to/working-with-objects).
 
 ## Goal
 
-Build a library `shard.render` that declares a dependency on `shard.geometry`. At registration time it resolves `geometry.Point` and `Point.Length`, then exposes two static methods: `length_of(point: Point) -> float` and `x_coordinate(point: Point) -> float`.
+Build a library `shard.render` that declares a dependency on `shard.geometry`. At registration time it resolves `geometry.Point` and `Point.length`, then exposes two static methods: `length_of(point: Point) -> float` and `x_coordinate(point: Point) -> float`.
 
 ## Step-by-Step Instructions
 
@@ -34,6 +34,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.render";
     lib.Description = L"Reads and measures points defined by shard.geometry";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 
     static const ShardLibDependencyInfo dependencies[] =
     {
@@ -75,7 +76,7 @@ namespace
 
         for (MethodSymbol* method : g_pointType->methods)
         {
-            if (method->get_name() == L"Length")
+            if (method->get_name() == L"length")
             {
                 g_lengthMethod = method;
                 break;
@@ -218,16 +219,16 @@ Expected output:
 ```
 
 <Tip title="Success criteria">
-`length_of` resolving to `5` proves the type lookup, the cached `Length` method and the nested invocation all work. `x_coordinate` resolving to `3` proves the field lookup and `get_field(FieldSymbol*)` address the dependency's layout correctly.
+`length_of` resolving to `5` proves the type lookup, the cached `length` method and the nested invocation all work. `x_coordinate` resolving to `3` proves the field lookup and `get_field(FieldSymbol*)` address the dependency's layout correctly.
 </Tip>
 
 ## Troubleshooting
 
 - **`find_type_by_name` returns `nullptr`**. The name must match registration exactly, including the namespace: `geometry.Point`, not `Point` or `shard.geometry.Point`. Check the dependency's `lib.Name` and the namespace it registers.
 - **The dependency is loaded but the lookup still fails**. Confirm the `ShardLibDependencyInfo` entry exists and its version expression is valid. Without a declared dependency the loader has no reason to order `shard.geometry` before `shard.render`.
-- **The consumer cannot find `render` at all**. Registration returned early because a symbol was missing. Inspect the dependency's surface rather than adding a lazy fallback: a missing `Length` or `X` is a version mismatch.
+- **The consumer cannot find `render` at all**. Registration returned early because a symbol was missing. Inspect the dependency's surface rather than adding a lazy fallback: a missing `length` or `X` is a version mismatch.
 - **Member lookup finds nothing**. Iterate `methods`, `fields`, `properties`, `indexators`, `constructors` or `operators`, or call `SemanticModel::find_field_by_name`.
-- **A generic type is needed**. Resolve the unconstructed declaration, then build the concrete type with `SymbolTable::find_or_create_generic_type`. Native handlers are not generic instantiations; inspect `ObjectInstance::get_concrete_shape()` for the type arguments of a value.
+- **A generic type is needed**. Resolve the unconstructed declaration, then build the concrete type with `SymbolTable::find_or_create_generic_type`. A native handler is registered once for the open declaration; read bound type arguments from `state.get_type_arguments()` or inspect `ObjectInstance::get_concrete_shape()` for the type arguments of a value.
 - **Access violation when reading a field**. The `FieldSymbol*` must belong to the instance's own type. A symbol declared on another type, even with the same field name, addresses the wrong slot.
 
 ## See also

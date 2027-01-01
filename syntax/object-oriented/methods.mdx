@@ -53,7 +53,7 @@ Overloads are distinguished by name and parameter list: parameter count and para
 
 ## Returns
 
-The `-> ReturnType` clause is optional only when the body yields a value. When the clause is absent, the compiler infers the return type from the returned expressions of a block body or from the expression of an expression body. A method that returns nothing must declare `-> void`; leaving the clause off a body that returns no value leaves the return type unresolved, and each call reports `Method 'Name' return type not resolved`.
+The `-> ReturnType` clause is optional. When it is absent, the compiler infers the return type from the returned expressions of a block body, from the expression of an expression body, or as `void` when the body has no returned value. Mutually recursive functions that all omit the clause fail with `Method 'Name' return type not resolved` because no return type can be resolved first.
 
 For an `async` method the declared type is the unwrapped result type. Callers do not see that type directly; the call expression is a task.
 
@@ -67,7 +67,7 @@ For an `async` method the declared type is the unwrapped result type. Callers do
 
 ## Exceptions / Errors
 
-- **Return type unresolved.** Leaving off `-> ReturnType` on a body that returns no value, then calling the method, reports `Method 'Name' return type not resolved`.
+- **Return type unresolved.** Mutually recursive functions that omit `-> ReturnType` report `Method 'Name' return type not resolved`.
 - **Missing body.** A `func` declared in a struct (rather than an interface) without a body reports `Method should have a Body, as it's not marked as 'abstract'`.
 - **Body in an interface.** A `func` declared in an interface that has a body reports `Method should not have a Body, as it's declared inside interface`.
 - **Inaccessible method.** Calling a `private` method from outside the declaring type reports `Method 'Name' is not accessible`.
@@ -76,13 +76,14 @@ For an `async` method the declared type is the unwrapped result type. Callers do
 - **No matching overload.** A call whose arguments do not fit any overload reports `Method 'Name' does not have an overload that accepts the supplied arguments`.
 - **Ambiguous overload.** Two candidates that score equally report `The call to 'Name' is ambiguous between multiple overloads`.
 - **Misplaced finalizer forms.** `drop` with a parameter list reports `'drop' takes no parameters`, `drop -> Type` reports `'drop' declares no return type`, and a `static drop` reports `'drop' is an instance member`.
+- **Destructor placement.** A `drop` outside a type reports `Destructor must be declared inside a type`; one inside an interface reports `Destructors cannot be declared inside an interface`; a second one reports `Type can only declare one destructor`; and generic type parameters on it report `Destructors cannot declare generic type parameters`.
 - **Unhandled throwing call.** A call that may throw must be handled or propagated with the `try` prefix. See [Exceptions](/syntax/control-flow/exceptions).
 
 ## Remarks
 
 **Instance and static.** An instance method binds `this` to the receiver and is called through an object or interface reference. A `static` method binds no receiver: its parameters are the only arguments, and it is called through the type name. `this` exists only inside instance methods.
 
-**Overloading.** Several methods may share a name when their parameter lists differ. The compiler chooses the overload whose parameters match the arguments with the fewest conversions; if two candidates match equally well, the call reports `The call to 'Name' is ambiguous between multiple overloads`. Overloading is resolved at compile time. ShardScript has no dynamic dispatch and no `virtual` or `override` modifiers.
+**Overloading.** Several methods may share a name when their parameter lists differ. The compiler chooses the overload whose parameters match the arguments with the fewest conversions. When a concrete overload and a generic overload match equally well, the overload with fewer substituted type-parameter parameters wins: a concrete overload beats a generic one, and a partially generic overload beats a fully generic one. If two candidates still tie, the call reports `The call to 'Name' is ambiguous between multiple overloads`. Overloading is resolved at compile time. ShardScript has no dynamic dispatch and no `virtual` or `override` modifiers.
 
 **Generic methods.** A method may declare its own type parameters, independent of the enclosing type. Type arguments are usually inferred from the argument types, or written explicitly at the call (`c.Identity<int>(5)`). A `where` clause restricts the type parameters; see [Generic Constraints](/syntax/object-oriented/generic-constraints).
 
@@ -105,19 +106,19 @@ using stdio;
 
 struct Counter
 {
-    public Count: int;
+    public count: int;
 
     public func Step() -> void
     {
-        this.Count = this.Count + 1;
+        this.count = this.count + 1;
     }
 
     public func GetCount()
     {
-        return this.Count;
+        return this.count;
     }
 
-    public func Next() => this.Count + 1;
+    public func Next() => this.count + 1;
 }
 
 func Main() -> void
@@ -203,13 +204,13 @@ struct Greeter
 
     public async func GreetAfter(ms: int) -> void
     {
-        await Task.Delay(ms);
+        await Task.delay(ms);
         println(this.Name);
     }
 
     public async func Loud() -> string
     {
-        await Task.Delay(1);
+        await Task.delay(1);
         return this.Name + "!";
     }
 }

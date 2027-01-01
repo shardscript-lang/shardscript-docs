@@ -32,18 +32,35 @@ namespace shard
 
         VirtualMachine& get_vm() const;
         CallStackFrame* get_frame() const;
+        GarbageCollector& get_collector() const;
+        SymbolTable& get_symbol_table() const;
+        const TypeShape* get_type_shape(StructSymbol* type, std::span<StructSymbol* const> genericArgs = {}) const;
         MethodSymbol* get_method() const;
         ObjectInstance get_task_state() const;
         bool is_finished() const;
+        ScopedPin pin(ObjectInstance value) const;
 
         std::size_t get_argument_count() const;
+        bool has_argument(std::size_t index) const;
+        ObjectInstance self() const;
+        FieldView field(std::uint32_t slot) const;
+        FieldView field(FieldSymbol* field) const;
         ObjectInstance get_argument(std::size_t index) const;
+        ObjectInstance as_concrete(ObjectInstance value) const;
         bool get_boolean_argument(std::size_t index) const;
+        bool get_boolean_argument_or(std::size_t index, bool defaultValue) const;
+        std::uint8_t get_byte_argument(std::size_t index) const;
         std::int64_t get_integer_argument(std::size_t index) const;
+        std::int64_t get_integer_argument_or(std::size_t index, std::int64_t defaultValue) const;
         double get_float_argument(std::size_t index) const;
         std::uintptr_t get_nint_argument(std::size_t index) const;
         wchar_t get_char_argument(std::size_t index) const;
         std::wstring_view get_string_argument(std::size_t index) const;
+
+        ObjectInstance allocate_instance(StructSymbol* type, std::span<StructSymbol* const> genericArgs = {});
+        ObjectInstance allocate_array(StructSymbol* elementType, std::int64_t length);
+        ObjectInstance allocate_byte_array(std::int64_t length);
+        ObjectInstance create_string(std::wstring_view value);
 
         void complete();
         void complete(std::int64_t value);
@@ -53,6 +70,8 @@ namespace shard
         void complete_sync(FuncHandler handler);
         void fail(std::wstring_view errorMessage);
         void fail(ObjectInstance exception);
+        void fail(StructSymbol* exceptionType, std::wstring_view errorMessage = L"");
+        void fail(StandardTypes exceptionType, std::wstring_view errorMessage = L"");
 
         AsyncToken defer();
     };
@@ -86,6 +105,8 @@ namespace shard
         void complete(ObjectInstance value);
         void fail(std::wstring_view errorMessage);
         void fail(ObjectInstance exception);
+        void fail(StructSymbol* exceptionType, std::wstring_view errorMessage = L"");
+        void fail(StandardTypes exceptionType, std::wstring_view errorMessage = L"");
     };
 }
 ```
@@ -104,22 +125,29 @@ SymbolBuilder<MethodSymbol>& set_callback(AsyncFuncHandler callback);
 | --- | --- |
 | `get_vm()` | The virtual machine running the call. |
 | `get_frame()` | The native frame created for the handler. Frame slots hold the call arguments for the duration of the handler. |
+| `get_collector()` / `get_symbol_table()` / `get_type_shape(...)` | Access to the collector, semantic table, and cached type shapes for allocation and reflection. |
+| `pin(value)` | Pins a value on the collector for the enclosing C++ scope (`ScopedPin`). |
 | `get_method()` | The `MethodSymbol` of the async method being invoked. |
 | `get_task_state()` | The task state object backing the returned `Task` or `Task<T>`. |
 | `is_finished()` | `true` once `complete`, `fail`, or `defer` has settled or detached the task. |
-| `get_argument_count()` | Number of arguments passed to the method. |
-| `get_argument(index)` | The raw `ObjectInstance` argument at `index`. |
-| `get_boolean_argument(index)` | Argument at `index` read as `bool`. |
-| `get_integer_argument(index)` | Argument at `index` read as `std::int64_t`. |
+| `get_argument_count()` / `has_argument(index)` | Argument count and bounds check. |
+| `self()` | The receiver of an instance async method. |
+| `field(slot)` / `field(FieldSymbol*)` | A `FieldView` over a receiver field. |
+| `get_argument(index)` / `as_concrete(value)` | The raw argument at `index`, and the concrete instance behind a value. |
+| `get_boolean_argument(index)` / `get_boolean_argument_or(index, default)` | Argument at `index` read as `bool`, or a fallback when absent. |
+| `get_byte_argument(index)` | Argument at `index` read as `std::uint8_t`. |
+| `get_integer_argument(index)` / `get_integer_argument_or(index, default)` | Argument at `index` read as `std::int64_t`, or a fallback when absent. |
 | `get_float_argument(index)` | Argument at `index` read as `double`. |
 | `get_nint_argument(index)` | Argument at `index` read as `std::uintptr_t`. |
 | `get_char_argument(index)` | Argument at `index` read as `wchar_t`. |
 | `get_string_argument(index)` | Argument at `index` read as `std::wstring_view`. A null string yields an empty view. |
+| `allocate_instance` / `allocate_array` / `allocate_byte_array` / `create_string` | Allocation and string helpers that resolve the type shapes for you. |
 | `complete()` | Completes a `void` async method. |
 | `complete(value)` | Completes the task with an integer, boolean, string, or managed object result. |
 | `complete_sync(handler)` | Runs an ordinary `FuncHandler` with this call's arguments and settles the task with its result or its exception. |
 | `fail(message)` | Faults the task with a newly built `RuntimeException` carrying `message`. |
 | `fail(exception)` | Faults the task with an existing managed exception object. |
+| `fail(StructSymbol* type, message)` / `fail(StandardTypes type, message)` | Faults the task with a typed built-in or library-defined exception struct. |
 | `defer()` | Marks the handler finished and hands back an `AsyncToken` that will settle the task later. |
 
 | `AsyncToken` member | Description |
@@ -127,7 +155,7 @@ SymbolBuilder<MethodSymbol>& set_callback(AsyncFuncHandler callback);
 | `is_valid()` | `true` while the token still owns an unsettled task. |
 | `get_task_state()` | The task state the token will settle. |
 | `complete(...)` | Settles the task as completed, with the same overloads as `AsyncFuncCallState::complete`. |
-| `fail(...)` | Settles the task as faulted, with a message or an existing exception. |
+| `fail(...)` | Settles the task as faulted, with a message, an existing exception, or a typed exception struct. |
 | destructor | If the token still owns the task, faults it with a `RuntimeException` whose message is `Asynchronous operation was abandoned`. |
 
 ## Returns
@@ -136,7 +164,7 @@ SymbolBuilder<MethodSymbol>& set_callback(AsyncFuncHandler callback);
 
 `defer()` returns an `AsyncToken` by value. `AsyncToken` is move-only; moving transfers ownership so the moved-from token no longer faults the task in its destructor.
 
-A method registered with `set_async_handler` has `CallingConvention::NativeAsync` and `is_async` set on its symbol. The runtime wraps the task into the root-namespace `Task` or `Task<T>` wrapper before returning it to script.
+A method registered with `set_async_handler` has `CallingConvention::NativeAsync` and `is_async` set on its symbol. The runtime wraps the task into the root-namespace `Task` or `Task<T>` wrapper before returning it to script. `state.get_frame()->get_type_arguments()` exposes any type arguments bound to a generic call.
 
 ## Exceptions / Errors
 
@@ -309,11 +337,12 @@ void record_async(AsyncFuncCallState& state)
 
 ```csharp
 using stdio;
+using demo;
 
 func Main() -> void
 {
-    Task<int> pending = demo.DelayedValueAsync(21);
-    int value = await pending;
+    pending: Task<int> = demo.DelayedValueAsync(21);
+    value: int = await pending;
     println("value: " + value);
 }
 ```

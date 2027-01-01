@@ -63,12 +63,12 @@ Because the return type is inferred from the body, a lambda can be bound to any 
 | The lambda captures `this` or an instance member of an enclosing object | Compile error: capturing instance members is not supported yet. Capture a local value instead. |
 | The lambda is written in generic code whose signature or captures involve a type parameter | Compile error: lambdas whose signature or captures use a type parameter are not supported yet. |
 | The lambda is invoked without `try` and without an enclosing `try` / `catch` | Compile error: `Delegate call may throw an exception; handle it with 'try/catch' or propagate with 'try'`. A delegate invocation can call any matching function, so the compiler treats it as potentially throwing. |
-| A lambda value held in a nullable delegate is invoked while `null` | Runtime `NullReferenceException`. |
+| A nullable delegate is invoked directly | Compile error: assign it to a non-nullable delegate binding after a null check, then invoke that binding. |
 | `async` is written before a lambda | Parse error. Lambdas cannot be asynchronous. |
 
 ## Remarks
 
-**Lambda syntax.** The syntactic form is the pipe-delimited parameter list followed by `=>` or `{ }`. A lambda is bound to a named delegate type, declared with `delegate`; see [Functions and Delegates](/syntax/functional/functions-and-delegates).
+**Lambda syntax.** The syntactic form is the pipe-delimited parameter list followed by `=>` or `{ }`. A lambda is bound to a named delegate type, either declared with `delegate` or one of the root-namespace standard delegates (`Action`, `Func`, `Predicate`); see [Functions and Delegates](/syntax/functional/functions-and-delegates).
 
 **A lambda holds its own copy of the outer values it uses.** When a lambda expression is evaluated, each outer local or parameter it refers to is copied into the new delegate value. Scalars are copied outright, and struct instances, arrays, interfaces, and other delegates are copied as references to the same object, so changes made through them are shared. Because the copy happens when the lambda is created, assigning to the enclosing local afterwards does not change what the lambda sees. Writing to a captured scalar inside the lambda body updates the lambda's own copy rather than the enclosing local, so the enclosing variable keeps its value and the lambda keeps the new value for later invocations. See [Closures](/syntax/functional/closures) for the full capture rules.
 
@@ -187,7 +187,7 @@ func Main() -> void
 {
     numbers: int[] = [1, 6, 3, 9, 4];
 
-    big: int = CountWhere(numbers, |value: int| => value > 5);
+    big: int = try CountWhere(numbers, |value: int| => value > 5);
     println(big);
 }
 ```

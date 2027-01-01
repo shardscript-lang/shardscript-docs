@@ -1,0 +1,199 @@
+---
+title: StackTrace and StackFrame
+description: "Reference for the root-namespace StackTrace and StackFrame types: managed call stack capture, frame inspection, iteration, formatting, and assignment to IThrowable."
+---
+
+## Summary
+
+`StackTrace` is an ordered collection of managed call frames, innermost first. `StackFrame` describes one frame: its method name, source file, line, offset, and length. Both types live in the root namespace. `StackTrace` implements `IPrintable` and `IEnumerable<StackFrame>`, and is the type of `IThrowable.stackTrace`.
+
+## Syntax
+
+```csharp
+new StackTrace()
+StackTrace.capture() -> StackTrace
+StackTrace.inlineCapacity -> int
+
+trace.count -> int
+trace.isEmpty -> bool
+trace.get_frame(index: int) -> StackFrame
+trace.get_frame_name(index: int) -> string
+trace.get_frame_file(index: int) -> string
+trace.get_frame_line(index: int) -> int
+trace.get_enumerator() -> StackTraceEnumerator
+trace.to_string() -> string
+
+new StackFrame()
+new StackFrame(name: string, file: string, line: int, offset: int, length: int)
+frame.name -> string
+frame.file -> string
+frame.line -> int
+frame.offset -> int
+frame.length -> int
+frame.to_string() -> string
+```
+
+`StackFrame` implements `IPrintable`. `StackTrace` implements `IPrintable` and `IEnumerable<StackFrame>`, so `for frame in trace` iterates its frames in order and `break` stops iteration early.
+
+## Parameters / Arguments
+
+| Member | Parameter | Description |
+| --- | --- | --- |
+| `StackTrace()` | none | Creates an empty trace. |
+| `StackTrace.capture()` | none | Captures the current managed call stack. The calling function is frame `0`, followed by its callers outward. Native frames are skipped. |
+| `StackTrace.inlineCapacity` | static property | Number of frames stored inline before the trace allocates overflow storage. The value is `16`. |
+| `get_frame(index)` | `int` | Returns a `StackFrame` for the zero-based frame index. |
+| `get_frame_name(index)` | `int` | Returns the frame's method name, or `""` when the method is unknown. |
+| `get_frame_file(index)` | `int` | Returns the frame's source file path, or `""` when unknown. |
+| `get_frame_line(index)` | `int` | Returns the frame's source line, or `0` when unknown. |
+| `StackFrame()` | none | Creates an empty frame: empty strings and zeroed numbers. |
+| `StackFrame(name, file, line, offset, length)` | `string`, `string`, `int`, `int`, `int` | Creates a frame with explicit metadata. Null strings are stored as `""`. |
+| `to_string()` | none | Formats the trace or frame as text. |
+
+`StackFrame.offset` and `StackFrame.length` are the source-text offset and length of the method declaration.
+
+## Returns
+
+`StackTrace.capture()` returns a new trace containing the frames active at the capture point. `get_frame(index)` returns a fresh `StackFrame` value for that index.
+
+`StackTrace.to_string()` returns one line per frame in the form `    at Name (file:line)`, with each line ending in `\n`. An empty trace returns `""`. `StackFrame.to_string()` returns the same frame text without the leading indentation or trailing newline: `at Name (file:line)`. When the file is empty but the line is positive, the suffix is `(line N)`. When the name is empty, it renders as `<unknown>`. A frame with a non-positive line omits the location suffix.
+
+## Exceptions / Errors
+
+| Condition | Exception | Message |
+| --- | --- | --- |
+| `get_frame`, `get_frame_name`, `get_frame_file`, or `get_frame_line` receives a negative index or an index at or past `count` | `IndexOutOfRangeException` | `StackTrace frame index out of range.` |
+| Reading `current` before the first `move_next()` or after the iterator finishes | `InvalidOperationException` | `StackTraceEnumerator has no current frame.` |
+
+`StackTrace.is_empty` is not a member; the boolean property is named `isEmpty`.
+
+## Remarks
+
+**Capture skips native frames.** A trace records managed methods only; calls into native library handlers do not appear. Frame `0` is the method that called `StackTrace.capture()`, so a helper that returns `StackTrace.capture()` produces a trace whose first frame is that helper, not its caller.
+
+**Frame locations point at declarations.** Each captured frame records the source location of the method declaration, not the call-site line. The frame still identifies the method by its full name, such as `Namespace.Type.Method`.
+
+**Frame capacity.** `StackTrace.inlineCapacity` is `16`. A trace stores its first 16 frames without a separate allocation; traces longer than that still capture normally and release their extra storage when dropped.
+
+**Traces are plain values.** `new StackTrace()` creates an empty trace that can be assigned to `error.stackTrace` to clear an exception's recorded frames, or returned from a function. Capturing does not modify any existing trace.
+
+**Iteration and manual enumerators.** `for frame in trace` iterates from frame `0` to `count - 1`. For manual traversal, `trace.get_enumerator()` returns a `StackTraceEnumerator` whose `move_next()` advances to the next frame and whose `current` property returns it. `current` throws `InvalidOperationException` before the first `move_next()` and after `move_next()` returns `false`.
+
+**Exception traces.** When an exception is thrown, the runtime captures a `StackTrace` and assigns it through the `IThrowable.stackTrace` setter. `error.stackTrace` reads that `StackTrace`; assigning a new `StackTrace` replaces it. Built-in exceptions return an empty `StackTrace` lazily if read before they are thrown. The exception formatter used by `print`, `println`, and unhandled-exception output reads frame names, files, and lines from the trace.
+
+## Examples
+
+### Capture and iterate a call stack
+
+```csharp
+using stdio;
+
+func Leaf() -> StackTrace
+{
+    return StackTrace.capture();
+}
+
+func Middle() -> StackTrace
+{
+    return Leaf();
+}
+
+func Main() -> void
+{
+    trace: StackTrace = Middle();
+
+    println(trace.count);
+    println(trace.get_frame_name(0));
+    println(trace.get_frame_name(1));
+    println(trace.get_frame_name(2));
+    println(trace.isEmpty);
+
+    for frame in trace
+    {
+        println(frame.name);
+    }
+}
+```
+
+```text
+3
+Leaf
+Middle
+Main
+false
+Leaf
+Middle
+Main
+```
+
+### Construct and format a frame
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    frame: StackFrame = new StackFrame("Demo.Run", "demo.shard", 12, 4, 7);
+
+    println(frame.to_string());
+    println(frame.name + " " + frame.file + " " + frame.line.to_string());
+    println(frame.offset.to_string() + " " + frame.length.to_string());
+}
+```
+
+```text
+at Demo.Run (demo.shard:12)
+Demo.Run demo.shard 12
+4 7
+```
+
+### Inspect and replace an exception trace
+
+```csharp
+using stdio;
+
+func Failing() -> void
+{
+    throw new InvalidOperationException("bad state");
+}
+
+func Recover() -> void
+{
+    try
+    {
+        Failing();
+    }
+    catch error: InvalidOperationException
+    {
+        trace: StackTrace = error.stackTrace;
+
+        println("frames: " + trace.count.to_string());
+        println(trace.get_frame_name(0));
+        println(trace.get_frame_file(0) != "");
+        println(trace.get_frame_line(0) > 0);
+
+        error.stackTrace = new StackTrace();
+        println(error.stackTrace.count);
+    }
+}
+
+func Main() -> void
+{
+    Recover();
+}
+```
+
+```text
+frames: 3
+Failing
+true
+true
+0
+```
+
+## See also
+
+- [Exceptions and Error Handling](/syntax/control-flow/exceptions): `throw`, `catch`, `IThrowable`, exception printing, and unwind rules.
+- [Interfaces](/syntax/object-oriented/interfaces): `IPrintable`, `IEnumerable<T>`, and `IEnumerator<T>`.
+- [Loops](/syntax/control-flow/loops): `for ... in` iteration and `break`.
+- [Functions and Delegates](/syntax/functional/functions-and-delegates): method names shown in traces.

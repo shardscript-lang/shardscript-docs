@@ -15,7 +15,7 @@ description: String and char literals, escapes, concatenation, members, and null
 | [Escape sequences](#escape-sequences) | Which escapes are defined in strings and characters |
 | [Unicode escapes](#unicode-escapes) | `\uXXXX` in strings and character literals |
 | [Concatenation](#concatenation) | `+` and `+=` with mixed operand types |
-| [String members](#string-members) | `ToString`, `CompareTo`, `Equals`, and `GetHashCode` |
+| [String members](#string-members) | `to_string`, `compare_to`, `equals`, and `get_hash_code` |
 | [Immutability](#immutability) | Why `+=` leaves the old value intact |
 | [Nullable strings](#nullable-strings) | `string?`, `??`, and null checks |
 | [Char is numeric](#char-is-numeric) | Character arithmetic and conversion |
@@ -168,12 +168,12 @@ items: 1
 
 | Member | Signature | Result |
 | --- | --- | --- |
-| `ToString` | `ToString() -> string` | the receiver itself |
-| `GetHashCode` | `GetHashCode() -> int` | a hash of the code units |
-| `CompareTo` | `CompareTo(other: string) -> int` | `-1`, `0`, or `1` |
-| `Equals` | `Equals(other: string) -> bool` | value equality |
+| `to_string` | `to_string() -> string` | the receiver itself |
+| `get_hash_code` | `get_hash_code() -> int` | a hash of the code units |
+| `compare_to` | `compare_to(other: string) -> int` | `-1`, `0`, or `1` |
+| `equals` | `equals(other: string) -> bool` | value equality |
 
-`Equals` is a root-namespace generic function, `Equals<T>(left: T, right: T) -> bool where T : IComparable<T>`, so both `Equals(left, right)` and `left.Equals(right)` resolve. `==` and `!=` also compare contents. None of these members throws, so they need no `try` prefix.
+`equals` is a root-namespace generic function, `equals<T>(left: T, right: T) -> bool where T : IComparable<T>`, so both `equals(left, right)` and `left.equals(right)` resolve. `==` and `!=` also compare contents. None of these members throws, so they need no `try` prefix.
 
 ```csharp
 using stdio;
@@ -183,11 +183,11 @@ func Main() -> void
     text: string = "shard";
     other: string = "shard";
 
-    println(text.ToString());
-    println(text.Equals(other));
-    println(Equals(text, other));
+    println(text.to_string());
+    println(text.equals(other));
+    println(equals(text, other));
     println(text == other);
-    println(text.CompareTo("sharD"));
+    println(text.compare_to("sharD"));
 }
 ```
 
@@ -199,7 +199,7 @@ true
 1
 ```
 
-There is no `Length` property, no indexer, and no `Substring`, `Replace`, `ToUpper`, `Split`, or `Join`.
+There is no `length` property, no indexer, and no `Substring`, `Replace`, `ToUpper`, `Split`, or `Join`.
 
 ## Immutability
 
@@ -279,14 +279,14 @@ func Main() -> void
 | Diagnostic | Cause |
 | --- | --- |
 | `Cannot assign 'null' to non-nullable type 'string'` | initializing a `string` with `null` |
-| `Member 'Length' not found in type 'string'` | using a property or method the type does not have |
+| `Member 'length' not found in type 'string'` | using a property or method the type does not have |
 | `No indexer for type 'string' accepts the supplied arguments` | indexing a string such as `text[0]` |
 | `Empty 'char' literal` | `''` |
 | `Character literal must contain exactly one character` | `'ab'` |
 | `unsupported operands for comparison` | runtime error from `<`, `<=`, `>`, or `>=` on strings |
 
 <Note>
-`==` and `!=` compare string contents. The relational operators compile but raise a `RuntimeException` at runtime with the message `unsupported operands for comparison`; use `CompareTo` for ordering.
+`==` and `!=` compare string contents. The relational operators compile but raise `NotSupportedException` at runtime with the message `unsupported operands for comparison`; use `compare_to` for ordering.
 </Note>
 
 ## See also

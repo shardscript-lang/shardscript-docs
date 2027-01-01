@@ -39,7 +39,7 @@ declares the project version and adds three subdirectories, which correspond to 
 Two further pieces are not separate targets:
 
 - **`tools/capi`** is the `capigen` generator, built with Clang libTooling. It reads the C++ API
-  headers and emits the flat C surface (`ShardScriptLibrary.h` and `ShardScriptExtern.h`) that
+  headers and emits the flat C surface (`ShardScriptExtern.h`) that
   non-C++ hosts consume.
 - **This documentation site** is `shardscript-lang/shardscript-docs`, a Mintlify project. Pages are MDX files
   with YAML front matter, and navigation lives in `docs.json`.
@@ -64,8 +64,9 @@ against the runtime.
   and the native handler signature is `void(*)(FuncCallState&)`.
 - **The framework libraries are separate shared libraries.** They are not part of the runtime and
   not part of the standard library surface documented here. `Mathlib`, `Collections`, `Linq`,
-  `Streams`, and `FileSystem` are built by default; `Sockets` and `HttpLib` are guarded by CMake
-  options that default to `OFF`.
+  `Streams`, `FileSystem`, `Sockets`, `Http`, `Reflection`, `Strings`, and `Environment` each have a
+  `SHARD_BUILD_<NAME>` option that defaults to `OFF`; setting `SHARD_BUILD_FRAMEWORK=ON` enables all
+  of them.
 - **`stdio` is host-provided.** `print`, `println`, `eprint`, `eprintln`, `input`, `input_or_null`, `read_char`, `flush`, and `clear` are registered by
   `ShardScript.Interpreter/StandardLibrary.cpp`. They are not a loadable library.
 - **The C ABI is generated, not hand-written.** `capigen` classifies every parameter and return type
@@ -75,8 +76,8 @@ against the runtime.
   were submitted; it currently has no entries, and says so.
 
 <Note>
-  The framework libraries (`Collections`, `Linq`, `Streams`, `FileSystem`, `Sockets`, `HttpLib`)
-  are not documented on this site yet. Pages here stay at the language and native-API level rather
+  The framework libraries (`Mathlib`, `Collections`, `Linq`, `Streams`, `FileSystem`, `Sockets`,
+  `Http`, `Reflection`, `Strings`, `Environment`) are not documented on this site yet. Pages here stay at the language and native-API level rather
   than describing their types or functions.
 </Note>
 

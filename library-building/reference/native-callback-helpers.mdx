@@ -208,6 +208,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name        = L"shard.mathdemo";
     lib.Description = L"Callback helper demonstrations";
     lib.Version     = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -224,10 +225,10 @@ using mathdemo;
 
 func Main() -> void
 {
-    float h = Math.hypotenuse(3.0, 4.0);
+    h: float = Math.hypotenuse(3.0, 4.0);
     println(h);
 
-    int repeated = Math.repeat(21, true);
+    repeated: int = Math.repeat(21, true);
     println(repeated);
 }
 ```

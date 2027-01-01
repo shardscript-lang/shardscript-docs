@@ -78,7 +78,7 @@ The diagnostic quotes the spelling that appeared in the source: use `self` and i
 
 **Resolution.** `Self` resolves to the enclosing struct. In a non-generic struct that is the struct itself; in a generic struct the type parameters are applied to the struct itself, so `Self` inside `Box<T>` is `Box<T>`, not an open generic type.
 
-**Generic interfaces.** The common use of `Self` is as a type argument to a generic interface that the enclosing struct implements. It lets the contract refer to the implementing type without naming it: `struct Foo : ICloneable<Self>` makes `Clone` return `Foo`, and `struct Box<T> : IComparable<Self>` makes `CompareTo` take a `Box<T>`. This is also what lets a constraint like `where T : IComparable<T>` be satisfied by a struct that implements `IComparable<Self>`.
+**Generic interfaces.** The common use of `Self` is as a type argument to a generic interface that the enclosing struct implements. It lets the contract refer to the implementing type without naming it: `struct Foo : ICloneable<Self>` makes `Clone` return `Foo`, and `struct Box<T> : IComparable<Self>` makes `compare_to` take a `Box<T>`. This is also what lets a constraint like `where T : IComparable<T>` be satisfied by a struct that implements `IComparable<Self>`.
 
 **A type name, not a value.** `Self` and `self` do not denote the current instance. Writing `self.Value` or `Self.Value` inside a method is an error; write `this.Value`. Both spellings are type-only.
 

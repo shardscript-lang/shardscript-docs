@@ -93,7 +93,7 @@ Where an object's storage lives is an invisible compiler optimization. The same 
 
 | Situation | What you observe |
 | --- | --- |
-| the value does not leave the function that creates it | released when its scope ends or its local is rebound; its `drop` runs then |
+| the value does not leave the function that creates it | released when its scope ends or its owning local is rebound; its `drop` runs then. A local that only aliases another object does not finalize it when rebound |
 | the value is returned to the caller | the caller receives the value as-is; the callee does not run its `drop` |
 | the value is stored somewhere that outlives the function | reclaimed automatically once no reference to it remains |
 
@@ -123,8 +123,8 @@ A strong reference cycle leaks. If two objects reference each other and nothing 
 
 Collection is not immediate, so a type that owns a resource outside the managed heap needs a deterministic release point:
 
-- A `drop` finalizer declares what release means. A value held by a local runs it at scope exit or when its local is rebound; an object held only through other objects runs it when it is reclaimed.
-- `defer name: Type = expression;` forces the release at the end of the enclosing scope, including through a `return` or an exception. It runs `drop` when the type declares one and falls back to `IDisposable.Dispose` otherwise; a `defer` of an `IDisposable?` is allowed as well.
+- A `drop` finalizer declares what release means. A value owned by a local runs it at scope exit or when the local is rebound; a local that only aliases an object does not finalize it; an object held only through other objects runs it when it is reclaimed.
+- `defer name: Type = expression;` forces the release at the end of the enclosing scope, including through a `return` or an exception. It runs `drop` when the type declares one and falls back to `IDisposable.dispose` otherwise; a `defer` of an `IDisposable?` is allowed as well.
 
 ```csharp
 using stdio;
@@ -138,7 +138,7 @@ struct Ticket : IDisposable
         this.Id = id;
     }
 
-    public func Dispose() -> void
+    public func dispose() -> void
     {
         println("released " + this.Id);
     }
@@ -172,7 +172,7 @@ struct Session
 
 async func Report(session: Session) -> int
 {
-    await Task.Delay(10);
+    await Task.delay(10);
     return session.Id;
 }
 
@@ -193,7 +193,7 @@ Async calls are structurally scoped: a child task belongs to the function that s
 
 ### Native handles
 
-A managed wrapper can hold an opaque native pointer in an `nint` field. The runtime tracks the wrapper object, not the resource behind the pointer, so the wrapper's `drop` body or `Dispose` must release the native side. See [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime).
+A managed wrapper can hold an opaque native pointer in an `nint` field. The runtime tracks the wrapper object, not the resource behind the pointer, so the wrapper's `drop` body or `dispose` must release the native side. See [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime).
 
 ## Key ideas
 

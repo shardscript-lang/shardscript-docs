@@ -41,7 +41,7 @@ func Main() -> void
     println(flag);
     println(letter as int);
     println(name);
-    println(values.Length);
+    println(values.length);
 
     count = 20;
     println(count);
@@ -84,7 +84,7 @@ func Main() -> void
     address: nint = 0;
 
     println(scale);
-    println(code.ToString());
+    println(code.to_string());
     println(small);
     println(address);
 }
@@ -141,8 +141,8 @@ func Main() -> void
     range := 1..&4;
     wrapped := [1..&4];
 
-    println(numbers.Length);
-    println(wrapped.Length);
+    println(numbers.length);
+    println(wrapped.length);
 
     for value in numbers
     {
@@ -179,7 +179,7 @@ The `for` identifier carries no annotation. Its type comes from the expression b
 - an array yields its element type,
 - a range yields `int`,
 - `IEnumerable<T>` yields `T`,
-- `IIndexable<T>`, or a structural `Count` plus indexer, yields the indexer result.
+- `IIndexable<T>`, or a structural `count` plus indexer, yields the indexer result.
 
 ## Null, default, and nullable values
 

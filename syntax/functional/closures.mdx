@@ -41,7 +41,7 @@ func MakeAdder(amount: int) -> IntFunc
 func Main() -> void
 {
     addTen: IntFunc = MakeAdder(10);
-    println(addTen(5));
+    println(try addTen(5));
 }
 ```
 
@@ -106,7 +106,7 @@ func MakeMultiplier(factor: int) -> IntFunc
 func Main() -> void
 {
     triple: IntFunc = MakeMultiplier(3);
-    println(triple(5));
+    println(try triple(5));
 }
 ```
 
@@ -131,8 +131,8 @@ func Main() -> void
         count = count + 1;
     };
 
-    bump();
-    bump();
+    try bump();
+    try bump();
 
     // the closure incremented its own copy; count never changed
     println(count);
@@ -165,8 +165,8 @@ func Main() -> void
         shared.Total = shared.Total + 1;
     };
 
-    bump();
-    bump();
+    try bump();
+    try bump();
 
     // the closure holds the same reference, so the mutation is visible here
     println(shared.Total);

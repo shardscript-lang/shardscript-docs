@@ -22,6 +22,7 @@ public:
 
     SymbolBuilder<MethodSymbol> add_method(std::wstring_view name, StructSymbol* returnType, SymbolLinking linking, SymbolAccesibility access = ACS_PUBLIC);
     SymbolBuilder<StructSymbol> add_struct(std::wstring_view name, SymbolLinking linking = LINK_INSTANCE, SymbolAccesibility access = ACS_PUBLIC);
+    SymbolBuilder<StructSymbol> add_exception(std::wstring_view name, SymbolAccesibility access = ACS_PUBLIC);
     SymbolBuilder<InterfaceSymbol> add_interface(std::wstring_view name, SymbolAccesibility access = ACS_PUBLIC);
     SymbolBuilder<DelegateTypeSymbol> add_delegate(std::wstring_view name, StructSymbol* returnType, SymbolAccesibility access = ACS_PUBLIC);
     SymbolBuilder<EnumSymbol> add_enum(std::wstring_view name, bool isFlags = false, SymbolAccesibility access = ACS_PUBLIC);
@@ -33,6 +34,7 @@ public:
 | --- | --- | --- | --- |
 | `add_method` | `name`, `returnType`, `linking`, `access` | `SymbolBuilder<MethodSymbol>` | Registers a namespace-level function. Pass `LINK_STATIC` so script code can call it as `namespace::name(...)`. |
 | `add_struct` | `name`, `linking`, `access` | `SymbolBuilder<StructSymbol>` | Registers a struct (the only user-defined type kind in ShardScript v0.7). |
+| `add_exception` | `name`, `access` | `SymbolBuilder<StructSymbol>` | Registers an exception struct that implements `IThrowable`, with `message` (`string`) and `stackTrace` (`StackTrace`) properties, `_message` / `_stackTrace` backing fields, and `new()` / `new(message)` constructors. |
 | `add_interface` | `name`, `access` | `SymbolBuilder<InterfaceSymbol>` | Registers an interface contract. Interfaces take no linking argument. |
 | `add_delegate` | `name`, `returnType`, `access` | `SymbolBuilder<DelegateTypeSymbol>` | Registers a delegate type with the given return type. Add parameters on the returned builder. |
 | `add_enum` | `name`, `isFlags`, `access` | `SymbolBuilder<EnumSymbol>` | Registers an enum. `isFlags` defaults to `false`. |
@@ -85,6 +87,7 @@ Composite types are interned by the same table: `find_or_create_array_type(eleme
 | Constructor | No value. The namespace symbol is created or reused immediately. |
 | `add_method` | `SymbolBuilder<MethodSymbol>`: add parameters, escape contracts, effects, and a callback on it. |
 | `add_struct` | `SymbolBuilder<StructSymbol>`: add fields, constructors, members, interfaces, and type parameters on it. |
+| `add_exception` | `SymbolBuilder<StructSymbol>`: a configured exception type; store `get()` for `throw_exception` and `set_throws_type`. |
 | `add_interface` | `SymbolBuilder<InterfaceSymbol>`: add members and base interfaces on it. |
 | `add_delegate` | `SymbolBuilder<DelegateTypeSymbol>`: add parameters and mark the delegate async on it. |
 | `add_enum` | `SymbolBuilder<EnumSymbol>`: add values and toggle flags on it. |
@@ -107,7 +110,7 @@ Composite types are interned by the same table: `find_or_create_array_type(eleme
 
 **Namespaces are reusable, not owned.** The constructor resolves the name with `lookup_or_create` under the parent namespace. Two libraries can therefore declare into the same namespace, and re-entering a namespace in the same entry point does not create a second symbol. Keep namespace names stable: renaming one breaks every script that qualifies a symbol with it.
 
-**Nested namespaces.** `add_namespace` returns a builder whose API is identical to the outer one, so nesting is arbitrary. The qualified ShardScript name joins the parts with `::`, for example `graphics::shapes::Rectangle`, while the `namespace` directive itself uses dots (`namespace graphics.shapes;`).
+**Nested namespaces.** `add_namespace` returns a builder whose API is identical to the outer one, so nesting is arbitrary. The qualified ShardScript name joins the parts with `::`, and the `namespace` and `using` directives use the same separator: `namespace graphics::shapes;` and `using graphics::shapes;`.
 
 **Namespace-level methods are static.** They have no receiver, so the first declared parameter is argument `0` in the callback. Register them with `LINK_STATIC`; the qualified call resolver looks only at static members of the namespace.
 

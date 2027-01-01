@@ -5,7 +5,7 @@ description: The drop finalizer and weak fields in ShardScript v0.7.0 — when a
 
 ## Summary
 
-`drop` declares a type's finalizer: a body with no parameters and no result that the runtime runs at most once when a value is released. When that happens depends on how the value is held. A value held by a local runs its `drop` when its scope ends or its slot is rebound, an object held only through other objects runs it when it is reclaimed, and a value returned to a caller is not finalized by the function that built it.
+`drop` declares a type's finalizer: a body with no parameters and no result that the runtime runs at most once when a value is released. When that happens depends on how the value is held. A local that owns a value runs its `drop` when its scope ends or its slot is rebound, a local that only holds an alias does not finalize the shared object when rebound, an object held only through other objects runs it when it is reclaimed, and a value returned to a caller is not finalized by the function that built it.
 
 `weak` marks a field that observes another object without keeping it alive. Because a weak field does not count as a reference, a cycle that closes through one is reclaimed, while a cycle made of strong references leaks.
 
@@ -86,7 +86,11 @@ Neither member produces a value. A `drop` declaration has no return type and no 
 | `'drop' needs a body` | `drop;` with no block or expression |
 | `'drop' is an instance member` | a `static drop` declaration |
 | `'drop' needs a reference type` | a `drop` on a native C layout struct; those values are plain data with no managed lifetime |
-| `Method should not have a Body, as it's declared inside interface` | a finalizer body inside an interface; only a `struct` declares one |
+| `Destructors cannot be declared inside an interface` | a finalizer body inside an interface; only a `struct` declares one |
+| `Type can only declare one destructor` | a second `drop` in the same struct |
+| `Destructor must be declared inside a type` | a `drop` at namespace scope |
+| `Destructors cannot be declared outside of a struct` | a `drop` in a context that is not a struct |
+| `Destructors cannot declare generic type parameters` | a generic destructor such as `drop<T>` |
 | `Expected member name after '.'` | an explicit call such as `item.drop()` |
 
 `weak` has no diagnostic of its own: it is accepted on any field, and it only changes behaviour on a reference-typed field of a managed layout.
@@ -99,7 +103,8 @@ Where a value's storage lives decides who runs its `drop`:
 
 | How the value is held | When `drop` runs |
 | --- | --- |
-| a local in a function | when the local's scope ends, or when the local is rebound to a new value |
+| a local that owns its value | when the local's scope ends, or when the local is rebound to a new value |
+| a local holding an alias of another value | when the owning value is released or the collector reclaims the object; rebinding the alias does not finalize it |
 | a value returned from a function | not in the callee; the value travels to the caller |
 | held by a field or an array element | when the last reference to it goes away and the runtime reclaims it |
 
@@ -111,7 +116,7 @@ The runtime marks an object as finalized before running its `drop` body, so a fi
 
 ### Rebinding releases the old value first
 
-On assignment to a local that holds a droppable value, the value the local holds now is finalized before the right-hand side is evaluated, so a finalizer does not observe half-built state:
+On assignment to a local that owns a droppable value, the value the local holds now is finalized before the right-hand side is evaluated, so a finalizer does not observe half-built state:
 
 ```csharp
 first: Token = new Token(1);
@@ -127,7 +132,7 @@ b: Token = new Token(2);   // at scope exit: b is released, then a
 
 ### drop and defer
 
-`defer v: T = expr;` releases its value with `drop` when the type declares one, and `Dispose` only as the fallback. A plain declaration of a local whose type declares `drop` already releases at scope exit, so a resource defer is only needed to force `Dispose`, to release an object the collector holds, or to choose the exact moment. `defer` requires a type that declares `drop` or implements `IDisposable`, and an `IDisposable?` value may be deferred. See [Deferred Execution](/syntax/control-flow/deferred-execution).
+`defer v: T = expr;` releases its value with `drop` when the type declares one, and `dispose` only as the fallback. A plain declaration of a local whose type declares `drop` already releases at scope exit, so a resource defer is only needed to force `dispose`, to release an object the collector holds, or to choose the exact moment. `defer` requires a type that declares `drop` or implements `IDisposable`, and an `IDisposable?` value may be deferred. See [Deferred Execution](/syntax/control-flow/deferred-execution).
 
 ### Weak fields
 
@@ -191,6 +196,12 @@ drop 2
 ```
 
 The rebind prints `drop 1` before `build 2`, and the remaining value is dropped after `end`.
+
+### Aliases and returned receivers
+
+A local that holds a second reference to an object owned elsewhere is an alias. Rebinding the alias does not run `drop`, because another value still owns the object. A call that returns `this` (a fluent method ending in `return this;`) or returns an object already stored in a field or cache does not hand ownership of a new value to the caller either: discarding or overwriting that result does not finalize the object. The object is finalized once, when the owning value's lifetime ends or the collector reclaims it.
+
+A call that returns a fresh object does transfer a temporary value to the caller. If the result is discarded, that temporary is released when the call's temporary slot is overwritten or its scope ends.
 
 ### The runtime finalizes field-owned values
 

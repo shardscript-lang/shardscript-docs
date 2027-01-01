@@ -16,7 +16,7 @@ description: "The defer statement in ShardScript: defer blocks, resource defers 
 | [Nullable values at scope exit](#nullable-values-at-scope-exit) | What the compiler knows about a value when a defer runs |
 | [Resource defers](#resource-defers) | `defer v: T = expr;` with `IDisposable` |
 | [drop finalizers](#drop-finalizers) | Why a plain local with `drop` needs no `defer` |
-| [drop wins over Dispose](#drop-wins-over-dispose) | Release order when a type declares both |
+| [drop wins over dispose](#drop-wins-over-dispose) | Release order when a type declares both |
 | [Nullable resource defers](#nullable-resource-defers) | Skipping a `null` value at scope exit |
 | [Defer in loops](#defer-in-loops) | How `continue` and `break` drain the loop body |
 | [Defer during exception unwinding](#defer-during-exception-unwinding) | Cleanup as an exception leaves each function |
@@ -120,7 +120,7 @@ kept
 
 ## Resource defers
 
-A resource defer declares a variable whose initializer runs at the statement, so the object exists immediately and the name is usable afterwards. The release runs at scope exit: the type's own `drop` member when it declares one, otherwise `IDisposable.Dispose`. A type with neither is rejected. The release happens once, at the end of the scope.
+A resource defer declares a variable whose initializer runs at the statement, so the object exists immediately and the name is usable afterwards. The release runs at scope exit: the type's own `drop` member when it declares one, otherwise `IDisposable.dispose`. A type with neither is rejected. The release happens once, at the end of the scope.
 
 ```csharp
 using stdio;
@@ -135,7 +135,7 @@ struct Resource : IDisposable
         this.Value = value;
     }
 
-    public func Dispose() -> void
+    public func dispose() -> void
     {
         Resource.Released = Resource.Released + 1;
     }
@@ -211,9 +211,9 @@ primary
 0
 ```
 
-## drop wins over Dispose
+## drop wins over dispose
 
-When a type declares both `drop` and `IDisposable`, a resource defer resolves to `drop` and `Dispose` does not run.
+When a type declares both `drop` and `IDisposable`, a resource defer resolves to `drop` and `dispose` does not run.
 
 ```csharp
 using stdio;
@@ -223,7 +223,7 @@ struct Tracked : IDisposable
     public static Disposed: int;
     public static Dropped: int;
 
-    public func Dispose() -> void
+    public func dispose() -> void
     {
         Tracked.Disposed = Tracked.Disposed + 1;
     }
@@ -263,7 +263,7 @@ struct Resource : IDisposable
 {
     public static Released: int;
 
-    public func Dispose() -> void
+    public func dispose() -> void
     {
         Resource.Released = Resource.Released + 1;
     }

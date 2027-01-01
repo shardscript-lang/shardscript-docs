@@ -3,11 +3,12 @@ title: "Example: A Native Generic Collection Library"
 description: Build a native ShardScript library that registers a generic growable list, derive the concrete element type from the receiver at run time, and pin the backing array while filling it.
 ---
 
-Generic types are registered once, as *open* declarations with type parameters. A native callback is
-not a generic instantiation, so it does not receive type arguments from the engine: it reads the
-concrete element type from the values the caller passed. This tutorial builds a small native library
-that registers `GrowList<T>`, a growable array-backed list, and shows the two mistakes that break
-generic natives in v0.7: assuming a per-instantiation frame, and allocating into an unpinned array.
+Generic types are registered once, as *open* declarations with type parameters. A native callback
+is registered once for the open declaration. Script calls bind runtime type arguments on the frame,
+and the receiver's concrete shape carries the construction of an instance. This tutorial builds a
+small native library that registers `GrowList<T>`, a growable array-backed list, and shows two
+mistakes that break generic natives: assuming a separate callback per construction, and allocating
+into an unpinned array.
 
 ## Prerequisites
 
@@ -34,7 +35,7 @@ func Main() -> void
     numbers.add(10);
     numbers.add(20);
 
-    count: int = numbers.Count;
+    count: int = numbers.count;
     first: int = numbers[0];
 
     println(count);
@@ -44,7 +45,7 @@ func Main() -> void
 
 One registration must serve `GrowList<int>`, `GrowList<string>` and every other instantiation. The
 library therefore registers a single generic struct with one type parameter `T`, a private backing
-array, a private size field, a `Count` property, an indexer, and methods that operate on elements of
+array, a private size field, a `count` property, an indexer, and methods that operate on elements of
 whatever type the caller's receiver is.
 
 | Member | Signature | Purpose |
@@ -53,7 +54,7 @@ whatever type the caller's receiver is.
 | `GrowList<T>` (constructor) | `new(capacity: int)` | Pre-allocates room for `capacity` elements. |
 | Field | `items: T[]` (private) | Backing array; `null` until the first `add`. |
 | Field | `size: int` (private) | Number of live elements. |
-| Property | `Count -> int { get; }` | Element count. The name is fixed by the engine. |
+| Property | `count -> int { get; }` | Element count. The name is fixed by the engine. |
 | Indexer | `this[index: int] -> T { get; set; }` | Reads or replaces one element. |
 | Method | `add(item: T) -> void` | Appends, growing the backing array if needed. |
 | Method | `clear() -> void` | Empties the list, keeping the backing array. |
@@ -101,6 +102,7 @@ SHARDLIB_GETMETADATA(lib)
 	lib.Name = L"shard.growlist";
 	lib.Description = L"Growable generic list example for ShardScript";
 	lib.Version = L"1.0.0";
+	lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -110,9 +112,9 @@ SHARDLIB_ENTRYPOINT(context)
 ```
 
 Two things about the metadata: the name is the library's identity (what dependency expressions are
-matched against), and the version has all three components. A two-part spelling such as `1.0` does
-not parse, and a module whose metadata cannot be read is skipped with a warning; the first symptom
-of that is a "namespace not found" error in the script.
+matched against), and `CoreVersion` states the ShardScript corelib range the library supports. The
+version is parsed as a semantic version, and a module whose metadata cannot be read is skipped with
+a warning; the first symptom of that is a "namespace not found" error in the script.
 
 `include/growlist/GrowList.hpp` is a single declaration:
 
@@ -187,9 +189,11 @@ Points worth keeping in mind before the members are added:
 
 ### 4. Read the concrete element type from the receiver
 
-The engine resolves a call to a native generic member to
-the open declaration, so `state.get_frame()->get_method()` inside a callback carries *type
-parameters*, not type arguments. The concrete type is a property of the value, not of the frame.
+The engine resolves a call to a native generic member to the open declaration, so
+`state.get_frame()->get_method()` carries the open method with its *type parameters*. The call
+frame also receives the bound type arguments, readable through `state.get_type_arguments()` and
+`state.get_type_argument_shape(index)`. For an instance on a generic type, the receiver's concrete
+shape is the most direct source of the construction.
 
 Ask the receiver for its concrete shape and take the generic arguments from it:
 
@@ -234,10 +238,11 @@ was not specialized at all; the guard turns that into an exception later rather 
 dereference now.
 
 <Warning>
-Do not try to recover `T` from `state.get_frame()->get_method()` and do not look for a per-instantiation
-callback. A native handler is registered once, for the open declaration. Everything concrete comes from
-the arguments (here, `state.get_argument(0)`). For elements reached through a field or a parameter
-declared as `T[]`, the array's element shape is the other source of truth.
+Do not look for a per-instantiation callback: a native handler is registered once, for the open
+declaration. Read bound type arguments from `state.get_type_arguments()` / `state.get_type_argument_shape(index)`,
+or from the receiver's `get_concrete_shape()` for instance values (here, `state.get_argument(0)`).
+For elements reached through a field or a parameter declared as `T[]`, the array's element shape is
+the other source of truth.
 </Warning>
 
 ### 5. Grow the backing array safely
@@ -349,8 +354,8 @@ configured on their own builder, which is why `add_getter(...)` returns a differ
 			.set_instance_escape(ESC_BORROW)
 			.set_callback(&growlist_ctor_capacity);
 
-		// Count is an engine-fixed name: it is what the indexed for-in fast path looks for.
-		builder.add_property(L"Count", intType, LINK_INSTANCE, ACS_PUBLIC)
+		// count is an engine-fixed name: it is what the indexed for-in fast path looks for.
+		builder.add_property(L"count", intType, LINK_INSTANCE, ACS_PUBLIC)
 			.add_getter(ACS_PUBLIC)
 			.set_instance_escape(ESC_BORROW)
 			.set_callback(&growlist_get_count);
@@ -581,7 +586,7 @@ func Main() -> void
     numbers.add(20);
     numbers.add(30);
 
-    println(numbers.Count);
+    println(numbers.count);
     println(numbers[0]);
 
     numbers[1] = 99;
@@ -607,8 +612,8 @@ func Main() -> void
 
 Two details of the script side are worth noticing:
 
-- **`for value in numbers` needs no interface.** A type with a `Count` property and an `int` indexer
-  is iterated structurally. That is why the property keeps the engine-fixed PascalCase name `Count`
+- **`for value in numbers` needs no interface.** A type with a `count` property and an `int` indexer
+  is iterated structurally. That is why the property keeps the engine-fixed name `count`
   while the library's own methods are `snake_case`.
 - **`GrowList<int>` and `GrowList<string>` are two instantiations of one declaration.** Their
   elements live in arrays of different element shapes, which is exactly why `element_type_of` reads the
@@ -655,7 +660,7 @@ library test twice and diff the output.
 beta
 ```
 
-The first three lines are `Count`, the element at index 0, and the element at index 1 after the
+The first three lines are `count`, the element at index 0, and the element at index 1 after the
 write. The next three are the structural `for` loop over the live elements, then the copy produced by
 `to_array()`, then the final line read from the `GrowList<string>` instantiation.
 
@@ -685,5 +690,5 @@ Two failures are worth recognising:
 - The framework's own `shard.collections` library registers `List<T>` plus the delegates
   `Predicate<T>`, `Action<T>` and `Comparison<T>`, and nothing else: there is no `Dictionary`,
   `Queue` or `Stack` in the language. Its members still use the older PascalCase spelling (`Add`,
-  `Count`) and leading-underscore fields. Like the rest of `ShardScript.Framework`, it is not
+  `count`) and leading-underscore fields. Like the rest of `ShardScript.Framework`, it is not
   documented yet.

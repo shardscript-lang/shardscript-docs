@@ -22,14 +22,14 @@ Concurrency is therefore *cooperative*: only one piece of managed code runs at a
 
 Every program has a single event loop. Nothing runs concurrently; the loop hands control from one function to another.
 
-Work moves forward only while some part of the program is waiting. When every function has finished and the entry point returns, the program ends, even if timers are still pending. Calling `Task.Delay(50)` as a bare statement in `Main` and then returning lets the program exit immediately; the timer does not fire, because no function is left waiting for it.
+Work moves forward only while some part of the program is waiting. When every function has finished and the entry point returns, the program ends, even if timers are still pending. Calling `Task.delay(50)` as a bare statement in `Main` and then returning lets the program exit immediately; the timer does not fire, because no function is left waiting for it.
 
 ### Interleaving order
 
 While a function waits, other work is taken up in a fixed order:
 
 1. asynchronous functions whose awaited task has settled, which resume first;
-2. queued `ContinueWith` continuations whose source task has settled;
+2. queued `continue_with` continuations whose source task has settled;
 3. timers and I/O events, waiting for the next one if nothing above is ready.
 
 Two consequences are worth remembering:
@@ -48,7 +48,7 @@ Two consequences are worth remembering:
 Because a suspended function keeps its state, locals, parameters and intermediate values all hold their contents across the suspension. Objects still referenced by a suspended function stay alive until it resumes and finishes.
 
 <Info>
-The script-facing `Task` / `Task<T>` values are ordinary values you can store, pass and copy. `Task`, `Task<T>`, `Task.Delay`, `ContinueWith`, `TaskCompletionSource<T>` and `Action` live in the root namespace.
+The script-facing `Task` / `Task<T>` values are ordinary values you can store, pass and copy. `Task`, `Task<T>`, `Task.delay`, `continue_with`, `TaskCompletionSource<T>` and `Action` live in the root namespace.
 </Info>
 
 ### Await in an async function versus a synchronous function
@@ -79,7 +79,7 @@ using stdio;
 
 async func Delayed() -> void
 {
-    await Task.Delay(10);
+    await Task.delay(10);
     println("child finished");
 }
 
@@ -99,7 +99,7 @@ using stdio;
 
 async func Failing() -> void
 {
-    await Task.Delay(5);
+    await Task.delay(5);
     throw new RuntimeException();
 }
 
@@ -131,7 +131,7 @@ using stdio;
 
 async func Slow() -> void
 {
-    await Task.Delay(20);
+    await Task.delay(20);
     println("never printed");
 }
 
@@ -152,7 +152,7 @@ func Main() -> void
         println("caught");
     }
 
-    await Task.Delay(60);
+    await Task.delay(60);
     println("done");
 }
 ```
@@ -164,7 +164,7 @@ func Main() -> void
 - **One thread, cooperative scheduling.** Managed code does not run in parallel with other managed code. Every interleaving point is an `await` you wrote yourself.
 - **Functions are the unit of suspension.** A function that waits at `await` is set aside and resumed later at the same place, with its locals and `defer` entries intact.
 - **Tasks are values.** A task can be stored in a field, passed to a function and awaited by several functions at once; every waiter is resumed when the task settles. Awaiting a task marks it observed, which is what suppresses the unobserved-fault rule.
-- **`ContinueWith` chains without blocking.** `Task.ContinueWith(continuation)` takes an `Action` and returns a `Task`; `Task<T>.ContinueWith(continuation)` returns a `Task<T>` that carries the source task's result once the continuation has run. Pass a pipe lambda: naming an existing function for the continuation is not supported yet.
+- **`continue_with` chains without blocking.** `Task.continue_with(continuation)` takes an `Action` and returns a `Task`; `Task<T>.continue_with(continuation)` returns a `Task<T>` that carries the source task's result once the continuation has run. Pass a pipe lambda: naming an existing function for the continuation is not supported yet.
 
 ```csharp
 using stdio;
@@ -177,7 +177,7 @@ async func Produce() -> int
 func Main() -> void
 {
     source: Task<int> = Produce();
-    chained: Task<int> = source.ContinueWith(| | => println("continuation ran"));
+    chained: Task<int> = source.continue_with(| | => println("continuation ran"));
     println(await chained);
 }
 ```
@@ -210,11 +210,11 @@ Do not use it when:
 
 - [Async Functions](/syntax/async/async-functions): the `async` modifier, unwrapped return types, and what callers receive.
 - [Await and Suspension](/syntax/async/await-and-state-machines): what `await` does, what survives a suspension, and how results and faults return.
-- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.Delay`, `ContinueWith` and `TaskCompletionSource<T>`.
+- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.delay`, `continue_with` and `TaskCompletionSource<T>`.
 - [Event Loop](/implementation-details/event-loop): how timers, I/O events and woken functions are scheduled internally.
 - [Virtual Machine](/implementation-details/virtual-machine): how suspended functions are stored and resumed internally.
 - [Exceptions](/syntax/control-flow/exceptions): `catch` forms, `IThrowable`, and `try` propagation for faults that travel through tasks.
-- [Lambda Expressions](/syntax/functional/lambda-expressions): pipe lambdas, the shape `ContinueWith` expects.
+- [Lambda Expressions](/syntax/functional/lambda-expressions): pipe lambdas, the shape `continue_with` expects.
 - [Garbage Collection](/syntax/resource-management/garbage-collection): why objects referenced by a suspended function stay alive.
 - [Async Await in Native Libraries](/library-building/how-to/async-await-native): driving an `AsyncToken` from C++.
 - [AsyncFuncCallState](/library-building/reference/async-func-call-state): the native call state and token used by `AsyncFuncHandler`.

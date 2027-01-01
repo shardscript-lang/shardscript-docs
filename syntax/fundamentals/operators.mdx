@@ -240,7 +240,7 @@ func Main() -> void
     println(ratio);
 
     code: char = 65;
-    println(code.ToString());
+    println(code.to_string());
 
     scaled: float = widened as float;
     println(scaled);
@@ -350,14 +350,14 @@ true
 | `bool` operand to `&` or `\|` | Compile error: `Operator 'op_AmpersandOperator' cannot be applied to operands of type 'bool' and 'bool'` |
 | Non-numeric operand to arithmetic | Compile error: `Operator 'op_AddOperator' cannot be applied to operands of type 'bool' and 'int'` |
 | Compound assignment to a property or indexer | Compile error: `Not yet supported: compound assignment on this target` |
-| Integer division or remainder by zero | `RuntimeException` with message `DivideByZeroException` |
-| Checked integer operation out of range | `RuntimeException` with message `OverflowException` |
-| Ordering two strings | `RuntimeException` with message `unsupported operands for comparison` |
+| Integer division or remainder by zero | `DivideByZeroException` with message `Attempted to divide by zero.` |
+| Checked integer operation out of range | `OverflowException` with message `Arithmetic operation resulted in an overflow.` |
+| Ordering two strings | `NotSupportedException` with message `unsupported operands for comparison` |
 
 ## See also
 
 - [Primitive Types](/syntax/fundamentals/primitive-types): the operand types and their widths.
 - [Nullability](/syntax/fundamentals/nullability): `T?`, `??`, and lifted operators.
 - [Conditionals](/syntax/control-flow/conditionals): the conditions that use comparison and logical operators.
-- [Exceptions](/syntax/control-flow/exceptions): the `try` prefix and `RuntimeException`.
+- [Exceptions](/syntax/control-flow/exceptions): the `try` prefix and the built-in typed exceptions.
 - [Operator Overloading](/syntax/object-oriented/operator-overloading): user-defined operators on your own types.

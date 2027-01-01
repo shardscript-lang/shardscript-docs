@@ -5,7 +5,7 @@ description: Public ShardScript headers available to native libraries, what each
 
 ## Summary
 
-Native ShardScript libraries are C++ shared libraries (or bindings over the flat C ABI) that compile against the public headers under `ShardScript/include`. The umbrella header `<ShardScript.hpp>` pulls in the entire public C++ surface: metadata, symbol registration, the runtime, and almost all of the library framework. Two library-framework headers are not yet listed in the umbrella and must be included explicitly: `<shard/libframework/ScopedPin.hpp>` and `<shard/libframework/adapters/ArrayAdapter.hpp>`. Two additional headers expose the flat C ABI and are not part of the umbrella.
+Native ShardScript libraries are C++ shared libraries (or bindings over the flat C ABI) that compile against the public headers under `ShardScript/include`. The umbrella header `<ShardScript.hpp>` pulls in the entire public C++ surface: metadata, symbol registration, the runtime, and almost all of the library framework. Two library-framework headers are not yet listed in the umbrella and must be included explicitly: `<shard/libframework/ScopedPin.hpp>` and `<shard/libframework/adapters/ArrayAdapter.hpp>`. The flat C ABI is a single unified header `<ShardScriptExtern.h>` plus the shared C definitions in `<shard/Definitions.h>`; neither is part of the umbrella.
 
 ## Syntax
 
@@ -19,14 +19,16 @@ Include paths starting with `shard/` are sub-headers under `ShardScript/include/
 #include <shard/libframework/adapters/ArrayAdapter.hpp>
 ```
 
-The public C ABI headers live at the root of `ShardScript/include`. A translation unit includes one of them:
+The flat C ABI header lives at the root of `ShardScript/include`, and the shared C definitions live under `shard/Definitions.h`. Include the flat header once per translation unit:
 
-```cpp
-// Full flat C ABI, C++ translation unit.
+```c
+// Native-library surface, usable from C and C++.
 #include <ShardScriptExtern.h>
 
-// Filtered C-dialect surface for native libraries written in C or other languages.
-#include <ShardScriptLibrary.h>
+// Full embedder surface, when the host needs lexical, parsing, compilation,
+// virtual machine, application domain, or diagnostic entry points.
+#define SHARD_INCLUDE_NON_LIBRARY
+#include <ShardScriptExtern.h>
 ```
 
 ## Parameters / Arguments
@@ -34,12 +36,14 @@ The public C ABI headers live at the root of `ShardScript/include`. A translatio
 | Header | Declares | Relationship to `<ShardScript.hpp>` |
 | --- | --- | --- |
 | `<ShardScript.hpp>` | Umbrella header for the public C++ API: `gmt` containers, lexical/parsing types, the symbol model, bytecode, runtime, and most of `libframework`. Emits `#error Never include Windows.h before ShardScript.hpp` if `<Windows.h>` was included first. | This is the header. |
-| `<shard/LibraryMetadata.hpp>` | `ShardLibMetadata`, `ShardLibDependencyInfo`, `shard_string_t`, `SHARDLIB_GETMETADATA(lib)`, `SHARDLIB_ENTRYPOINT(context)`, `SHARDLIB_EXPORT`, and the exported-symbol name macros. | Transitive. |
-| `<shard/ReferenceContract.hpp>` | `EscapeContract` (`BORROWED_REFERENCE`, `INSTANCE_BOUNDED`, `GLOBAL`) and the constants `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`. | Transitive via `MethodSymbol.hpp`. |
-| `<shard/semantic/SymbolBuilder.hpp>` | `SymbolBuilder<T>` specializations for `NamespaceSymbol`, `StructSymbol`, `InterfaceSymbol`, `EnumSymbol`, `DelegateTypeSymbol`, `ConstructorSymbol`, `MethodSymbol`, `PropertySymbol`, `IndexatorSymbol`, `OperatorSymbol`, `AccessorSymbol`, and `TypeParameterSymbol`. | Transitive. |
+| `<shard/Definitions.h>` | Shared C definitions: `SHARD_API`, version pack and extraction macros, version constants, primitive typedefs (`shard_void_t` through `shard_string_t`), `shard_lib_metadata_t`, `shard_lib_dependency_info_t`, and the exported-symbol name macros. Includes only `<stdbool.h>`, `<stddef.h>`, `<stdint.h>`, `<wchar.h>`. | Transitive through `<shard/Definitions.hpp>`. |
+| `<shard/Definitions.hpp>` | C++ wrapper over `<shard/Definitions.h>`. Adds `LibraryHandle` and `shard::get_corelib_version()` / `shard::get_corelib_version_string()`. | Transitive. |
+| `<shard/LibraryMetadata.hpp>` | `ShardLibMetadata` and `ShardLibDependencyInfo` type aliases for the C structs, `SHARDLIB_GETMETADATA(lib)`, `SHARDLIB_ENTRYPOINT(context)`, and `SHARDLIB_EXPORT`. | Transitive. |
+| `<shard/ReferenceContract.hpp>` | `EscapeContract` (`BORROWED_REFERENCE`, `INSTANCE_BOUNDED`, `GLOBAL`, `RETURNED_ALIAS`) and the constants `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`, `ESC_RETURN_ALIAS`. | Transitive via `MethodSymbol.hpp`. |
+| `<shard/semantic/SymbolBuilder.hpp>` | `SymbolBuilder<T>` specializations for `NamespaceSymbol`, `StructSymbol`, `InterfaceSymbol`, `EnumSymbol`, `DelegateTypeSymbol`, `ConstructorSymbol`, `DestructorSymbol`, `MethodSymbol`, `PropertySymbol`, `IndexatorSymbol`, `OperatorSymbol`, `AccessorSymbol`, and `TypeParameterSymbol`. | Transitive. |
 | `<shard/semantic/SymbolTable.hpp>` | `SymbolTable`: `get_root_namespace()`, primitive getters (`get_void_primitive`, `get_boolean_primitive`, `get_integer_primitive`, `get_float_primitive`, `get_char_primitive`, `get_string_primitive`, `get_byte_primitive`, `get_nint_primitive`, `get_array_primitive`, `get_null_primitive`), and `get_standard_type(StandardTypes)`. | Transitive. |
 | `<shard/semantic/symbols/MemberSymbol.hpp>` | `SymbolAccesibility`, `SymbolLinking`, and the constants `ACS_PUBLIC`, `ACS_PRIVATE`, `LINK_STATIC`, `LINK_INSTANCE`. | Transitive. |
-| `<shard/semantic/StandardTypes.hpp>` | `StandardTypes` enum for engine interfaces and runtime types (`IPrintable`, `IDisposable`, `IEnumerable`, `IEnumerator`, `IIndexable`, `IThrowable`, `IHashable`, `IComparable`, `Task`, `Task_T`, `TaskCompletionSource_T`, `AsyncAction`, and their member slots). | Transitive. |
+| `<shard/semantic/StandardTypes.hpp>` | `StandardTypes` enum for engine interfaces and runtime types (`IPrintable`, `IDisposable`, `IEnumerable`, `IEnumerator`, `IIndexable`, `IThrowable`, `IHashable`, `IComparable`, `Version`, `StackTrace`, `StackFrame`, `Action`/`Func`/`Predicate` arities, `IProgress`, `Progress`, `Task`, `Task_T`, `TaskCompletionSource_T`, `AsyncAction`, and their member slots). | Transitive. |
 | `<shard/libframework/NativeHandlers.hpp>` | `FuncHandler = void (*)(FuncCallState& state)` and `AsyncFuncHandler = void (*)(AsyncFuncCallState& state)`. | Transitive. |
 | `<shard/libframework/FuncCallState.hpp>` | `FuncCallState`, `InvokeResult`, `InvokeScratch`, `DelegateRef`, plus transitive `FieldView` and `ArrayView`. Provides argument getters, `get_arguments<T...>()`, `set_return*`, `allocate_array`, `throw_runtime`, `throw_argument_null`, `throw_argument_out_of_range`, `propagate`. | Transitive. |
 | `<shard/libframework/AsyncFuncCallState.hpp>` | `AsyncFuncCallState` and `AsyncToken` for async native handlers. | Transitive. |
@@ -51,12 +55,11 @@ The public C ABI headers live at the root of `ShardScript/include`. A translatio
 | `<shard/libframework/adapters/EnumerableAdapter.hpp>` | `EnumerableAdapter` to drive a script `IEnumerable<T>` with a range-for loop. | Transitive. |
 | `<shard/libframework/ScopedPin.hpp>` | `ScopedPin` and `PinBatch` for keeping objects alive across allocations. | Not included by the umbrella; include explicitly. |
 | `<shard/libframework/adapters/ArrayAdapter.hpp>` | `ArrayAdapter` to iterate a script array with a range-for loop. | Not included by the umbrella; include explicitly. |
-| `<shard/runtime/ObjectInstance.hpp>` | `ObjectInstance`, the value handle for a script object. | Transitive. |
-| `<shard/runtime/GarbageCollector.hpp>` | `GarbageCollector`: pinning and allocation helpers. | Transitive. |
+| `<shard/runtime/ObjectInstance.hpp>` | `ObjectInstance`, the value handle for a script object, including `equals`, `copy_to`, and `clone`. | Transitive. |
+| `<shard/runtime/GarbageCollector.hpp>` | `GarbageCollector`: pinning, allocation, `copy_payload`, and `clear_payload` helpers. | Transitive. |
 | `<shard/runtime/VirtualMachine.hpp>` | `VirtualMachine`: the running machine, symbol lookup, exceptions, and async launch. | Transitive via `FuncCallState.hpp`. |
 | `<shard/CompilationContext.hpp>` | `CompilationContext`: symbol table access, adding libraries, and compiling. | Transitive. |
-| `<ShardScriptExtern.h>` | Full generated flat C ABI: `shard_status_t`, handle typedefs for every public C++ type, and an `extern "C"` entry point per entity. Includes `<ShardScript.hpp>`, so it is for C++ translation units. | Not included by the umbrella. |
-| `<ShardScriptLibrary.h>` | C-dialect subset of the flat C API for native libraries: handle typedefs, `shard_lib_metadata_t`, `shard_lib_dependency_info_t`, and the bare `SHARDLIB_GETMETADATA` / `SHARDLIB_ENTRYPOINT` macros. | Not included by the umbrella. |
+| `<ShardScriptExtern.h>` | Unified generated flat C ABI usable from C and C++: status codes, projected enums, opaque handle typedefs, callback typedefs, `SymbolBuilder`, `FuncCallState`, `AsyncFuncCallState`, metadata macros, value cleanup, and version queries. By default exposes the native-library surface; define `SHARD_INCLUDE_NON_LIBRARY` before including it for the full embedder API. Includes `<shard/Definitions.h>`. | Not included by the umbrella. |
 
 ## Returns
 
@@ -70,12 +73,12 @@ Headers do not evaluate or return values. Including one makes the declarations a
 ## Exceptions / Errors
 
 - **`#error Never include Windows.h before ShardScript.hpp`**: `<Windows.h>` was included earlier in the translation unit and defined `_WINDOWS_`. Include `<ShardScript.hpp>` first, or move Windows-dependent code into another file.
-- **Duplicate typedefs or enum redefinition**: Both `<ShardScriptLibrary.h>` and `<ShardScriptExtern.h>` were included in one translation unit. Include exactly one; the C header declares the same ABI as a filtered view of the C++-facing header.
 - **`ScopedPin` or `PinBatch` is undeclared**: Add `#include <shard/libframework/ScopedPin.hpp>`; the umbrella header does not list it.
 - **`ArrayAdapter` is undeclared**: Add `#include <shard/libframework/adapters/ArrayAdapter.hpp>`; the umbrella header does not list it.
-- **`SHARDLIB_GETMETADATA` or `SHARDLIB_ENTRYPOINT` is not defined**: The translation unit included only a sub-header that does not reach `<shard/LibraryMetadata.hpp>`. Include `<ShardScript.hpp>` or `<shard/LibraryMetadata.hpp>` directly.
+- **`SHARDLIB_GETMETADATA` or `SHARDLIB_ENTRYPOINT` is not defined**: The C++ translation unit included only a sub-header that does not reach `<shard/LibraryMetadata.hpp>`. Include `<ShardScript.hpp>` or `<shard/LibraryMetadata.hpp>` directly. C callers include `<ShardScriptExtern.h>`.
+- **An embedder entry point is undeclared in `<ShardScriptExtern.h>`**: Only the native-library surface is exposed by default. Define `SHARD_INCLUDE_NON_LIBRARY` before including the header to expose lexical, parsing, compilation, VM, application domain, and diagnostic entry points.
 - **`gmt/...` header not found**: The engine's public headers include `gmt` headers from `ShardScript/third-party/string-intern/include`. Add that directory to the include path alongside `ShardScript/include`.
-- **`<ShardScriptExtern.h>` fails in C**: That header includes `<ShardScript.hpp>` and is meant for C++ translation units. C bindings include `<ShardScriptLibrary.h>`.
+- **`SHARDSCRIPT_VERSION_PACKED` or `shard_string_t` is undeclared**: Include `<shard/Definitions.h>` directly, or include `<ShardScriptExtern.h>` or `<ShardScript.hpp>`, which bring it in.
 
 ## Remarks
 
@@ -85,7 +88,7 @@ Headers do not evaluate or return values. Including one makes the declarations a
 
 **Explicit includes for library code.** The simplest workable include block in a library source file is `<ShardScript.hpp>` plus the two non-transitive headers when the file uses them. Including a sub-header directly (for example `<shard/semantic/SymbolBuilder.hpp>`) is valid, but that sub-header expects its own prerequisites; for example `SymbolBuilder.hpp` includes `CompilationContext.hpp` and `LibraryMetadata.hpp` itself, while the two missing framework headers still need to be added by hand. Do not define the two exported functions by hand: the macros in `<shard/LibraryMetadata.hpp>` produce them.
 
-**C ABI headers.** `<ShardScriptLibrary.h>` and `<ShardScriptExtern.h>` are generated by `tools/capi` (`capigen`) from the C++ headers. The C header is a filtered view that contains the surface a native library needs plus the library entry-point definitions, using pointer parameters (`shard_lib_metadata_t*`, `shard_CompilationContext_t`) and object-like `SHARDLIB_GETMETADATA` / `SHARDLIB_ENTRYPOINT` macros. `<ShardScriptExtern.h>` is the complete flat C ABI: it declares `extern "C"` entry points for every public C++ entity and shields the boundary from C++ exceptions. Both headers share the same symbols and ABI.
+**C ABI headers.** `<ShardScriptExtern.h>` is generated by `tools/capi` (`capigen`) from the C++ headers, while `<shard/Definitions.h>` is the hand-maintained C header it includes. The generated header exposes the native-library surface by default and the full embedder API when `SHARD_INCLUDE_NON_LIBRARY` is defined. It uses pointer parameters (`shard_lib_metadata_t*`) and the `shard_CompilationContext_t` handle, and its `SHARDLIB_GETMETADATA` / `SHARDLIB_ENTRYPOINT` macros are function-like. The older `<ShardScriptLibrary.h>` and `<ShardScriptExtern.hpp>` headers were removed; include `<ShardScriptExtern.h>` instead.
 
 **Engine linkage and third-party include directories.** A native library links against the ShardScript runtime shared library and compiles with both `ShardScript/include` and `ShardScript/third-party/string-intern/include` on its include path. The build setup for both in-tree and out-of-tree libraries is covered in [Library build setup](/library-building/how-to/library-build-setup).
 
@@ -109,6 +112,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.example";
     lib.Description = L"Minimal header example";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -163,10 +167,10 @@ static void copy_ints_handler(FuncCallState& state)
 }
 ```
 
-**Flat C ABI.** A library written in C includes `<ShardScriptLibrary.h>`, assigns through the `lib` pointer, and receives a `shard_CompilationContext_t` handle in its entry point:
+**Flat C ABI.** A library written in C includes `<ShardScriptExtern.h>`, assigns through the `lib` pointer, and receives a `shard_CompilationContext_t` handle in its entry point:
 
-- Declare the metadata with the bare `SHARDLIB_GETMETADATA` macro and assign `lib->Name`, `lib->Description`, `lib->Version`, `lib->Dependencies`, and `lib->DependenciesLength` on `shard_lib_metadata_t`.
-- Declare the entry point with the bare `SHARDLIB_ENTRYPOINT` macro and call the C registration functions using the `context` handle.
+- Include `<ShardScriptExtern.h>` and declare the metadata with the `SHARDLIB_GETMETADATA(lib)` macro. Assign `lib->Name`, `lib->Description`, `lib->Version`, `lib->CoreVersion`, `lib->Dependencies`, and `lib->DependenciesLength` on `shard_lib_metadata_t`.
+- Declare the entry point with `SHARDLIB_ENTRYPOINT(context)` and call the C registration functions using the `context` handle.
 
 The generated entry points for that surface are documented in [Flat C ABI](/library-building/reference/c-abi).
 
@@ -181,8 +185,8 @@ The generated entry points for that surface are documented in [Flat C ABI](/libr
 ## Source
 
 - [`ShardScript/include/ShardScript.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScript.hpp): umbrella header and its Windows guard.
-- [`ShardScript/include/shard/LibraryMetadata.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/LibraryMetadata.hpp): metadata types and entry-point macros.
-- [`ShardScript/include/ShardScriptLibrary.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptLibrary.h): C-dialect library surface.
-- [`ShardScript/include/ShardScriptExtern.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.h): full flat C ABI declarations.
+- [`ShardScript/include/shard/LibraryMetadata.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/LibraryMetadata.hpp): metadata aliases and C++ entry-point macros.
+- [`ShardScript/include/shard/Definitions.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/Definitions.h): shared C definitions, version macros, primitive typedefs, and metadata structs.
+- [`ShardScript/include/ShardScriptExtern.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.h): unified flat C ABI header.
 - [`ShardScript/include/shard/libframework/ScopedPin.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/libframework/ScopedPin.hpp): pinning helpers omitted from the umbrella.
 - [`ShardScript/include/shard/libframework/adapters/ArrayAdapter.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/libframework/adapters/ArrayAdapter.hpp): array iteration adapter omitted from the umbrella.

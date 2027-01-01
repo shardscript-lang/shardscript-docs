@@ -1,0 +1,186 @@
+---
+title: Progress
+description: "Reference for the root-namespace IProgress<T> interface and the Progress and Progress<T> types that report progress values to an Action handler."
+---
+
+## Summary
+
+`IProgress<T>` is the reporting contract for progress values. Two root-namespace structs implement it: `Progress` for `float` progress and `Progress<T>` for any `T`. Each stores an optional `Action<T>` handler and invokes it whenever `report` is called.
+
+## Syntax
+
+The root namespace declares the interface and the two progress reporters:
+
+```csharp
+interface IProgress<T>
+{
+    func report(value: T) -> void;
+}
+
+struct Progress : IProgress<float>
+{
+    public new();
+    public new(handler: Action<float>);
+
+    public value -> float { get; }
+
+    public func report(value: float) -> void;
+}
+
+struct Progress<T> : IProgress<T>
+{
+    public new();
+    public new(handler: Action<T>);
+
+    public func report(value: T) -> void;
+}
+```
+
+All three types live in the root namespace and need no `using` directive.
+
+## Parameters / Arguments
+
+| Member | Parameter | Description |
+| --- | --- | --- |
+| `new Progress()` | none | Creates a float progress reporter with no handler. `value` starts at `0.0`. |
+| `new Progress(handler)` | `Action<float>` | Creates a float progress reporter that invokes `handler` on every `report`. |
+| `new Progress<T>()` | none | Creates a typed progress reporter with no handler. |
+| `new Progress<T>(handler)` | `Action<T>` | Creates a typed progress reporter that invokes `handler` on every `report`. |
+| `Progress.report(value)` | `float` | Stores `value` in `value` and invokes the handler when one was supplied. |
+| `Progress<T>.report(value)` | `T` | Invokes the handler when one was supplied. |
+| `Progress.value` | property | The last value passed to `report`, or `0.0` before any report. |
+
+`Progress` is the non-generic spelling for `float` progress values. `Progress<T>` is the generic spelling and has no `value` property; it only forwards values to its handler.
+
+## Returns
+
+`new Progress(...)` and `new Progress<T>(...)` return instances of the struct types. `report(value)` returns `void`. Reading `Progress.value` returns the last reported `float`.
+
+## Exceptions / Errors
+
+| Condition | Result |
+| --- | --- |
+| The handler throws a ShardScript exception | The exception propagates out of `report` to the caller. Wrap the call in `try` / `catch` when the handler can throw. |
+| A handler is omitted | `report` still updates `Progress.value` for `Progress`; no callback runs. |
+
+## Remarks
+
+**How reporting works.** `report(value)` sets the stored float value on the non-generic `Progress`, then calls the handler with the reported value. If no handler was supplied, the call only updates the stored value. The generic `Progress<T>` has no stored value; it calls the handler when one is present.
+
+**Handlers are `Action<T>` values.** Pass a lambda or any compatible `Action<T>` value to the constructor. Because lambdas capture by value, mutating a captured scalar inside the handler does not update the outer local. Capture a struct or store the result in a field when the caller needs to observe it.
+
+**Interface-typed parameters.** Accept `IProgress<T>` in a function when the caller can pass either a `Progress<T>` or another implementation. For `float` progress, `IProgress<float>` accepts the non-generic `Progress`. A handler exception still propagates through the interface call.
+
+**Versus tasks.** `IProgress<T>` reports values in place; it does not schedule asynchronous work or create a `Task`. See [Tasks](/syntax/async/tasks) for asynchronous work and [Functions and Delegates](/syntax/functional/functions-and-delegates) for the standard `Action` delegate family.
+
+## Examples
+
+### Report through `Progress`
+
+```csharp
+using stdio;
+
+struct Counter
+{
+    public count: int;
+    public last: float;
+
+    public new()
+    {
+        this.count = 0;
+        this.last = 0.0;
+    }
+}
+
+func Main() -> void
+{
+    counter: Counter = new Counter();
+
+    progress: Progress = new Progress(|value|
+    {
+        counter.count = counter.count + 1;
+        counter.last = value;
+    });
+
+    progress.report(0.25);
+    progress.report(0.5);
+    progress.report(1.0);
+
+    println(counter.count);
+    println(counter.last);
+    println(progress.value);
+}
+```
+
+```text
+3
+1
+1
+```
+
+### Use the `IProgress<T>` interface
+
+```csharp
+using stdio;
+
+func ReportSteps(progress: IProgress<string>) -> void
+{
+    progress.report("init");
+    progress.report("load");
+    progress.report("done");
+}
+
+func Main() -> void
+{
+    progress: Progress<string> = new Progress<string>(|message|
+    {
+        println("step: " + message);
+    });
+
+    ReportSteps(progress);
+}
+```
+
+```text
+step: init
+step: load
+step: done
+```
+
+### Handle an exception from the handler
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    progress: Progress = new Progress(|value|
+    {
+        if (value > 1.0)
+        {
+            throw new InvalidOperationException("progress out of range");
+        }
+    });
+
+    try
+    {
+        progress.report(2.0);
+    }
+    catch error: InvalidOperationException
+    {
+        println(error.message);
+    }
+}
+```
+
+```text
+progress out of range
+```
+
+## See also
+
+- [Functions and Delegates](/syntax/functional/functions-and-delegates): `Action<T>` and the other standard delegate types.
+- [Lambda Expressions](/syntax/functional/lambda-expressions): handler lambdas and capture rules.
+- [Interfaces](/syntax/object-oriented/interfaces): declaring and implementing interfaces such as `IProgress<T>`.
+- [Tasks](/syntax/async/tasks): computing a result asynchronously and returning a `Task<T>`.
+- [Exceptions](/syntax/control-flow/exceptions): `try` / `catch` and exception propagation.

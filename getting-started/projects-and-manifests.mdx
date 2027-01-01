@@ -1,0 +1,209 @@
+---
+title: Projects and shard.toml
+description: "Reference for ShardScript project manifests: the shard.toml schema, source and library resolution, [env] variables, metadata JSON, and shard init."
+---
+
+## Summary
+
+A ShardScript project is a directory described by an optional `shard.toml` manifest. The manifest selects source files with glob patterns, excludes generated sources, declares native library paths, can disable the standard library scan, and supplies `[env]` variables for `run` and `repl`. `shard init` creates a starter manifest and source file.
+
+## Syntax
+
+```toml
+[project]
+name = "my-app"
+version = "0.1.0"
+
+[build]
+sources = ["src/**/*.shard"]
+exclude = ["src/generated/**"]
+libraries = ["libs/native"]
+no_std = false
+
+[env]
+GREETING = "hello"
+COUNT = 42
+DEBUG = true
+RATIO = 1.5
+```
+
+Every table and key is optional. When a manifest exists but omits a table, the defaults below apply.
+
+## Parameters / Arguments
+
+| Table | Key | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `[project]` | `name` | string | Directory name | Project name reported by `shard metadata`. |
+| `[project]` | `version` | string | `"0.0.0"` | Project version reported by `shard metadata`. |
+| `[build]` | `sources` | string array | `["**/*.shard"]` | Glob patterns, relative to the manifest directory, that select source files. |
+| `[build]` | `exclude` | string array | `[]` | Glob patterns, relative to the manifest directory, that remove matched files. |
+| `[build]` | `libraries` | string array | `[]` | Native libraries to load; relative paths resolve against the manifest directory. |
+| `[build]` | `no_std` | boolean | `false` | Skip scanning the executable's `system/` directory for libraries. |
+| `[env]` | any key | string, integer, boolean, or float | none | Environment variables set for the process during `run` and `repl`. Values are converted to strings. |
+
+A `[build]` source, exclude, or library key must be an array of strings; anything else reports `Expected '<key>' to be an array of strings`. An `[env]` key containing `=` is rejected as `Invalid environment variable name '[env].<key>'`, and an unsupported value type reports `Expected '[env].<key>' to be a string, integer, boolean, or float`. A non-table `env` entry reports `Expected '[env]' to be a table`.
+
+Library entries may omit the extension and platform prefix. A relative entry such as `"libs/native"` resolves to `native`, `native.dll`/`native.so`, or `libnative.dll`/`libnative.so` under the manifest directory; a missing library reports `Library not found: <entry>`. Command-line libraries resolve relative to the current directory instead.
+
+## Returns
+
+Resolving a manifest produces a project with a root directory, optional manifest path, name, version, `no_std`, resolved absolute source paths, resolved absolute library paths, and environment values. `shard metadata` serializes that project as JSON:
+
+```json
+{
+  "env": {
+    "COUNT": "42",
+    "DEBUG": "true",
+    "GREETING": "hello",
+    "RATIO": "1.5"
+  },
+  "libraries": [],
+  "manifest": "/work/my-app/shard.toml",
+  "name": "my-app",
+  "no_std": false,
+  "root": "/work/my-app",
+  "schema_version": 1,
+  "sources": [
+    "/work/my-app/src/main.shard"
+  ],
+  "version": "0.1.0"
+}
+```
+
+`schema_version` is `1`. `manifest` is `null` for an ad-hoc file run without a manifest, and `name` and `version` are omitted when the resolved project has none. `root` and all path values use forward slashes.
+
+## Exceptions / Errors
+
+| Diagnostic | Cause |
+| --- | --- |
+| `Manifest not found: <path>` | `--manifest` names a missing file, or a directory that does not contain `shard.toml`. |
+| `Failed to parse '<path>': <detail>` | The file is not valid TOML. |
+| `Expected '<key>' to be an array of strings` | A `[build]` array key has the wrong type or contains a non-string entry. |
+| `Expected '[env]' to be a table` | `env` is declared as a value instead of a table. |
+| `Expected '[env].<key>' to be a string, integer, boolean, or float` | An environment value is an array, table, or date. |
+| `Invalid environment variable name '[env].<key>'` | An environment key is empty or contains `=`. |
+| `Library not found: <entry>` | A manifest or command-line library path does not resolve to a file. |
+| `No source files matched in project '<root>'` | The resolved source list is empty. |
+| `No shard.toml found in current or parent directories, and no source files were specified` | A command requiring a project was invoked without a target or manifest. |
+| `No shard.toml found in '<directory>'` | `run`, `check`, or `disasm` received a directory target without a manifest. |
+| `Manifest already exists at '<path>'` | `shard init` targeted a directory that already has `shard.toml`. |
+
+## Remarks
+
+### How a project is resolved
+
+`run`, `check`, and `disasm` resolve their inputs as follows:
+
+1. **Explicit manifest.** With `-m <path>` / `--manifest <path>`, the manifest is loaded. If file targets were also given, they replace the manifest's `sources` and `exclude`; paths in those overrides resolve from the current directory.
+2. **No target.** The interpreter searches the current directory and its parents for `shard.toml` and uses the first match.
+3. **Single target.**
+   - A `.toml` file is loaded as a manifest.
+   - A directory is used as a project: it must contain `shard.toml`.
+   - Source files and globs are compiled directly as an ad-hoc project. They do not inherit a manifest unless `-m` is given.
+4. **Multiple targets.** Files and globs are compiled together as an ad-hoc project, again without inheriting a manifest unless `-m` is given.
+
+`metadata` is more permissive: a directory without `shard.toml` resolves to a loose project using `**/*.shard`, and a single source file resolves its enclosing `shard.toml` when one exists. `repl` uses `-m` when given, otherwise the nearest manifest walking up from the current directory; a missing or malformed nearby manifest is ignored so the console can still start.
+
+### Source globs
+
+Patterns use forward slashes and support `*`, `?`, and the `**` directory wildcard. Matching is case-insensitive on Windows and case-sensitive elsewhere. When a pattern contains a wildcard, the interpreter walks the manifest directory, skips `.git`, `out`, and `build` directories, and matches the pattern against each file's path relative to the root. Matches are returned in sorted path order and de-duplicated. `exclude` patterns are tested against the same relative path before a file is added.
+
+### Library and standard library resolution
+
+Unless `no_std` is true (or `--no-std` / `--exclude-std` is passed), the interpreter first adds every `.dll` or `.so` directly inside the `system` directory next to the executable. It then adds the manifest's `libraries` from the manifest root, then any `--library` paths from the current directory. Duplicate paths are loaded once. `no_std` skips only the `system` scan; explicit manifest and command-line libraries still load.
+
+### Environment values
+
+`[env]` entries are converted to strings and applied to the process environment for `run` and `repl` only. `check`, `disasm`, and `metadata` read the values for reporting but do not modify the environment. On Windows the values are set with `_putenv_s`; on other platforms with `setenv`.
+
+### Creating a project
+
+`shard init [DIR]` writes a starter manifest with:
+
+```toml
+[project]
+name = "<directory name>"
+version = "0.1.0"
+
+[build]
+sources = ["src/**/*.shard"]
+exclude = []
+libraries = []
+no_std = false
+
+[env]
+```
+
+`-n <name>` overrides the directory-derived project name. If the target has no `.shard` files and no `src` directory, `init` also creates `src/main.shard` with a `Program` struct and a `Main` entry point. `init` refuses to overwrite an existing `shard.toml` and accepts at most one directory argument.
+
+## Examples
+
+Create, run, and inspect a project:
+
+```bash
+shard init my-app -n MyApp
+cd my-app
+shard run
+shard metadata
+```
+
+```text
+Initialized ShardScript project in '/work/my-app'.
+Hello, ShardScript!
+```
+
+A manifest with an excluded directory, a library, and environment values:
+
+```toml
+[project]
+name = "service"
+version = "2.1.0"
+
+[build]
+sources = ["src/**/*.shard"]
+exclude = ["src/generated/**"]
+libraries = ["libs/service_native"]
+no_std = true
+
+[env]
+SERVICE_ENV = "development"
+SERVICE_PORT = 8080
+```
+
+Run it from the project root or any subdirectory:
+
+```bash
+shard run
+shard run -m path/to/shard.toml
+```
+
+Resolve a specific file against an explicit manifest, replacing the manifest's source list:
+
+```bash
+shard check -m shard.toml src/tools/migrate.shard
+```
+
+Pin the resolved project for an editor or build tool:
+
+```bash
+shard metadata
+```
+
+## See also
+
+- [The shard CLI and Interactive Console](/getting-started/cli-and-repl): commands, flags, exit codes, and the REPL.
+- [Installation](/getting-started/installation): installing `shard` and placing native libraries in `system/`.
+- [Hello World](/getting-started/hello-world): the source file produced by a minimal program.
+- [Building from Source](/getting-started/building-from-source): producing the interpreter and framework libraries locally.
+
+## Source
+
+- `ShardScript.Interpreter/project/ProjectManifest.hpp`: manifest and resolved-project structures.
+- `ShardScript.Interpreter/project/ProjectManifest.cpp`: manifest loading, project resolution, environment application, metadata JSON, and project init.
+- `ShardScript.Interpreter/project/GlobMatcher.cpp`: source glob walking and exclusion matching.
+- `ShardScript.Interpreter/cli/CliParser.cpp`: subcommands and flags.
+
+- https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript.Interpreter/project/ProjectManifest.cpp
+- https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript.Interpreter/project/ProjectManifest.hpp
+- https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript.Interpreter/project/GlobMatcher.cpp
+- https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript.Interpreter/cli/CliParser.cpp

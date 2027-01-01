@@ -77,7 +77,7 @@ Every entry below is a compile-time error unless stated otherwise.
 Unwrap a value with a `!= null` check, a `??` fallback, or a nullable cast.
 </Info>
 
-At run time, unwrapping a null value raises a `RuntimeException` whose message is `InvalidOperationException: nullable value is null`; code that passes the compile-time null checks cannot reach that path.
+At run time, unwrapping a null value raises `InvalidOperationException` with the message `nullable value is null`; code that passes the compile-time null checks cannot reach that path.
 
 ## Remarks
 
@@ -286,7 +286,7 @@ struct Label : IPrintable, IWidget
 {
     public Marker: int;
 
-    public func ToString() -> string
+    public func to_string() -> string
     {
         return "label";
     }

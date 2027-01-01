@@ -27,6 +27,7 @@ public:
     SymbolBuilder<PropertySymbol>(SymbolTable& table, std::wstring_view name, StructSymbol* type, SymbolLinking linking, SymbolAccesibility access, SyntaxSymbol* parent);
 
     SymbolBuilder<FieldSymbol> add_backing_field();
+    SymbolBuilder<PropertySymbol>& set_instance_escape(EscapeContract escapeContract);
     SymbolBuilder<AccessorSymbol> add_getter(SymbolAccesibility access = ACS_PUBLIC);
     SymbolBuilder<AccessorSymbol> add_setter(SymbolAccesibility access = ACS_PUBLIC);
 };
@@ -82,6 +83,7 @@ position.add_setter(ACS_PUBLIC)
 | `add_getter` | `access = ACS_PUBLIC` | `SymbolBuilder<AccessorSymbol>` | Creates the getter accessor on the property. The handler stores a value of the property type with a `set_return_*` method. |
 | `add_setter` | `access = ACS_PUBLIC` | `SymbolBuilder<AccessorSymbol>` | Creates the setter accessor on the property. The handler is `void`; the assigned value is the accessor's `value` parameter. |
 | `add_backing_field` | none | `SymbolBuilder<FieldSymbol>` | Creates a private field of the property type and attaches it to the property as its backing field. It does not create accessors. |
+| `set_instance_escape` | `escapeContract` | `SymbolBuilder<PropertySymbol>&` | Declares the default escape contract for the property's receiver; accessor-level contracts can override it. |
 
 **Accessor builder methods**
 
@@ -95,7 +97,7 @@ position.add_setter(ACS_PUBLIC)
 | `set_mutates_static` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mutatesStatic` effect flag. |
 | `set_mutates_arguments` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mutatesArguments` effect flag. |
 | `set_has_unknown_side_effects` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `hasUnknownSideEffects` effect flag. |
-| `set_instance_escape` | `escapeContract` | `SymbolBuilder<AccessorSymbol>&` | Declares how far the receiver escapes during the accessor call: `ESC_BORROW`, `ESC_BOUNDED`, or `ESC_GLOBAL`. |
+| `set_instance_escape` | `escapeContract` | `SymbolBuilder<AccessorSymbol>&` | Declares how far the receiver escapes during the accessor call: `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`, or `ESC_RETURN_ALIAS`. |
 | `promise_pure_function` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Clears all five effect flags and marks the effects as computed; pass `false` to set every flag instead. |
 
 ## Returns
@@ -104,6 +106,7 @@ position.add_setter(ACS_PUBLIC)
 | --- | --- | --- |
 | `add_property` | `SymbolBuilder<PropertySymbol>` | Builder for the new property symbol. Store it to register both accessors. |
 | `add_backing_field` | `SymbolBuilder<FieldSymbol>` | Builder for the backing field; `get()` yields the `FieldSymbol*` used with `get_field` / `set_field`. |
+| `set_instance_escape` | `SymbolBuilder<PropertySymbol>&` | The same property builder. |
 | `add_getter` / `add_setter` | `SymbolBuilder<AccessorSymbol>` | Builder for that accessor symbol; `get()` yields the `AccessorSymbol*`. |
 | Accessor chain methods | `SymbolBuilder<AccessorSymbol>&` | The same accessor builder, for chaining. |
 
@@ -140,7 +143,7 @@ Getters write the result with `set_return_integer`, `set_return_float`, `set_ret
 
 **Backing fields.** `add_backing_field()` creates a private field named `<Name>k__BackingField` with the property's type and linking, registers it on the owning type, and attaches it to the property. Keep the `FieldSymbol*` returned by `get()`; layout assigns the ordinal slot, so address the field by symbol with `ObjectInstance::get_field(field)` / `set_field(field, value)`. Scalar writes use the field view's `write_integer`, `write_float`, `write_boolean`, `write_char`, or `write_pointer`; reference writes use `set_field`. `FuncCallState::field(ordinal)` also exists but needs a numeric slot ordinal that depends on declaration order, so the `FieldSymbol*` overload is safer. Because the backing field is private, script code still reaches the property only through its accessors.
 
-**Effects and escape contracts.** A freshly created accessor has all five effect flags (`mayThrow`, `mutatesInstance`, `mutatesStatic`, `mutatesArguments`, `hasUnknownSideEffects`) set to `false`. Native handler bodies are opaque to the ShardScript flow analyzer, so declare the behavior the handler performs; `set_callback` also marks the effect summary as computed. `set_throws_type(type)` sets `mayThrow` and records the thrown type for checked-exception diagnostics. `set_instance_escape` declares how far the receiver travels: `ESC_BORROW` for the duration of the call, `ESC_BOUNDED` when stored into the receiver's own fields, and `ESC_GLOBAL` when it may outlive the call. `promise_pure_function()` is a shorthand that clears all five flags and marks the summary computed.
+**Effects and escape contracts.** A freshly created accessor has all five effect flags (`mayThrow`, `mutatesInstance`, `mutatesStatic`, `mutatesArguments`, `hasUnknownSideEffects`) set to `false`. Native handler bodies are opaque to the ShardScript flow analyzer, so declare the behavior the handler performs; `set_callback` also marks the effect summary as computed. `set_throws_type(type)` sets `mayThrow` and records the thrown type for checked-exception diagnostics. `set_instance_escape` declares how far the receiver travels: `ESC_BORROW` for the duration of the call, `ESC_BOUNDED` when stored into the receiver's own fields, `ESC_GLOBAL` when it may outlive the call, and `ESC_RETURN_ALIAS` when the accessor returns the receiver as the result. `promise_pure_function()` is a shorthand that clears all five flags and marks the summary computed.
 
 **Static properties as constants.** A read-only static property is the preferred way to expose a library constant: script code writes `Type.Name`, no setter exists, and no instance state is involved. A static setter receives the new value at argument `0`.
 
@@ -407,7 +410,7 @@ func Main() -> void
 - [IndexerSymbol Builder](/library-building/reference/indexer-symbol-builder): index parameters and indexer accessors.
 - [MethodSymbol Builder](/library-building/reference/method-symbol-builder): the same effect and escape setters on methods.
 - [FuncCallState](/library-building/reference/func-call-state): argument getters, return setters, and field views.
-- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `ESC_BORROW`, `ESC_BOUNDED`, and `ESC_GLOBAL`.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`, and `ESC_RETURN_ALIAS`.
 - [Fields and Properties](/syntax/object-oriented/fields-and-properties): the script-level property syntax, `Name -> Type { get; set; }`.
 
 ## Source

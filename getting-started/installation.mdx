@@ -128,8 +128,8 @@ On Windows, close any running `shard.exe` or LSP process first. Windows locks ru
 
 1. `shard --help` prints `ShardScript interpreter v0.7.0` and a usage line.
 2. `echo $SS_PATH` and `echo $SHARDSCRIPT` print the install directory on Linux; `$env:SS_PATH` and `$env:SHARDSCRIPT` do the same in PowerShell.
-3. `shard hello.shard` runs the program from [Hello World](/getting-started/hello-world) and prints `Hello, World!`.
-4. `shard --lint hello.shard` prints nothing and exits with code `0`.
+3. `shard run hello.shard` runs the program from [Hello World](/getting-started/hello-world) and prints `Hello, World!`.
+4. `shard check hello.shard` prints nothing and exits with code `0`.
 5. When the LSP server was installed, `$SHARDSCRIPT/lsp` contains its executable. On Windows, check `$env:SHARDSCRIPT\lsp`.
 
 To read the exit code of the last run, use `echo $?` in Bash or `echo $LASTEXITCODE` in PowerShell.
@@ -147,7 +147,8 @@ To read the exit code of the last run, use `echo $?` in Bash or `echo $LASTEXITC
 
 ## See also
 
-- [The shard CLI and Interactive Console](/getting-started/cli-and-repl): every flag, exit codes, and the interactive console.
+- [The shard CLI and Interactive Console](/getting-started/cli-and-repl): commands, flags, exit codes, and the interactive console.
+- [Projects and shard.toml](/getting-started/projects-and-manifests): project manifests, `shard init`, and metadata output.
 - [Hello World](/getting-started/hello-world): write and run a first program.
 - [Building from Source](/getting-started/building-from-source): build the interpreter and optional framework libraries yourself.
 - [Runtime Architecture](/getting-started/runtime-architecture): how the compiler, virtual machine, and event loop fit together.

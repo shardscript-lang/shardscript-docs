@@ -1,17 +1,17 @@
 ---
 title: Arrays
-description: "Fixed-size T[] arrays in ShardScript: literals, sized creation, indexing, Length, iteration, and how lazy ranges differ from arrays."
+description: "Fixed-size T[] arrays in ShardScript: literals, sized creation, indexing, length, iteration, and how lazy ranges differ from arrays."
 ---
 
 ## Summary
 
-An array is a fixed-size sequence of `T` addressed by a zero-based `int` index. An array has one member, the `Length` property, and `for item in array { }` iterates its elements. Arrays do not implement `IEnumerable<T>`. A range such as `1..5` is a separate lazy sequence, not an array.
+An array is a fixed-size sequence of `T` addressed by a zero-based `int` index. An array has one member, the `length` property, and `for item in array { }` iterates its elements. Arrays do not implement `IEnumerable<T>`. A range such as `1..5` is a separate lazy sequence, not an array.
 
 ## What this page covers
 
 | Case | What you will see |
 | --- | --- |
-| [Creating an array](#creating-an-array) | Literals, `Length`, indexing, and writes |
+| [Creating an array](#creating-an-array) | Literals, `length`, indexing, and writes |
 | [Sized creation](#sized-creation) | `new T[size]` zeroed elements for primitives and `new T?[size]` for reference elements |
 | [Struct and nested arrays](#struct-and-nested-arrays) | Reference elements and `T[][]` |
 | [Empty arrays](#empty-arrays) | `[]` with a target type, and zero-length `new T[0]` or `new T?[0]` |
@@ -21,7 +21,7 @@ An array is a fixed-size sequence of `T` addressed by a zero-based `int` index. 
 
 ## Creating an array
 
-A literal in brackets creates an array whose element type comes from the target type or from inference. `Length` is a property, not a method, and every read or write takes an `int` index.
+A literal in brackets creates an array whose element type comes from the target type or from inference. `length` is a property, not a method, and every read or write takes an `int` index.
 
 ```csharp
 using stdio;
@@ -30,7 +30,7 @@ func Main() -> void
 {
     numbers: int[] = [10, 20, 30];
 
-    println(numbers.Length);
+    println(numbers.length);
     println(numbers[0]);
     println(numbers[2]);
 
@@ -67,7 +67,7 @@ func Main() -> void
         values[i] = i * 10;
     }
 
-    println(values.Length);
+    println(values.length);
     println(values[3]);
 }
 ```
@@ -110,7 +110,7 @@ func Main() -> void
     }
 
     grid: int[][] = [[1, 2], [3, 4]];
-    println(grid.Length);
+    println(grid.length);
     println(grid[1][0]);
 }
 ```
@@ -137,13 +137,13 @@ struct Item
 func Main() -> void
 {
     empty: int[] = [];
-    println(empty.Length);
+    println(empty.length);
 
     zeroed: string?[] = new string?[0];
-    println(zeroed.Length);
+    println(zeroed.length);
 
     points: Item[] = [];
-    println(points.Length);
+    println(points.length);
 }
 ```
 
@@ -155,7 +155,7 @@ func Main() -> void
 
 ## Ranges are not arrays
 
-`1..5` and `1..&5` create a lazy sequence of `int`. It has no `Length`, it is not an `int[]`, and it is consumed with `for`. The exclusive form stops below the upper bound; the inclusive form (`..&`) includes it. A descending range such as `3..0` is empty because the sequence only advances while it is below the upper bound.
+`1..5` and `1..&5` create a lazy sequence of `int`. It has no `length`, it is not an `int[]`, and it is consumed with `for`. The exclusive form stops below the upper bound; the inclusive form (`..&`) includes it. A descending range such as `3..0` is empty because the sequence only advances while it is below the upper bound.
 
 ```csharp
 using stdio;
@@ -188,7 +188,7 @@ func Main() -> void
 empty
 ```
 
-Bracketing a range builds an array whose single element is that range, so `[1..5]` has `Length` 1 rather than 4. Use an inferred local and nested loops to consume it.
+Bracketing a range builds an array whose single element is that range, so `[1..5]` has `length` 1 rather than 4. Use an inferred local and nested loops to consume it.
 
 ```csharp
 using stdio;
@@ -196,7 +196,7 @@ using stdio;
 func Main() -> void
 {
     boxed := [1..5];
-    println(boxed.Length);
+    println(boxed.length);
 
     for range in boxed
     {
@@ -238,7 +238,7 @@ func Main() -> void
 10
 ```
 
-Every read and write checks `0 <= index < Length` against the `int` index, so a negative index is rejected as out of range. A failed check raises a runtime exception whose message is `IndexOutOfRangeException`.
+Every read and write checks `0 <= index < length` against the `int` index, so a negative index is rejected as out of range. A failed check raises `IndexOutOfRangeException` with the message `Index was outside the bounds of the array.`.
 
 Arrays are not assignable to `IEnumerable<T>`. The `for ... in` statement recognizes arrays directly. An array stays alive while a variable, field, or parameter still refers to it; a strong reference cycle between objects is not reclaimed and leaks, as described in [Garbage Collection](/syntax/resource-management/garbage-collection).
 
@@ -253,10 +253,10 @@ Arrays are not assignable to `IEnumerable<T>`. The `for ... in` statement recogn
 | `Cannot zero-initialize array of non-nullable reference element type 'Item'; declare the element type explicitly nullable as 'Item?'` | `new Item[size]` where `Item` is reference-shaped; use `new Item?[size]` |
 | `Cannot assign value of type 'RangeEnumerable' to variable 'a' of type 'int[]'` | assigning a range to an array variable |
 | `Range bound must be of type 'int', but got 'float'` | a range whose bound is not an `int` |
-| `Member 'Length' not found in type 'RangeEnumerable'` | reading `.Length` on a lazy range |
-| `No method named 'Length' exists in the current context` | writing `a.Length()` instead of `a.Length` |
-| `Nullable value may be 'null' here; check for 'null' or use '??'` | using `.Length` or an index on a `T[]?` without a null check |
-| `IndexOutOfRangeException` | runtime: an index below `0` or at least `Length` |
+| `Member 'length' not found in type 'RangeEnumerable'` | reading `.length` on a lazy range |
+| `No method named 'length' exists in the current context` | writing `a.length()` instead of `a.length` |
+| `Nullable value may be 'null' here; check for 'null' or use '??'` | using `.length` or an index on a `T[]?` without a null check |
+| `IndexOutOfRangeException` | runtime: an index below `0` or at least `length` |
 | `NullReferenceException` | runtime: an index or member access through a null array reference |
 | `critical error: allocation size overflow` | runtime: the requested element storage overflows the address space; the program aborts with exit code 3 |
 | `critical error: allocation payload exceeds the 4 GiB object limit` | runtime: the payload exceeds the 4 GiB object limit; the program aborts with exit code 3 |

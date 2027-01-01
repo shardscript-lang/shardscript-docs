@@ -108,9 +108,22 @@ The available options are:
 | `SHARD_ENABLE_AVX2` | boolean | `ON` | Adds `/arch:AVX2` to `Release` and `RelWithDebInfo` builds. MSVC and clang-cl only. |
 | `SHARD_ENABLE_LTO` | boolean | `ON` | ThinLTO through `lld` when the compiler is clang-cl; `/GL` plus `/LTCG` under plain MSVC. MSVC-style toolchains only. |
 | `SHARD_PGO_PROFILE` | file path | empty | Path to an LLVM `.profdata` used for `Release` builds with clang-cl. A relative path is resolved against the source directory, and configure fails if the file does not exist. |
-| `SHARD_BUILD_FRAMEWORK` | boolean | `OFF` | Builds every library under `ShardScript.Framework`. Leave it off when you only need the interpreter and core runtime. |
+| `SHARD_BUILD_FRAMEWORK` | boolean | `OFF` | Builds every library under `ShardScript.Framework`. Setting the environment variable `SHARD_BUILD_FRAMEWORK` to any value forces the option `ON` at configure time. |
+| `SHARD_BUILD_<LIB>` | boolean | `OFF` | Builds one framework library: `MATHLIB`, `COLLECTIONS`, `LINQ`, `STREAMS`, `FILESYSTEM`, `SOCKETS`, `HTTP`, `REFLECTION`, `STRINGS`, or `ENVIRONMENT`. `SHARD_BUILD_HTTP` also turns on `SHARD_BUILD_STREAMS`. |
+| `SHARD_BUILD_WASM` | boolean | `${EMSCRIPTEN}` | Builds the WebAssembly bridge target when using the Emscripten toolchain. The WebAssembly configuration skips the interpreter and framework libraries. |
 
-### 6. Find the artifacts
+### 6. Build for WebAssembly (optional)
+
+With the Emscripten toolchain installed, configure with `emcmake` and build the bridge target:
+
+```bash
+emcmake cmake -S . -B out/build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out/build/wasm --parallel
+```
+
+This produces `out/build/wasm/bin/shardscript.mjs` and its `.wasm` module. The bridge exports context, parse, analyze, emit, compile, run, diagnostics, and native-call registration functions for JavaScript hosts. See [WebAssembly Bridge](/library-building/reference/wasm-bridge) for the exported surface and `Module.onNativeCall` contract. The WebAssembly build does not build the `shard` interpreter or the framework libraries.
+
+### 7. Find the artifacts
 
 The interpreter and the core runtime library are written to `bin/` inside the build directory.
 
@@ -178,3 +191,4 @@ The `-l`/`--library` flag can be repeated and accepts a path to a single shared 
 - [Compiler Pipeline](/implementation-details/compiler-pipeline): the stages that turn source into a `VirtualProgramImage`.
 - [Virtual Machine](/implementation-details/virtual-machine): how the emitted bytecode is executed.
 - [Library Build Setup](/library-building/how-to/library-build-setup): building a native ShardScript library of your own against these artifacts.
+- [WebAssembly Bridge](/library-building/reference/wasm-bridge): the Emscripten module and its JavaScript callback bridge.

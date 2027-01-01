@@ -1,6 +1,6 @@
 ---
 title: Native Handles and Object Lifetime
-description: Wrapping OS resources in a script type — the nint handle field, one idempotent cleanup callback behind drop, Dispose and close, and keeping the receiver alive across async work.
+description: Wrapping OS resources in a script type — the nint handle field, one idempotent cleanup callback behind drop, dispose and close, and keeping the receiver alive across async work.
 ---
 
 A native library is usually the thing holding the file descriptor, the socket, the window, or
@@ -12,7 +12,7 @@ how it is released, and how the wrapper object itself stays alive long enough to
 Store the native pointer in an instance field of type `nint`. `nint` is a plain scalar, so
 the collector does not follow or free it: your library owns the pointer, allocates it and
 releases it. Release it from a single idempotent callback registered under three names,
-`drop` (the script-visible finalizer), `Dispose` (the deterministic path) and `close` (the
+`drop` (the script-visible finalizer), `dispose` (the deterministic path) and `close` (the
 idiomatic alias), all with `ESC_BORROW`. A `ScopedPin` protects a value only inside the
 current call; across an asynchronous continuation, hold the receiver in
 `Heaped<ObjectInstance>` instead.
@@ -62,9 +62,9 @@ payload: the collector does not scan it, and it will not keep that object alive.
 
 ### One callback, three names
 
-Register the same handler for `drop`, `Dispose` and `close`. The body must be idempotent,
+Register the same handler for `drop`, `dispose` and `close`. The body must be idempotent,
 because more than one of them can be reached for the same instance, such as a `defer` and an
-explicit `Dispose()` call, a `drop` after an explicit `close()`, or a re-entrant cleanup path:
+explicit `dispose()` call, a `drop` after an explicit `close()`, or a re-entrant cleanup path:
 
 ```cpp
 namespace
@@ -93,7 +93,7 @@ namespace
         FieldView handleField = state.field(HandleSlot);
         TimerHandle* timer = reinterpret_cast<TimerHandle*>(handleField.read_as<std::uintptr_t>());
 
-        // Idempotent: a second call from close, Dispose or drop finds an empty handle
+        // Idempotent: a second call from close, dispose or drop finds an empty handle
         // and returns without touching the already-freed pointer.
         if (timer == nullptr)
         {
@@ -127,7 +127,7 @@ StructSymbol* register_timer(CompilationContext& context, NamespaceSymbol* ns)
         .add_parameter(L"intervalMs", intType, ESC_BORROW)
         .set_callback(&timer_ctor);
 
-    for (std::wstring_view name : { L"drop", L"Dispose", L"close" })
+    for (std::wstring_view name : { L"drop", L"dispose", L"close" })
     {
         builder.add_method(name, voidType, LINK_INSTANCE, ACS_PUBLIC)
             .set_instance_escape(ESC_BORROW)
@@ -142,7 +142,7 @@ StructSymbol* register_timer(CompilationContext& context, NamespaceSymbol* ns)
 Three details in that snippet carry weight:
 
 - `implements(disposable)` records the contract only. The call target is resolved by matching
-  name and signature, so `Dispose` must be registered; an omitted member fails
+  name and signature, so `dispose` must be registered; an omitted member fails
   when script code calls it, not at registration.
 - `ESC_BORROW` on the receiver says the cleanup callback does not store its receiver
   anywhere. Nothing in the body escapes, so nothing stronger is warranted; leaving the
@@ -155,11 +155,11 @@ Three details in that snippet carry weight:
 | Name | Reached by | Runs |
 | --- | --- | --- |
 | `drop` | The engine, as the type's finalizer | At scope exit for a local, or when the runtime reclaims the instance. At most once per object |
-| `Dispose` | Script code: an explicit call, or a `defer` that falls back to `IDisposable` | When the caller says so |
+| `dispose` | Script code: an explicit call, or a `defer` that falls back to `IDisposable` | When the caller says so |
 | `close` | Script code, as the idiomatic alias | When the caller says so |
 
 On `defer x: T = expr;`, the compiler prefers `drop`, running it deterministically at scope
-exit, and falls back to `IDisposable::Dispose()`. So a `defer` on your wrapper is a
+exit, and falls back to `IDisposable::dispose()`. So a `defer` on your wrapper is a
 deterministic release either way, provided the callback is idempotent.
 
 <Warning>
@@ -206,7 +206,7 @@ TimerHandle* timer_handle_of(FuncCallState& state)
 }
 ```
 
-A cleared handle is a normal state, not an error: after `close`, `Dispose` or `drop`, the
+A cleared handle is a normal state, not an error: after `close`, `dispose` or `drop`, the
 field is 0 and every subsequent reader sees "no resource". Methods that require a live handle
 should raise a script-visible fault instead of dereferencing nullptr:
 
@@ -243,7 +243,7 @@ The compiler runs `drop` at that closing brace, so the handle is released determ
 ## Key ideas
 
 **One field, one callback, three names.** The field stores the pointer; `timer_close` is the
-only code that frees it; `drop`, `Dispose` and `close` are three entry points to the same
+only code that frees it; `drop`, `dispose` and `close` are three entry points to the same
 idempotent body with the same `ESC_BORROW` receiver contract.
 
 **`nint` carries no ownership information.** It is a scalar, and the runtime does not free
@@ -254,7 +254,7 @@ re-entrancy, double calls and any other reader of the handle, and makes "already
 state the rest of the class can check.
 
 **Deterministic release needs a deterministic name.** `drop` is a safety net with no
-schedule. `Dispose` (and `close`) are what script code calls when the timing matters, and
+schedule. `dispose` (and `close`) are what script code calls when the timing matters, and
 `defer` binds them to scope exit.
 
 **Count the receiver, not the handle.** The native pointer needs no counting: it is not a

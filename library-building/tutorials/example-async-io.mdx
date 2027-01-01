@@ -62,7 +62,7 @@ Include the umbrella header `<ShardScript.hpp>` first. It refuses to compile if 
 
 ### 2. Declare the metadata and the entry point
 
-`SHARDLIB_GETMETADATA` fills in the identity that the loader prints and matches dependencies against. `SHARDLIB_ENTRYPOINT` runs once per compilation with the registration context. The metadata block sets `Name`, `Description` and `Version`, and the entry point forwards to `register_example_io`.
+`SHARDLIB_GETMETADATA` fills in the identity that the loader prints and matches dependencies against. `SHARDLIB_ENTRYPOINT` runs once per compilation with the registration context. The metadata block sets `Name`, `Description`, `Version` and the required `CoreVersion` constraint, and the entry point forwards to `register_example_io`.
 
 ```cpp
 #include <ShardScript.hpp>
@@ -103,6 +103,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.exampleio";
     lib.Description = L"Asynchronous byte streams for ShardScript";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -174,7 +175,7 @@ void async_stream_ctor(FuncCallState& state)
 
     if (file == nullptr)
     {
-        state.throw_runtime(L"IOException: cannot open the requested file");
+        state.throw_runtime(L"cannot open the requested file");
         return;
     }
 
@@ -198,7 +199,7 @@ void async_stream_read_sync(FuncCallState& state)
 
     if (state.field(StreamSlot_IsClosed).as_boolean())
     {
-        state.throw_runtime(L"ObjectDisposedException: the stream is closed");
+        state.throw_object_disposed(L"the stream is closed");
         return;
     }
 
@@ -219,7 +220,7 @@ void async_stream_read_async(AsyncFuncCallState& state)
 {
     if (state.get_nint_argument(0) == 0)
     {
-        state.fail(L"ObjectDisposedException: the stream is closed");
+        state.fail(StandardTypes::ObjectDisposedException, L"the stream is closed");
         return;
     }
 
@@ -254,7 +255,7 @@ void stream_read_completed(uv_fs_t* request)
 
     if (read < 0)
     {
-        operation->Token.fail(L"IOException: the read failed");
+        operation->Token.fail(L"the read failed");
         operation->Collector->remove_root(operation->Buffer);
         delete operation;
         return;
@@ -277,7 +278,7 @@ void async_stream_read_deferred(AsyncFuncCallState& state)
 
     if (self.get_field(StreamSlot_IsClosed).as_boolean())
     {
-        state.fail(L"ObjectDisposedException: the stream is closed");
+        state.fail(StandardTypes::ObjectDisposedException, L"the stream is closed");
         return;
     }
 
@@ -313,7 +314,7 @@ void async_stream_read_deferred(AsyncFuncCallState& state)
 
     if (result < 0)
     {
-        operation->Token.fail(L"IOException: the read could not be scheduled");
+        operation->Token.fail(L"the read could not be scheduled");
         operation->Collector->remove_root(buffer);
         delete operation;
     }

@@ -105,7 +105,7 @@ that builds the `SyntaxTree`.
 | --- | --- | --- |
 | 1 | `DeclarationCollector` | Registers every declared type, function, field, parameter, and lambda into the `SymbolTable`. |
 | 2 | `TypeBinder` | Resolves type references, generic parameters, constraints, and interface bases to symbols. |
-| 3 | `ExpressionBinder` | Binds each expression to its symbol and type, and resolves overloads and member access. |
+| 3 | `ExpressionBinder` | Binds each expression to its symbol and type, and resolves overloads and member access. A concrete overload is preferred over a substituted generic overload; remaining ties are ambiguous. |
 | 4 | `ControlFlowAnalyzer` | Checks definite assignment, reachable returns, valid `break`/`continue` contexts, and effect summaries; reports effect diagnostics. |
 | 5 | `NullableFlowAnalyzer` | Tracks null state through locals, parameters, and member paths, and reports nullability diagnostics. |
 
@@ -147,9 +147,11 @@ Await on 'Fetch' may throw 'RuntimeException'
 ```
 
 An unknown callee (a delegate or an unresolved target) is reported as `Call may throw an exception`.
-The prefix `try` operator on a call marks the edge as try-wrapped, so the exception is inherited by the
-caller instead of being reported, and a `catch` clause whose filter type the thrown type is assignable
-to suppresses the report at that call site.
+The prefix `try` operator on an expression marks every call edge inside that expression as
+try-wrapped, so the exception is inherited by the caller instead of being reported. This covers
+constructor calls, member chains, nested calls, and `await`; `try await expr` and `await try expr`
+record the same edge. A `catch` clause whose filter type the thrown type is assignable to suppresses
+the report at that call site, and each catch binding is scoped to its own clause.
 
 Native libraries pre-populate these summaries through the `SymbolBuilder` setters, for example
 `set_may_throw()`, `set_throws_type(StructSymbol*)`, `set_mutates_instance()`,
@@ -162,20 +164,24 @@ Native libraries pre-populate these summaries through the `SymbolBuilder` setter
 1. **Interface vtable slots.** `reserve_interface_slot` assigns every virtual member of every
    interface a stable slot, which the emitter encodes and each type's `TypeShape` vtable resolves.
 2. **`SinkAnalyzer`.** Infers each method's retention summary. A `SinkSummary` says what a call site
-   may retain, which in turn allows values to be stack-placed.
+   may retain, which in turn allows values to be stack-placed. It also records returned aliases and
+   locals that receive them, so a call returning `this` or an argument does not make the caller treat
+   the value as a fresh owned object.
 3. **`PlacementAnalyzer`.** Computes a `PlacementVerdict` for each local and allocation site on the
-   monotone lattice: `Stack`, `ReturnSlot` (a return-buffer/NRVO case), or `Heap`. It also records the
-   lambda captures each closure box needs.
+   monotone lattice: `Stack`, `ReturnSlot` (a return-buffer/NRVO case), or `Heap`. It follows alias
+   edges from calls that return the receiver or an argument, so an alias local escapes to the heap
+   with its target. It also records the lambda captures each closure box needs.
 4. **`LayoutGenerator`.** Consumes the verdicts and produces one `FrameLayout` per analyzed body.
    This is the first step that forces lazy `TypeShape` size evaluation.
 
 ### Emission
 
 `ByteCodeEmitter` walks the tree again and writes bytecode per method into the `VirtualProgramImage`
-text section, registering string literals in the image's literal table. Generic methods are
-monomorphized: each `(open method, concrete type arguments)` pair gets its own emitted body. The
-emitter also picks the entry point: a method named `Main` with `LINK_STATIC` linkage, zero parameters,
-and no `async` modifier.
+text section, registering string literals in the image's literal table. Generic methods are emitted
+once. At a generic call site the emitter writes `LOAD_TYPEARGUMENT` entries for the bound type
+arguments; the frame receives those runtime type shapes, owner arguments first and method-level
+arguments after them. The emitter also picks the entry point: a method named `Main` with `LINK_STATIC`
+linkage, zero parameters, and no `async` modifier.
 
 ## Examples
 

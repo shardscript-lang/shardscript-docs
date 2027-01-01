@@ -74,14 +74,14 @@ using stdio;
 async func First() -> void
 {
     println("first: before");
-    await Task.Delay(20);
+    await Task.delay(20);
     println("first: after");
 }
 
 async func Second() -> void
 {
     println("second: before");
-    await Task.Delay(5);
+    await Task.delay(5);
     println("second: after");
 }
 
@@ -133,7 +133,7 @@ using stdio;
 
 async func Slow() -> void
 {
-    await Task.Delay(10);
+    await Task.delay(10);
     println("slow done");
 }
 
@@ -175,7 +175,7 @@ Read this page when you need to understand:
 For related topics:
 
 - the `async` modifier and return types, see [Async Functions](/syntax/async/async-functions);
-- `Task`, `Task<T>`, `Task.Delay`, `ContinueWith` and `TaskCompletionSource<T>`, see [Tasks](/syntax/async/tasks);
+- `Task`, `Task<T>`, `Task.delay`, `continue_with` and `TaskCompletionSource<T>`, see [Tasks](/syntax/async/tasks);
 - scheduling order and structured concurrency, see [Cooperative Multitasking](/syntax/async/cooperative-multitasking).
 
 Suspension does not introduce preemption, parallelism or cancellation. Managed code runs on one thread and yields only at `await`.
@@ -184,7 +184,7 @@ Suspension does not introduce preemption, parallelism or cancellation. Managed c
 
 - [Async Functions](/syntax/async/async-functions): the `async` modifier, unwrapped return types, and `await` in synchronous functions.
 - [Cooperative Multitasking](/syntax/async/cooperative-multitasking): the single thread, scheduling order, and structured-concurrency rules.
-- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.Delay`, `ContinueWith` and `TaskCompletionSource<T>`.
+- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.delay`, `continue_with` and `TaskCompletionSource<T>`.
 - [The Virtual Machine](/implementation-details/virtual-machine): how suspended functions are stored and resumed.
 - [The Event Loop](/implementation-details/event-loop): how timers and woken functions are scheduled.
 - [Deferred Execution](/syntax/control-flow/deferred-execution): `defer` and how it behaves across suspensions.

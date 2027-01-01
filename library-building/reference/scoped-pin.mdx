@@ -129,7 +129,7 @@ Construct the guard immediately after the value, before any call that can alloca
 | `GarbageCollector::allocate_string`, `intern_string` | The string object. |
 | `ArrayView::set_at` on a non-packed value slot | The element's cell, the first time the slot is filled. |
 | `state.try_invoke_method`, `DelegateRef::operator()`, `state.invoke_native` | Anything the callee does, including allocation. |
-| `EnumerableAdapter` steps | A managed `MoveNext` and `Current` call per element. |
+| `EnumerableAdapter` steps | A managed `move_next` and `current` call per element. |
 | Any store that drops the last reference to a `drop`-bearing object | The finalizer body, which may allocate. |
 
 Pin too late and the object is already exposed:

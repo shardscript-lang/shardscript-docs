@@ -5,7 +5,7 @@ description: "The language-level sequence model behind for-in: arrays, lazy rang
 
 ## Summary
 
-`for ident in expr { }` is the only iteration statement in ShardScript. An expression is iterable when it is an array, a lazy integer range, a type that implements `IEnumerable<T>`, or a type that provides `Count` and an integer indexer. The loop variable's type is inferred from the expression being iterated.
+`for ident in expr { }` is the only iteration statement in ShardScript. An expression is iterable when it is an array, a lazy integer range, a type that implements `IEnumerable<T>`, or a type that provides `count` and an integer indexer. The loop variable's type is inferred from the expression being iterated.
 
 ## What this page covers
 
@@ -14,7 +14,7 @@ description: "The language-level sequence model behind for-in: arrays, lazy rang
 | [Iterating arrays and ranges](#iterating-arrays-and-ranges) | The `for-in` header with arrays and integer ranges |
 | [Ranges](#ranges) | Half-open and inclusive bounds, and why a range is not an array |
 | [Implementing `IEnumerable<T>`](#implementing-ienumerablet) | A custom struct consumed by `for-in` |
-| [Satisfying the indexable contract](#satisfying-the-indexable-contract) | `Count` plus an indexer without an interface |
+| [Satisfying the indexable contract](#satisfying-the-indexable-contract) | `count` plus an indexer without an interface |
 | [How iteration picks a strategy](#how-iteration-picks-a-strategy) | The four shapes and the element type each one yields |
 | [Common errors](#common-errors) | Compile-time failures and their messages |
 
@@ -87,17 +87,17 @@ func Main() -> void
 empty
 ```
 
-A range is lazy: it has no `Length`, no indexer, and does not implement `IEnumerable<T>`. It exists to feed `for-in`. Bracketing a range builds an array whose single element is that range, so `[1..5]` has `Length` 1; see [Arrays](/syntax/fundamentals/arrays) for converting a range to storage.
+A range is lazy: it has no `length`, no indexer, and does not implement `IEnumerable<T>`. It exists to feed `for-in`. Bracketing a range builds an array whose single element is that range, so `[1..5]` has `length` 1; see [Arrays](/syntax/fundamentals/arrays) for converting a range to storage.
 
 ## Implementing `IEnumerable<T>`
 
-A struct participates in the enumerable path by listing `IEnumerable<E>` in its declaration and providing `GetEnumerator`, plus an enumerator type that implements `IEnumerator<E>`. The interface is predefined in the root namespace; the loop calls `GetEnumerator` once, then `MoveNext` and `Current` for each step.
+A struct participates in the enumerable path by listing `IEnumerable<E>` in its declaration and providing `get_enumerator`, plus an enumerator type that implements `IEnumerator<E>`. The interface is predefined in the root namespace; the loop calls `get_enumerator` once, then `move_next` and `current` for each step.
 
 | Member | Signature | Role |
 | --- | --- | --- |
-| `IEnumerable<T>.GetEnumerator` | `func GetEnumerator() -> IEnumerator<T>` | Produces the enumerator once, before the first iteration. |
-| `IEnumerator<T>.MoveNext` | `func MoveNext() -> bool` | Advances the cursor; returning `false` ends the loop. |
-| `IEnumerator<T>.Current` | `Current -> T` (getter) | Reads the element at the current cursor position. |
+| `IEnumerable<T>.get_enumerator` | `func get_enumerator() -> IEnumerator<T>` | Produces the enumerator once, before the first iteration. |
+| `IEnumerator<T>.move_next` | `func move_next() -> bool` | Advances the cursor; returning `false` ends the loop. |
+| `IEnumerator<T>.current` | `current -> T` (getter) | Reads the element at the current cursor position. |
 
 ```csharp
 using stdio;
@@ -113,7 +113,7 @@ struct Counter : IEnumerable<int>
         this.To = to;
     }
 
-    public func GetEnumerator() -> IEnumerator<int>
+    public func get_enumerator() -> IEnumerator<int>
     {
         enumerator: CounterEnumerator = new CounterEnumerator();
         enumerator.Index = this.From - 1;
@@ -127,13 +127,13 @@ struct CounterEnumerator : IEnumerator<int>
     public Index: int;
     public To: int;
 
-    public func MoveNext() -> bool
+    public func move_next() -> bool
     {
         this.Index = this.Index + 1;
         return this.Index < this.To;
     }
 
-    public Current -> int
+    public current -> int
     {
         get
         {
@@ -172,11 +172,11 @@ func Main() -> void
 6
 ```
 
-The enumerable path is nominal: the type must list `IEnumerable<E>` among its base types. Merely having `GetEnumerator`, `MoveNext`, and `Current` is not enough. When the range expression is an `IEnumerable<int>` parameter, the loop dispatches through the interface on each call.
+The enumerable path is nominal: the type must list `IEnumerable<E>` among its base types. Merely having `get_enumerator`, `move_next`, and `current` is not enough. When the range expression is an `IEnumerable<int>` parameter, the loop dispatches through the interface on each call.
 
 ## Satisfying the indexable contract
 
-The indexable path is structural: a type does not have to declare `IIndexable<T>`. It qualifies when it exposes a property named exactly `Count` returning `int` and an indexer with one `int` parameter. The indexer's name is not part of the contract; only its parameter list and return type matter.
+The indexable path is structural: a type does not have to declare `IIndexable<T>`. It qualifies when it exposes a property named exactly `count` returning `int` and an indexer with one `int` parameter. The indexer's name is not part of the contract; only its parameter list and return type matter.
 
 ```csharp
 using stdio;
@@ -190,11 +190,11 @@ struct Trio
         this.Values = [first, second, third];
     }
 
-    public Count -> int
+    public count -> int
     {
         get
         {
-            return this.Values.Length;
+            return this.Values.length;
         }
     }
 
@@ -224,7 +224,7 @@ func Main() -> void
 30
 ```
 
-The loop keeps an integer index from `0` up to `Count - 1` and reads each element through the indexer. A type with `Length` instead of `Count`, or with an indexer taking two parameters, does not satisfy the contract and falls through to the non-iterable error.
+The loop keeps an integer index from `0` up to `count - 1` and reads each element through the indexer. A type with `length` instead of `count`, or with an indexer taking two parameters, does not satisfy the contract and falls through to the non-iterable error.
 
 ## How iteration picks a strategy
 
@@ -232,12 +232,12 @@ The range expression is matched against four shapes in a fixed order. The elemen
 
 | Range kind | Accepted type | Element type | Iteration |
 | --- | --- | --- | --- |
-| Array | `T[]` | `T` | Reads elements by index from `0` to `Length - 1`. |
+| Array | `T[]` | `T` | Reads elements by index from `0` to `length - 1`. |
 | Range | `a..b` or `a..&b` | `int` | Advances a private cursor from `lower` while it stays below (or at) the upper bound. |
-| Enumerable | A type that lists `IEnumerable<E>` | `E` | Calls `GetEnumerator` once, then `MoveNext` and `Current`. |
-| Indexable | `Count -> int` plus a one-`int` indexer | The indexer's return type | Compares an index against `Count` and reads through the indexer. |
+| Enumerable | A type that lists `IEnumerable<E>` | `E` | Calls `get_enumerator` once, then `move_next` and `current`. |
+| Indexable | `count -> int` plus a one-`int` indexer | The indexer's return type | Compares an index against `count` and reads through the indexer. |
 
-Arrays do not implement `IEnumerable<T>`. An array has exactly one member, `Length`, and iterates because the statement recognizes arrays directly. This is why an array can be iterated but cannot be assigned to an `IEnumerable<T>` variable.
+Arrays do not implement `IEnumerable<T>`. An array has exactly one member, `length`, and iterates because the statement recognizes arrays directly. This is why an array can be iterated but cannot be assigned to an `IEnumerable<T>` variable.
 
 ## Common errors
 
@@ -246,17 +246,17 @@ Arrays do not implement `IEnumerable<T>`. An array has exactly one member, `Leng
 | `Cannot iterate over value of type 'int'; expected an array, range, 'IEnumerable', or indexable collection` | a range expression matching none of the four shapes |
 | `Range bound must be of type 'int', but got 'float'` | `1.5..3` |
 | `Cannot assign value of type 'RangeEnumerable' to variable 'a' of type 'int[]'` | assigning a range to an array variable |
-| `Member 'Length' not found in type 'RangeEnumerable'` | reading `.Length` on a lazy range |
+| `Member 'length' not found in type 'RangeEnumerable'` | reading `.length` on a lazy range |
 | `Expected identifier after 'for'` | writing `for (x in items)` |
-| `Type 'Bad' does not implement member 'GetEnumerator' of interface 'IEnumerable'` | declaring `IEnumerable<E>` without `GetEnumerator` |
-| `Type 'X' does not implement member 'MoveNext' of interface 'IEnumerator'` | an enumerator type missing `MoveNext` or `Current` |
-| `IndexOutOfRangeException` | runtime: direct indexing outside `[0, Length)` or `[0, Count)` |
+| `Type 'Bad' does not implement member 'get_enumerator' of interface 'IEnumerable'` | declaring `IEnumerable<E>` without `get_enumerator` |
+| `Type 'X' does not implement member 'move_next' of interface 'IEnumerator'` | an enumerator type missing `move_next` or `current` |
+| `IndexOutOfRangeException` | runtime: direct indexing outside `[0, length)` or `[0, count)` |
 
 ## See also
 
-- [Arrays](/syntax/fundamentals/arrays): the fixed-size `T[]` sequence and its `Length` property.
+- [Arrays](/syntax/fundamentals/arrays): the fixed-size `T[]` sequence and its `length` property.
 - [Loops](/syntax/control-flow/loops): `while`, `until`, `break`, `continue`, and the `for-in` statement.
 - [Interfaces](/syntax/object-oriented/interfaces): declaring and implementing interface contracts.
-- [Fields and Properties](/syntax/object-oriented/fields-and-properties): declaring the `Count` property a structural sequence needs.
+- [Fields and Properties](/syntax/object-oriented/fields-and-properties): declaring the `count` property a structural sequence needs.
 - [Generics](/syntax/object-oriented/generics): generic type parameters such as `IEnumerable<T>`.
 - [Structs](/syntax/object-oriented/structs): the only user-defined type that can implement interfaces.

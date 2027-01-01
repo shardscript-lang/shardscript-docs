@@ -1,47 +1,63 @@
 ---
 title: Flat C ABI
-description: "Reference for the generated flat C API in ShardScript v0.7.0: the ShardScriptLibrary.h library header, the complete ShardScriptExtern.h and ShardScriptExtern.hpp surfaces, their naming and lowering rules, and the capigen generator and capiparity gate that keep them in step with the C++ headers."
+description: "Reference for the generated flat C API in ShardScript v0.7.0: the unified ShardScriptExtern.h header, its default library surface and SHARD_INCLUDE_NON_LIBRARY embedder surface, shared Definitions.h definitions, naming and lowering rules, and the capigen generator and capiparity gate."
 ---
 
 ## Summary
 
-The flat C ABI is a generated, exception-shielded C surface over the entire public C++ API. A library written in C (or in Rust, Zig, or C3, through the same headers) includes `<ShardScriptLibrary.h>`, exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`, and registers its types with the same `SymbolBuilder` calls a C++ library makes. The headers are produced from the C++ declarations by `tools/capi` (`capigen`) and checked for coverage by `capiparity.toml`.
+The flat C ABI is a generated, exception-shielded C surface over the entire public C++ API; it exposes the native-library surface by default and the rest of the API when `SHARD_INCLUDE_NON_LIBRARY` is defined. A library written in C (or in Rust, Zig, or C3, through the same header) includes `<ShardScriptExtern.h>`, exports `ShardLib_GetMetadata` and `ShardLib_EntryPoint`, and registers its types with the same `SymbolBuilder` calls a C++ library makes. The header is produced from the C++ declarations by `tools/capi` (`capigen`) and checked for coverage by `capiparity.toml`. The shared definitions it includes live in the hand-maintained C header `<shard/Definitions.h>`.
 
 ## Syntax
 
 ```c
-#include <ShardScriptLibrary.h>
+#include <ShardScriptExtern.h>
 ```
 
-```cpp
-#include <ShardScriptExtern.hpp>
+```c
+// Expose the full embedder API in addition to the native-library surface.
+#define SHARD_INCLUDE_NON_LIBRARY
+#include <ShardScriptExtern.h>
 ```
 
-Include exactly one of the C-dialect headers, `<ShardScriptLibrary.h>` or `<ShardScriptExtern.h>`, per translation unit. Both declare the same typedefs and enumerations, so including both redefines them.
+There is one flat header for both C and C++; the older per-dialect headers `<ShardScriptLibrary.h>` and `<ShardScriptExtern.hpp>` no longer exist. By default, `<ShardScriptExtern.h>` exposes the native-library surface and the metadata and entry-point macros. Define `SHARD_INCLUDE_NON_LIBRARY` before the include to add the embedder API: lexical, parsing, compilation, virtual machine, application domain, and diagnostic conveniences.
 
-| Header | Dialect | Contents |
-| --- | --- | --- |
-| `<ShardScriptLibrary.h>` | C | The library-facing subset: status codes, projected enums, opaque handle typedefs, callback typedefs, `SymbolBuilder`, `FuncCallState` and `AsyncFuncCallState`, `shard_lib_metadata_t`, `shard_lib_dependency_info_t`, the `SHARDLIB_GETMETADATA` / `SHARDLIB_ENTRYPOINT` macros, and the value-cleanup functions. Includes only `<stdbool.h>`, `<stddef.h>`, `<stdint.h>`, `<wchar.h>`. |
-| `<ShardScriptExtern.h>` | C | The complete surface: one entry point per public C++ entity. Same declarations as the library header plus everything the library header filters out, and no entry-point macros. |
-| `<ShardScriptExtern.hpp>` | C++ | The C++-dialect spelling of the same surface. Includes `<ShardScript.hpp>` and types handle typedefs as real C++ pointers (for example `shard::ObjectInstance*`), so it is for C++ translation units only. |
+`<ShardScriptExtern.h>` includes the hand-maintained `<shard/Definitions.h>`, which supplies the shared C definitions:
 
-Link visibility comes from `SHARD_API`, defined by each header:
+| Header | Contents |
+| --- | --- |
+| `<ShardScriptExtern.h>` | The generated flat ABI: status codes, projected enums, opaque handle typedefs, callback typedefs, `SymbolBuilder`, `FuncCallState`, `AsyncFuncCallState`, metadata structs and macros, value-cleanup functions, version queries, and the native-library surface. With `SHARD_INCLUDE_NON_LIBRARY`, also declares entry points for the remaining public C++ entities. |
+| `<shard/Definitions.h>` | Shared C definitions included by `<ShardScriptExtern.h>`: `SHARD_API`, `SHARD_FORCE_INLINE`, `SHARD_NOINLINE`, stringification, version pack and extraction macros, version constants, primitive typedefs (`shard_void_t` through `shard_string_t`), metadata structs (`shard_lib_metadata_t`, `shard_lib_dependency_info_t`), and the exported-symbol name macros. Includes only `<stdbool.h>`, `<stddef.h>`, `<stdint.h>`, `<wchar.h>`. |
+| `<shard/Definitions.hpp>` | C++ wrapper over `<shard/Definitions.h>`. Adds `LibraryHandle` and the C++ declarations `shard::get_corelib_version()` and `shard::get_corelib_version_string()`. |
+
+Link visibility comes from `SHARD_API`, defined in `<shard/Definitions.h>`:
 
 ```c
 #if defined(SHARDSCRIPT_STATIC)
     #define SHARD_API
-#elif defined(_WIN32) || defined(__CYGWIN__)
+#elif defined(_WIN32) || defined(_MSC_VER) || defined(__MINGW32__) || defined(__MINGW64__) || defined(__CYGWIN__)
     #ifdef SHARD_API_EXPORT
         #define SHARD_API __declspec(dllexport)
     #else
         #define SHARD_API __declspec(dllimport)
     #endif
-#elif defined(__GNUC__)
+#elif defined(__GNUC__) || defined(__clang__)
     #define SHARD_API __attribute__((visibility("default")))
 #else
     #define SHARD_API
 #endif
 ```
+
+The version macros and queries in `<shard/Definitions.h>` and `<ShardScriptExtern.h>` report the corelib version:
+
+| API | Meaning |
+| --- | --- |
+| `SHARD_VERSION_PACK(release, major, minor)` | Packs three 16-bit components into an `int64_t`: release in bits 32..47, major in bits 16..31, minor in bits 0..15. |
+| `SHARD_VERSION_RELEASE(packed)`, `SHARD_VERSION_MAJOR(packed)`, `SHARD_VERSION_MINOR(packed)` | Extracts a component from a packed version. |
+| `SHARDSCRIPT_VERSION_RELEASE`, `SHARDSCRIPT_VERSION_MAJOR`, `SHARDSCRIPT_VERSION_MINOR` | Compile-time component constants for the installed headers (`0`, `7`, `0`). |
+| `SHARDSCRIPT_VERSION_PACKED` | Packed compile-time corelib version (`0.7.0`). |
+| `SHARDSCRIPT_VERSION`, `SHARDSCRIPT_WVERSION` | String forms `"0.7.0"` and `L"0.7.0"`. |
+| `shard_get_corelib_version()`, `shard_get_corelib_version_string()` | C entry points that return the running corelib version as a packed `int64_t` or a wide string. |
+| `shard::get_corelib_version()`, `shard::get_corelib_version_string()` | C++ equivalents declared in `<shard/Definitions.hpp>`. |
 
 The generator is built and run outside the ShardScript build; it needs an LLVM/Clang development install (Clang headers and static libraries), not just `libclang`:
 
@@ -53,10 +69,12 @@ cmake --build tools/capi/build
 ```
 
 ```bash
-capigen ShardScript/include/ShardScriptExtern.hpp -- \
+capigen ShardScript/include/ShardScriptExtern.h -- \
   -x c++ -std=c++20 \
   -I ShardScript/include \
-  -DSHARD_API_EXPORT
+  -DSHARD_API_EXPORT \
+  -DSHARD_EXTERN_TYPED_HANDLES \
+  -DSHARD_INCLUDE_NON_LIBRARY
 ```
 
 | `capigen` option | Meaning |
@@ -115,7 +133,7 @@ Naming is derived mechanically from the C++ declaration:
 | Overloaded `set_callback(FuncHandler)` / `set_callback(AsyncFuncHandler)` | `shard_SymbolBuilder_MethodSymbol_set_callback_sync` / `..._set_callback_async` |
 | Destructor | `<prefix>_<Type>_destroy` |
 
-The callback typedefs and the type-argument resolver belong to the library header:
+The callback typedefs and the type-argument resolver belong to the default native-library surface:
 
 ```c
 typedef void (*shard_func_handler_t)(shard_FuncCallState_t);
@@ -123,7 +141,7 @@ typedef void (*shard_async_func_handler_t)(shard_AsyncFuncCallState_t);
 typedef shard_StructSymbol_t (*shard_TypeArgumentResolver_t)(shard_TypeParameterSymbol_t);
 ```
 
-Library metadata and the entry points are declared as layout-identical C mirrors of `shard::ShardLibDependencyInfo` and `shard::ShardLibMetadata`:
+Library metadata and the entry points are declared as layout-identical C mirrors of `shard::ShardLibDependencyInfo` and `shard::ShardLibMetadata`. `shard::ShardLibMetadata` is a type alias for `shard_lib_metadata_t`, which lives in `<shard/Definitions.h>`:
 
 ```c
 typedef struct shard_lib_dependency_info
@@ -137,6 +155,7 @@ typedef struct shard_lib_metadata
     const wchar_t* Name;
     const wchar_t* Description;
     const wchar_t* Version;
+    const wchar_t* CoreVersion;
     const shard_lib_dependency_info_t* Dependencies;
     size_t DependenciesLength;
 } shard_lib_metadata_t;
@@ -149,7 +168,7 @@ typedef struct shard_lib_metadata
     #define SHARDLIB_EXTERN_C
 #endif
 
-#if defined(_WIN32) || defined(__CYGWIN__)
+#if defined(_WIN32) || defined(__MINGW32__) || defined(__MINGW64__) || defined(__CYGWIN__)
     #define SHARDLIB_EXPORT __declspec(dllexport)
 #elif defined(__GNUC__) || defined(__clang__)
     #define SHARDLIB_EXPORT __attribute__((visibility("default")))
@@ -157,16 +176,18 @@ typedef struct shard_lib_metadata
     #define SHARDLIB_EXPORT
 #endif
 
-#define SHARDLIB_GETMETADATA(lib) SHARDLIB_EXTERN_C SHARDLIB_EXPORT void \
-    ShardLib_GetMetadata(shard_lib_metadata_t* lib)
+#ifndef SHARD_EXTERN_TYPED_HANDLES
+#define SHARDLIB_GETMETADATA(metadata) SHARDLIB_EXTERN_C SHARDLIB_EXPORT void \
+    ShardLib_GetMetadata(shard_lib_metadata_t* metadata)
 
 #define SHARDLIB_ENTRYPOINT(context) SHARDLIB_EXTERN_C SHARDLIB_EXPORT void \
     ShardLib_EntryPoint(shard_CompilationContext_t context)
+#endif
 ```
 
-`SHARDLIB_EXTERN_C` expands to `extern "C"` only under `__cplusplus` and to nothing in C. `SHARDLIB_EXPORT` is `__declspec(dllexport)` on Windows and `__attribute__((visibility("default")))` under GCC or Clang.
+`SHARDLIB_EXTERN_C` expands to `extern "C"` only under `__cplusplus` and to nothing in C. `SHARDLIB_EXPORT` is `__declspec(dllexport)` on Windows and `__attribute__((visibility("default")))` under GCC or Clang. `SHARD_EXTERN_TYPED_HANDLES` is an internal corelib build flag that maps handle typedefs to typed C++ pointers; consumer builds leave it undefined.
 
-The C macros take a pointer; the C++ macros in `<shard/LibraryMetadata.hpp>` take a reference (`shard::ShardLibMetadata&`, `shard::CompilationContext&`). A reference parameter and a pointer parameter are the same call once compiled, so the shipped symbol is identical either way.
+The C macros in `<ShardScriptExtern.h>` take a pointer; the C++ macros in `<shard/LibraryMetadata.hpp>` take a reference (`shard::ShardLibMetadata&`, `shard::CompilationContext&`). A reference parameter and a pointer parameter are the same call once compiled, so the shipped symbol is identical either way. `CoreVersion` is required for every library and is validated against the running corelib before entry points run.
 
 ## Returns
 
@@ -219,13 +240,13 @@ This replaced an earlier Python/libclang pair in which an unknown type silently 
 | `threshold` | `100.0` | Required coverage percentage of the API surface. |
 | `format` | `"table"` | Report layout. |
 | `api_header_prefix` | `["D:/repos/shardscript-lang/ShardScript/ShardScript/include"]` | Header path prefixes that count as the target API. |
-| `flat_api_header` | `.../ShardScript/include/ShardScriptExtern.hpp` | The flat header being measured. |
-| `input` | `.../ShardScript/include/ShardScriptExtern.hpp` | The translation unit handed to the compiler. |
-| `compile_flags` | `-x c++ -std=c++20`, include paths for `libuv`, `mimalloc`, `string-intern`, `-DSHARD_API_EXPORT` | Arguments needed to parse the header. |
+| `flat_api_header` | `.../ShardScript/include/ShardScriptExtern.h` | The flat header being measured. |
+| `input` | `.../ShardScript/include/ShardScriptExtern.h` | The translation unit handed to the compiler. |
+| `compile_flags` | `-x c++ -std=c++20`, include paths for `libuv`, `mimalloc`, `string-intern`, `-DSHARD_API_EXPORT -DSHARD_EXTERN_TYPED_HANDLES -DSHARD_INCLUDE_NON_LIBRARY` | Arguments needed to parse the header. |
 
-**Generated files are checked in.** `ShardScript/include/ShardScriptLibrary.h`, `ShardScript/include/ShardScriptExtern.h`, and `ShardScript/include/ShardScriptExtern.hpp` sit next to the C++ headers, and the implementation (`ShardScript/src/ShardScriptExtern.cpp`) is an ordinary source file picked up by the `src/*.cpp` glob. Regenerating means rebuilding `capigen` and re-emitting; the build itself only compiles the result.
+**Generated files are checked in.** `ShardScript/include/ShardScriptExtern.h` sits next to the C++ headers, and the implementation (`ShardScript/src/ShardScriptExtern.cpp`) is an ordinary source file picked up by the `src/*.cpp` glob. Regenerating means rebuilding `capigen` and re-emitting; the build itself only compiles the result. The shared definitions header `ShardScript/include/shard/Definitions.h` and its C++ wrapper `Definitions.hpp` are maintained by hand.
 
-**Hand-written exceptions.** A small block at the end of `ShardScriptExtern.hpp`, labelled "Embedder conveniences", holds entry points that wrap a C++ shape with no C spelling and are declared outside the generated region so they survive regeneration: `shard_DiagnosticsContext_get_diagnostic_at`, `shard_VirtualMachine_get_unhandled_message_w`, and `shard_CompilationContext_add_libraries_w`. The value-cleanup functions (`shard_free_string`, `shard_free_wstring`, `shard_dispose_*`) are likewise part of the stable surface.
+**Hand-written exceptions.** A small block at the end of `ShardScriptExtern.h`, labelled "Embedder conveniences" and gated by `SHARD_INCLUDE_NON_LIBRARY`, holds entry points that wrap a C++ shape with no C spelling and are declared outside the generated region so they survive regeneration: `shard_DiagnosticsContext_get_diagnostic_at`, `shard_VirtualMachine_get_unhandled_message_w`, and `shard_CompilationContext_add_libraries_w`. The value-cleanup functions (`shard_free_string`, `shard_free_wstring`, `shard_dispose_*`) and the corelib version queries (`shard_get_corelib_version`, `shard_get_corelib_version_string`) are likewise part of the stable surface.
 
 **What the C surface does not include.** The flat API projects types and functions, not the language. A C library still has to register every symbol with `SymbolBuilder`, declare its `EscapeContract`s, and implement handlers against `shard_FuncCallState_t`; the rules for those are the same as for C++ and are documented under the other Reference pages. Because the nested `SymbolBuilder<T>` handle typedefs are opaque, a C caller reaches a builder through `shard_SymbolBuilder_<Type>_SymbolBuilder_create_*`, chains the returned handle through further calls, takes the finished symbol with `_get_symbol`, and releases the wrapper with `shard_SymbolBuilder_<Type>_SymbolBuilder_destroy`. Destroying the wrapper does not destroy the symbol, which belongs to the symbol table.
 
@@ -241,7 +262,7 @@ This replaced an earlier Python/libclang pair in which an unknown type silently 
 ### A C library: metadata, entry point, registration
 
 ```c
-#include <ShardScriptLibrary.h>
+#include <ShardScriptExtern.h>
 
 enum CounterSlot
 {
@@ -321,6 +342,7 @@ SHARDLIB_GETMETADATA(lib)
     lib->Name = L"shard.counter";
     lib->Description = L"Counter type for ShardScript";
     lib->Version = L"1.0.0";
+    lib->CoreVersion = L"^0.7.0";
     lib->Dependencies = NULL;
     lib->DependenciesLength = 0;
 }
@@ -376,10 +398,12 @@ cmake --build tools/capi/build
 
 # classify the API header and print the JSON model of the surface
 tools/capi/build/capigen --emit=spec \
-  ShardScript/include/ShardScriptExtern.hpp -- \
+  ShardScript/include/ShardScriptExtern.h -- \
   -x c++ -std=c++20 \
   -I ShardScript/include \
-  -DSHARD_API_EXPORT
+  -DSHARD_API_EXPORT \
+  -DSHARD_EXTERN_TYPED_HANDLES \
+  -DSHARD_INCLUDE_NON_LIBRARY
 ```
 
 ## See also
@@ -393,9 +417,9 @@ tools/capi/build/capigen --emit=spec \
 
 ## Source
 
-- [`ShardScript/include/ShardScriptLibrary.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptLibrary.h): C-dialect library surface and entry-point macros.
-- [`ShardScript/include/ShardScriptExtern.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.h): complete C-dialect flat API declarations.
-- [`ShardScript/include/ShardScriptExtern.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.hpp): C++-dialect flat API declarations.
+- [`ShardScript/include/ShardScriptExtern.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.h): unified flat C ABI header, entry-point macros, and version queries.
+- [`ShardScript/include/shard/Definitions.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/Definitions.h): shared C definitions, version macros, primitive typedefs, and metadata structs.
+- [`ShardScript/include/shard/Definitions.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/Definitions.hpp): C++ wrapper with `get_corelib_version` and `get_corelib_version_string`.
 - [`ShardScript/src/ShardScriptExtern.cpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/src/ShardScriptExtern.cpp): generated entry-point implementations and value cleanup.
 - [`tools/capi/main.cpp`](https://github.com/shardscript-lang/ShardScript/blob/main/tools/capi/main.cpp) and [`tools/capi/CMakeLists.txt`](https://github.com/shardscript-lang/ShardScript/blob/main/tools/capi/CMakeLists.txt): the `capigen` generator.
 - [`capiparity.toml`](https://github.com/shardscript-lang/ShardScript/blob/main/capiparity.toml): parity-gate configuration.

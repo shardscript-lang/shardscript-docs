@@ -1,11 +1,11 @@
 ---
 title: Generic Types
-description: "Generic structs, interfaces, delegates, and functions in ShardScript v0.7.0: type parameters, instantiation, inference, nullable generics, and compile-time specialization."
+description: "Generic structs, interfaces, delegates, and functions in ShardScript v0.7.0: type parameters, instantiation, inference, nullable generics, and runtime type arguments."
 ---
 
 ## Summary
 
-A generic declaration introduces one or more type parameters (placeholders such as `T`) that the declaration uses in place of a concrete type. ShardScript lets `struct`, `interface`, `delegate`, and `func` declarations be generic. Type parameters are substituted with the type arguments supplied at each use site, and each distinct instantiation is compiled as its own concrete type. The concrete type is a `struct`.
+A generic declaration introduces one or more type parameters (placeholders such as `T`) that the declaration uses in place of a concrete type. ShardScript lets `struct`, `interface`, `delegate`, and `func` declarations be generic. Type parameters are substituted with the type arguments supplied at each use site, and each distinct constructed type such as `Box<int>` is a concrete `struct` with its own layout. Generic functions and methods are emitted once and receive their type arguments at run time.
 
 ## Syntax
 
@@ -58,20 +58,19 @@ A generic function or method returns the type produced by substituting its type 
 - **Type parameter not found.** A `where` clause that names an identifier which is not a declared type parameter of the same declaration is rejected.
 - **Inference failure.** If a call cannot determine every type parameter from its value arguments, you must supply the type arguments explicitly.
 - **Inconsistent inference.** A single type parameter must resolve to one type. Passing an `int` for one parameter of type `T` and a `string` for another fails because `T` cannot be both.
-- **Generic instantiation limit exceeded.** Recursively expanding generic types (for example, a generic type that instantiates itself with a growing argument) eventually report `generic instantiation limit exceeded`. ShardScript caps the number of instantiations at 256.
 - **Lambdas using type-parameter typed signatures or captures.** A lambda whose parameter or return types, or whose captured variables, still mention an unresolved type parameter inside a generic context is unsupported and is rejected with `lambdas using type-parameter typed signatures or captures`.
 - **Capturing instance members.** A lambda that captures `this` or an instance member is rejected with `capturing instance members`.
 - **Generic operators.** Operators cannot declare type parameters (`Operators cannot declare generic type parameters`).
 
 ## Remarks
 
-**Compile-time specialization.** Each distinct instantiation used by the program is a separate concrete type: a `Box<int>` and a `Box<string>` each have their own fields and their own methods, with the type parameter fully substituted. Recursive instantiations that would not terminate are rejected by a compile-time limit rather than failing at run time.
+**Concrete types and runtime type arguments.** Each distinct constructed type used by the program is a separate concrete type: a `Box<int>` and a `Box<string>` each have their own layout and type shape, with the type parameter substituted in fields and signatures. Generic functions and methods are not monomorphized into separate bodies; they are emitted once and receive their type arguments as runtime type shapes on the call frame. Generics remain fully statically typed: type parameters are resolved, constraints are checked, and member access is validated at compile time.
 
 **Open declarations versus instantiations.** Within the body of a generic declaration, a value of type `T` is of unresolved (open) type. Member lookup on such a value only resolves through a `where` clause constraint; see [Generic Constraints](/syntax/object-oriented/generic-constraints). Once the declaration is instantiated, the type is concrete and ordinary member access applies.
 
 **Generic interfaces.** An interface may declare type parameters, and member contracts may use them. A struct implements a generic interface by naming a construction in its base list, for example `struct Counter : IProducer<int>`. Calls through the interface behave the same as for any other interface.
 
-**Nullable generics.** A type parameter may be used inside a nullable type. Declaring `public Item: T?` makes the field nullable for every instantiation, and `Box<int?>` is a valid instantiation whose field is `int?`. Nullable generics follow the ordinary rules of [nullability](/syntax/fundamentals/nullability): `??`, lifted operators, and flow-sensitive narrowing all apply. A parameter of type `T?` accepts `null` or `null`, so a generic function such as `func Or<T>(value: T?, fallback: T) -> T` can fall back with `value ?? fallback`.
+**Nullable generics.** A type parameter may be used inside a nullable type. Declaring `public Item: T?` makes the field nullable for every instantiation, and `Box<int?>` is a valid instantiation whose field is `int?`. Nullable generics follow the ordinary rules of [nullability](/syntax/fundamentals/nullability): `??`, lifted operators, and flow-sensitive narrowing all apply. A parameter of type `T?` accepts `null` or a value of type `T`, so a generic function such as `func Or<T>(value: T?, fallback: T) -> T` can fall back with `value ?? fallback`.
 
 **Capture restriction.** A lambda written inside a generic declaration may not have a signature or captures that mention a type parameter, and it may not capture instance members. Use a concrete (non-generic) helper or pass values as explicit arguments instead.
 
@@ -235,13 +234,13 @@ delegate Transform<T, U>(value: T) -> U;
 
 func Apply<T, U>(source: T, transform: Transform<T, U>) -> U
 {
-    return transform(source);
+    return try transform(source);
 }
 
 func Main() -> void
 {
     twice: Transform<int, int> = |value| => value * 2;
-    println(Apply<int, int>(21, twice));
+    println(try Apply<int, int>(21, twice));
 }
 ```
 

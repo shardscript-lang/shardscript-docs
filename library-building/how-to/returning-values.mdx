@@ -192,7 +192,7 @@ static void log_message(FuncCallState& state)
 
 **8. Raise faults through the call state.**
 
-Throw nothing across the ABI boundary. `state.throw_runtime(...)`, `throw_argument_null(...)`, and `throw_argument_out_of_range(...)` build a `RuntimeException` on the frame, and the `return;` that follows is what ends the handler.
+Throw nothing across the ABI boundary. `state.throw_runtime(...)` and the typed helpers such as `throw_argument_null(...)`, `throw_argument_out_of_range(...)`, and `throw_object_disposed(...)` build the matching exception struct on the frame, and the `return;` that follows is what ends the handler.
 
 ```cpp
 if (count < 0)
@@ -202,7 +202,7 @@ if (count < 0)
 }
 ```
 
-A method that can fault this way should be registered with `.set_may_throw()`. Without it the call-site throw analysis will not force script callers to wrap the call in `try <expr>`, and the fault surfaces only at runtime. For custom `IThrowable` structs, build the instance and pass it to `state.propagate(exception)`.
+A method that can fault this way should be registered with `.set_may_throw()`. Without it the call-site throw analysis will not force script callers to wrap the call in `try <expr>`, and the fault surfaces only at runtime. For library-defined `IThrowable` structs, call `state.throw_exception(type, message)` or build an instance and pass it to `state.propagate(exception)`.
 
 ## Verification
 
@@ -346,6 +346,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.returns";
     lib.Description = L"Demonstrates native return values.";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -422,11 +423,11 @@ func Main() -> void
     missing: int? = returns.try_parse_digits("shard");
     println(missing);
 
-    widget: returns.Widget = returns.make_widget(42);
+    widget: Widget = returns.make_widget(42);
     println(widget.value);
 
     numbers: int[] = try returns.make_stepped_array(5);
-    println(numbers.Length);
+    println(numbers.length);
     println(numbers[3]);
 
     returns.log("done");

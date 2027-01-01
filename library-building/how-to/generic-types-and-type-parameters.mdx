@@ -19,14 +19,14 @@ Register a generic `Container<T>` struct from C++, give it a field, a constructo
 
 ### 1. Understand what "generic" means across the boundary
 
-A native library registers a generic type once, as a definition with one or more type parameters. It does not register a handler for each construction, and there is no per-frame type-argument array to read.
+A native library registers a generic type once, as a definition with one or more type parameters. It does not register a handler for each construction. Generic calls carry runtime type arguments on the call frame, and an instance's concrete shape carries the type arguments of its construction.
 
 - `Container<int>` is a *type shape*: the same `StructSymbol` definition plus a concrete argument list.
 - The method registered on `Container` is a single `void (*)(FuncCallState&)`. The virtual machine calls it for every construction, with the receiver as argument `0`.
 - The handler learns its argument types from the receiver's concrete shape, not from a registration-time template.
 
 <Info>
-The compiler does not instantiate natives per generic. It emits no monomorphized native entry point and no type-argument array on the frame; the shape of the instance you were handed is the only source of truth.
+The compiler does not emit a monomorphized native entry point per construction. A generic call binds its type arguments as runtime shapes on the frame: `state.get_type_arguments()` and `state.get_type_argument_shape(index)` read them (owner arguments first, then method-level arguments for a direct call). For an instance on a generic type, `get_concrete_shape()` also carries the construction, and both views agree.
 </Info>
 
 ### 2. Register the definition and its type parameter
@@ -195,6 +195,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.genericdemo";
     lib.Description = L"Generic container demo";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 ```
 
@@ -210,7 +211,7 @@ public static func Main() -> void
 {
     box: Container<int> = new Container<int>(42);
     println(box.Value);
-    println(box.Repeat(3).Length);
+    println(box.Repeat(3).length);
 
     copy: Container<int> = box.Clone();
     println(copy.Value);
@@ -243,7 +244,7 @@ hello
 
 Three checks separate a correct registration from a plausible one:
 
-1. `box.Repeat(3).Length` is `3`. If the array came back with a different length, the `count` parameter was read from the wrong argument index.
+1. `box.Repeat(3).length` is `3`. If the array came back with a different length, the `count` parameter was read from the wrong argument index.
 2. `copy.Value` is `42` even though `Clone` allocated a fresh object. If it is `0`, the clone was allocated against the definition instead of the receiver's shape.
 3. The `Container<string>` call prints `hello`. If it faults or prints `0`, a handler assumed `int` instead of reading the argument from the shape.
 
@@ -265,6 +266,6 @@ Three checks separate a correct registration from a plausible one:
 - [Inter-Library Dependencies](/library-building/how-to/inter-library-dependencies): using a type that another library registered.
 - [Working with Arrays](/library-building/how-to/working-with-arrays): `allocate_array`, `ArrayView`, and element writes.
 - [Array and Field Views](/library-building/reference/array-and-field-views): the view types used while filling containers.
-- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `ESC_BORROW`, `ESC_BOUNDED`, and `ESC_GLOBAL`.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`, and `ESC_RETURN_ALIAS`.
 - [Scoped Pin](/library-building/reference/scoped-pin): keeping native-held values alive across allocations.
 - [Generic Constraints](/syntax/object-oriented/generic-constraints): the script-side `where` clauses that restrict an argument.

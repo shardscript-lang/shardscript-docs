@@ -26,6 +26,7 @@ public:
     SymbolBuilder<IndexatorSymbol>(SymbolTable& table, std::wstring_view name, StructSymbol* type, SymbolLinking linking, SymbolAccesibility access, SyntaxSymbol* parent);
 
     SymbolBuilder<IndexatorSymbol>& add_parameter(std::wstring_view name, StructSymbol* type, EscapeContract escapeContract = EscapeContract::GLOBAL);
+    SymbolBuilder<IndexatorSymbol>& set_instance_escape(EscapeContract escapeContract);
     SymbolBuilder<AccessorSymbol> add_getter(SymbolAccesibility access = ACS_PUBLIC);
     SymbolBuilder<AccessorSymbol> add_setter(SymbolAccesibility access = ACS_PUBLIC);
 };
@@ -79,7 +80,7 @@ Accessor builders expose these methods.
 | `set_mutates_static` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mutatesStatic` effect flag. |
 | `set_mutates_arguments` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `mutatesArguments` effect flag. |
 | `set_has_unknown_side_effects` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Sets the `hasUnknownSideEffects` effect flag. |
-| `set_instance_escape` | `escapeContract` | `SymbolBuilder<AccessorSymbol>&` | Declares how far the receiver escapes: `ESC_BORROW`, `ESC_BOUNDED`, or `ESC_GLOBAL`. |
+| `set_instance_escape` | `escapeContract` | `SymbolBuilder<AccessorSymbol>&` | Declares how far the receiver escapes: `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`, or `ESC_RETURN_ALIAS`. |
 | `promise_pure_function` | `value = true` | `SymbolBuilder<AccessorSymbol>&` | Clears all five effect flags and marks the effects as computed; pass `false` to set every flag instead. |
 
 ## Returns
@@ -132,7 +133,7 @@ Bounds checking is the callback's responsibility. Report an invalid index with `
 
 **Faults.** Use `state.throw_argument_out_of_range(...)`, `state.throw_argument_null(...)`, or `state.throw_runtime(...)` and return immediately; the exception propagates through the script call site. For a custom `IThrowable` struct, build the instance and call `state.propagate(instance)`.
 
-**Effects and escape contracts.** All five effect flags start as `false`. Declare what the callback does through `set_may_throw`, `set_mutates_instance`, `set_mutates_static`, `set_mutates_arguments`, and `set_has_unknown_side_effects`; `set_throws_type` also marks the accessor as throwing and records the type. `set_instance_escape` declares how far the receiver travels: `ESC_BORROW` for the duration of the call, `ESC_BOUNDED` when stored in the receiver's own fields, `ESC_GLOBAL` when it may outlive the call. Nothing infers these for a native handler, so the declarations are what script call sites are checked against; `promise_pure_function()` clears all five flags.
+**Effects and escape contracts.** All five effect flags start as `false`. Declare what the callback does through `set_may_throw`, `set_mutates_instance`, `set_mutates_static`, `set_mutates_arguments`, and `set_has_unknown_side_effects`; `set_throws_type` also marks the accessor as throwing and records the type. `set_instance_escape` declares how far the receiver travels: `ESC_BORROW` for the duration of the call, `ESC_BOUNDED` when stored in the receiver's own fields, `ESC_GLOBAL` when it may outlive the call, and `ESC_RETURN_ALIAS` when the accessor returns the receiver as the result. Nothing infers these for a native handler, so the declarations are what script call sites are checked against; `promise_pure_function()` clears all five flags.
 
 **Indexers on interfaces.** Declare the contract with `add_indexator`, add the index parameters, create the accessors, and mark each accessor virtual:
 

@@ -5,9 +5,9 @@ description: The two exported symbols every native ShardScript library provides,
 
 ## Summary
 
-`SHARDLIB_GETMETADATA` and `SHARDLIB_ENTRYPOINT` are the only two symbols a native ShardScript library exports. The first fills a `ShardLibMetadata` record with the library's name and version, plus the dependencies it declares. The second receives a `CompilationContext&` and registers the library's namespaces, structs, interfaces, enums, delegates, and members into the compilation's symbol table.
+`SHARDLIB_GETMETADATA` and `SHARDLIB_ENTRYPOINT` are the only two symbols a native ShardScript library exports. The first fills a `ShardLibMetadata` record with the library's name, version, required `CoreVersion` constraint, and the dependencies it declares. The second receives a `CompilationContext&` and registers the library's namespaces, structs, interfaces, enums, delegates, and members into the compilation's symbol table.
 
-In C++ both macros are defined in `<shard/LibraryMetadata.hpp>`, which is included by the umbrella header `<ShardScript.hpp>`. The flat C ABI header `<ShardScriptLibrary.h>` declares a C-dialect pair with the same exported names and ABI.
+In C++ both macros are defined in `<shard/LibraryMetadata.hpp>`, which is included by the umbrella header `<ShardScript.hpp>`. The flat C ABI header `<ShardScriptExtern.h>` declares a C-dialect pair with the same exported names and ABI; its shared definitions live in `<shard/Definitions.h>`. The older per-dialect headers `<ShardScriptLibrary.h>` and `<ShardScriptExtern.hpp>` no longer exist.
 
 ## Syntax
 
@@ -30,10 +30,10 @@ SHARDLIB_ENTRYPOINT(context)
 | --- | --- | --- |
 | `SHARDLIB_GETMETADATA(lib)` | `<shard/LibraryMetadata.hpp>` | `extern "C"` exported `void ShardLib_GetMetadata(shard::ShardLibMetadata& lib)` |
 | `SHARDLIB_ENTRYPOINT(context)` | `<shard/LibraryMetadata.hpp>` | `extern "C"` exported `void ShardLib_EntryPoint(shard::CompilationContext& context)` |
-| `SHARDLIB_GETMETADATA` | `<ShardScriptLibrary.h>` | `extern "C"` exported `void ShardLib_GetMetadata(shard_lib_metadata_t* lib)` (bare, object-like macro) |
-| `SHARDLIB_ENTRYPOINT` | `<ShardScriptLibrary.h>` | `extern "C"` exported `void ShardLib_EntryPoint(shard_CompilationContext_t context)` (bare, object-like macro) |
+| `SHARDLIB_GETMETADATA` | `<ShardScriptExtern.h>` | `extern "C"` exported `void ShardLib_GetMetadata(shard_lib_metadata_t* lib)` |
+| `SHARDLIB_ENTRYPOINT` | `<ShardScriptExtern.h>` | `extern "C"` exported `void ShardLib_EntryPoint(shard_CompilationContext_t context)` |
 
-The C++ macros are function-like: the parameter names the reference the expanded function receives. The C header defines `SHARDLIB_GETMETADATA` and `SHARDLIB_ENTRYPOINT` as object-like macros without arguments, with the same exported symbol names and calling convention, so the loader cannot tell which language the library was written in.
+The C++ macros take a reference, while the C macros in `<ShardScriptExtern.h>` take a pointer (`shard_lib_metadata_t*`) and a handle (`shard_CompilationContext_t`). Both expand to the same exported symbol names and calling convention, so the loader cannot tell which language the library was written in. Include `<ShardScriptExtern.h>` from C or FFI bindings; C++ translation units normally include `<ShardScript.hpp>`.
 
 ## Parameters / Arguments
 
@@ -44,6 +44,7 @@ The C++ macros are function-like: the parameter names the reference the expanded
 | `Name` | `shard_string_t` (`const wchar_t*`) | Library identity used to match dependency declarations. Left null, the loader displays the module under its file path and the library cannot satisfy any dependency. |
 | `Description` | `shard_string_t` (`const wchar_t*`) | Human-readable summary. Informational only; empty strings are normalised to an empty string. |
 | `Version` | `shard_string_t` (`const wchar_t*`) | Semantic version of the library, for example `L"1.0.0"`. An empty version is compared as `0.0.0`. |
+| `CoreVersion` | `shard_string_t` (`const wchar_t*`) | Required version constraint on the ShardScript corelib, for example `L"^0.7.0"`. `L"*"` accepts any corelib version. An empty or null value fails validation. |
 | `Dependencies` | `const ShardLibDependencyInfo*` | Pointer to the first element of a dependency array, or null for no dependencies. |
 | `DependenciesLength` | `std::size_t` | Number of entries in `Dependencies`. Ignored when `Dependencies` is null. |
 
@@ -69,7 +70,12 @@ The C++ macros are function-like: the parameter names the reference the expanded
 
 ## Exceptions / Errors
 
-- **Missing `ShardLib_GetMetadata`**: The metadata pass returns `false`, `CompilationContext::add_libraries` reports a diagnostic warning `Not a ShardScript library: '<path>'`, and the module is skipped. This is a warning, not a runtime error, and other libraries in the same batch still load. A module that fails to load, or whose metadata function throws, takes the same skip path.
+- **Missing `ShardLib_GetMetadata`**: The metadata pass returns `false`, `CompilationContext::add_libraries` reports a diagnostic warning `Not a ShardScript library: '<path>'`, and the module is skipped. This is a warning, not a runtime error, and other libraries in the same batch still load. A module that fails to load, or whose metadata function throws, takes the same skip path. A direct `CompilationContext::add_lib` call throws `std::runtime_error` with `library "<path>" does not export ShardLib_GetMetadata`.
+- **Missing or invalid `CoreVersion`**: Every candidate library must declare a `CoreVersion` constraint that the running corelib satisfies. The loader validates all candidate libraries before resolving dependencies. Failures are reported as diagnostics and no entry point in the batch runs:
+  - `Library '<name>@<version>' is missing required CoreVersion constraint`
+  - `Library '<name>@<version>' has invalid CoreVersion constraint '<expr>'`
+  - `Library '<name>@<version>' requires ShardScript corelib '<expr>', but current corelib version is '<version>'`
+  A direct `CompilationContext::add_lib` call validates the same constraint and throws `std::runtime_error` with the matching message.
 - **Missing `ShardLib_EntryPoint`**: `CompilationContext::add_lib` throws `std::runtime_error` with the message `library "<path>" does not export ShardLib_EntryPoint`.
 - **Unresolved dependency**: Dependency resolution reports a diagnostic error and returns `false`, and `add_libraries` returns without invoking any entry point in the batch. The diagnostic text depends on the failure:
   - `Library '<name>@<version>' depends on '<dep>' which was not found`
@@ -88,7 +94,13 @@ The C++ macros are function-like: the parameter names the reference the expanded
 
 **Dependency matching and load order.** The loader builds a name-to-libraries multimap, so several versions of the same library can coexist. For each declared dependency it evaluates `VersionExpression`, keeps candidates that parse and satisfy it, and picks the highest satisfying version. It then topologically sorts the resolved graph and calls entry points in that order. Identical `(Name, Version)` pairs are only loaded once.
 
-**Version expression rules.** Supported constraint operators are `*`, `^` (compatible), `~` (approximately), `>=`, `>`, `<=`, `<`, `=`, and a bare version. Every version needs all three numeric components (`MAJOR.MINOR.PATCH`, optional `-prerelease`); two-part spellings such as `~1.2` fail to parse. Multiple constraints in one expression are separated by whitespace or a comma and are combined with AND semantics, for example `>=1.0.0 <2.0.0`. There must be no space between an operator and its version. Build metadata (`+...`) is rejected, and prerelease tags are ignored during version comparison.
+**Version expression rules.** `lib.Version`, dependency `VersionExpression`, and `CoreVersion` use the semantic-version parser rather than string comparison.
+
+A version is `MAJOR.MINOR` (patch defaults to `0`) or `MAJOR.MINOR.PATCH`, followed by an optional `-prerelease` suffix and optional `+build` metadata. A prerelease suffix participates in SemVer precedence: a prerelease ranks below the same numeric core, numeric prerelease identifiers rank below alphanumeric ones, and numeric identifiers compare by numeric value. Build metadata is accepted during parsing and ignored by comparison and equality.
+
+A constraint expression supports these operators: `^` (compatible), `~` (approximately), `>=`, `>`, `<=`, `<`, `=`, and a bare version. Whitespace between an operator and its version is allowed. Multiple constraints in one group are separated by whitespace or commas and are ANDed, for example `>=1.0.0 <2.0.0`. Two vertical bars (`||`) separate alternative groups that are ORed, for example `^0.6.0 || ^0.7.0`. The wildcard `*` is accepted for `CoreVersion` and as an empty or explicit dependency expression; it accepts any corelib or library version. `^` permits changes that do not modify the leftmost non-zero component, and `~` permits patch-level changes.
+
+`CoreVersion` is required: an empty or null constraint is rejected, and a constraint that the running corelib (`0.7.0`) does not satisfy stops loading.
 
 **Metadata name versus script namespace.** `lib.Name` is the library's identity for dependency resolution. The script-visible namespace is a separate `NamespaceSymbol` created inside the entry point, for example `SymbolBuilder<NamespaceSymbol>(context, L"minmath")` or `table.get_root_namespace()->lookup_or_create(...)`. The two names can differ; pick one policy per library.
 
@@ -96,7 +108,7 @@ The C++ macros are function-like: the parameter names the reference the expanded
 
 **Header guard.** `<ShardScript.hpp>` must not be preceded by `<Windows.h>`; the umbrella header emits `#error Never include Windows.h before ShardScript.hpp`. Include `<ShardScript.hpp>` first, or isolate Windows headers in a translation unit that does not include ShardScript headers.
 
-**Header choice.** In C++, `<ShardScript.hpp>` includes `<shard/LibraryMetadata.hpp>`, so the macros need no extra include. A translation unit can include `<shard/LibraryMetadata.hpp>` directly when it only needs the metadata record and macro definitions. In C or another language building against the flat C ABI, include `<ShardScriptLibrary.h>` instead.
+**Header choice.** In C++, `<ShardScript.hpp>` includes `<shard/LibraryMetadata.hpp>`, so the macros need no extra include. A translation unit can include `<shard/LibraryMetadata.hpp>` directly when it only needs the metadata record and macro definitions. In C or another language building against the flat C ABI, include `<ShardScriptExtern.h>` instead; it exposes the native-library surface by default and includes `<shard/Definitions.h>` for the shared version macros, primitive typedefs, and metadata record.
 
 ## Examples
 
@@ -118,6 +130,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.minmath";
     lib.Description = L"Minimal arithmetic helpers for ShardScript";
     lib.Version = L"0.1.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -162,6 +175,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.kinematics_ext";
     lib.Description = L"Extension helpers that build on shard.kinematics";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 
     lib.Dependencies = dependencies;
     lib.DependenciesLength = sizeof(dependencies) / sizeof(dependencies[0]);
@@ -201,4 +215,5 @@ On the command line, the `shard` interpreter loads every shared library under it
 
 - [`ShardScript/include/shard/LibraryMetadata.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/LibraryMetadata.hpp): metadata record types and the `SHARDLIB_GETMETADATA` / `SHARDLIB_ENTRYPOINT` macros.
 - [`ShardScript/src/CompilationContext.cpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/src/CompilationContext.cpp): metadata pass, dependency resolution, and entry-point invocation.
-- [`ShardScript/include/ShardScriptLibrary.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptLibrary.h): C-dialect metadata mirror and entry-point macros.
+- [`ShardScript/include/ShardScriptExtern.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/ShardScriptExtern.h): C ABI surface and the function-like `SHARDLIB_GETMETADATA` / `SHARDLIB_ENTRYPOINT` macros.
+- [`ShardScript/include/shard/Definitions.h`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/Definitions.h): shared C definitions, primitive typedefs, version pack/extract macros, and the metadata structs.

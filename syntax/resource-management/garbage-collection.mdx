@@ -32,7 +32,7 @@ Reference-shaped values (struct instances, arrays, strings, delegates, boxed gen
 | Moment | What you observe |
 | --- | --- |
 | you store a reference into a field or array element | the previous target loses a reference |
-| you rebind a local | the old object is released; its `drop` runs if it declares one |
+| you rebind a local that owns its value | the old object is released; its `drop` runs if it declares one. Rebinding an alias local does not finalize the shared object |
 | the last reference to an object goes away | the object becomes reclaimable, its `drop` runs once, and its memory is released |
 | a reference remains: a local, field, array element, captured value, suspended task, or static field | the object stays alive |
 | a cycle of strong references becomes unreachable | neither object becomes reclaimable; both stay alive |
@@ -67,7 +67,7 @@ All three behave identically; the choice only affects when memory is used. See [
 
 **`weak` is the fix.** A `weak` field observes its target without keeping it alive. A cycle that closes through a weak link is no longer a strong cycle, so the objects are reclaimed normally and the weak field is cleared to `null`. Declare the field nullable: `weak Target: Child?`.
 
-**`drop` is a finalizer, and it runs once.** `drop` takes no parameters and has no return type: `drop { ... }` or `drop => expr;`. A value held by a local runs it when its scope ends or its local is rebound; an object held only by other objects runs it when it is reclaimed, before its memory is reused. The runtime guarantees at-most-once execution.
+**`drop` is a finalizer, and it runs once.** `drop` takes no parameters and has no return type: `drop { ... }` or `drop => expr;`. A value owned by a local runs it when its scope ends or its local is rebound; a local that only holds an alias does not finalize the shared object when rebound; an object held only by other objects runs it when it is reclaimed, before its memory is reused. The runtime guarantees at-most-once execution.
 
 **Reclamation is prompt but not immediate.** Most values are released on the spot when their last reference goes away. A freshly created object or one a running function still names waits for the next check. Do not depend on exact release timing for ordinary memory; instrument with `--stats` or `--gc-stress` when memory behaviour matters.
 

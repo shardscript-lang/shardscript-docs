@@ -1,11 +1,11 @@
 ---
 title: Tasks
-description: The Task and Task-of-T handles, Task.Delay, ContinueWith, TaskCompletionSource, and Action in the ShardScript v0.7.0 root namespace.
+description: The Task and Task-of-T handles, Task.delay, continue_with, TaskCompletionSource, and Action in the ShardScript v0.7.0 root namespace.
 ---
 
 ## Summary
 
-`Task` and `Task<T>` are the root-namespace handles for asynchronous work. `Task` stands for an operation that produces no value, `Task<T>` for one that produces a `T`. A caller obtains one by calling an `async func`, by `Task.Delay`, by `ContinueWith`, or from a `TaskCompletionSource<T>`.
+`Task` and `Task<T>` are the root-namespace handles for asynchronous work. `Task` stands for an operation that produces no value, `Task<T>` for one that produces a `T`. A caller obtains one by calling an `async func`, by `Task.delay`, by `continue_with`, or from a `TaskCompletionSource<T>`.
 
 `Task` and `Task<T>` live in the root namespace, so no `using` directive is needed.
 
@@ -13,8 +13,8 @@ description: The Task and Task-of-T handles, Task.Delay, ContinueWith, TaskCompl
 
 ```text
 task              := 'Task'  | 'Task' '<' type '>'
-Task.Delay        := 'Task' '.' 'Delay' '(' milliseconds: int ')' '->' 'Task'
-ContinueWith      := task '.' 'ContinueWith' '(' continuation: Action ')' '->' task
+Task.delay        := 'Task' '.' 'delay' '(' milliseconds: int ')' '->' 'Task'
+continue_with      := task '.' 'continue_with' '(' continuation: Action ')' '->' task
 TaskCompletionSource := 'new' 'TaskCompletionSource' '<' type '>' '(' ')'
 ```
 
@@ -29,28 +29,28 @@ TaskCompletionSource := 'new' 'TaskCompletionSource' '<' type '>' '(' ')'
 
 | Member | Receiver | Signature | Returns |
 | --- | --- | --- | --- |
-| `Delay` | `Task` (static) | `Delay(milliseconds: int)` | `Task` |
-| `ContinueWith` | `Task` | `ContinueWith(continuation: Action)` | `Task` |
-| `ContinueWith` | `Task<T>` | `ContinueWith(continuation: Action)` | `Task<T>` |
-| `SetResult` | `TaskCompletionSource<T>` | `SetResult(result: T)` | `void` |
-| `SetException` | `TaskCompletionSource<T>` | `SetException(exception: IThrowable)` | `void` |
+| `delay` | `Task` (static) | `delay(milliseconds: int)` | `Task` |
+| `continue_with` | `Task` | `continue_with(continuation: Action)` | `Task` |
+| `continue_with` | `Task<T>` | `continue_with(continuation: Action)` | `Task<T>` |
+| `set_result` | `TaskCompletionSource<T>` | `set_result(result: T)` | `void` |
+| `set_exception` | `TaskCompletionSource<T>` | `set_exception(exception: IThrowable)` | `void` |
 | `task` | `TaskCompletionSource<T>` | `task` (getter only) | `Task<T>` |
 
-`TaskCompletionSource<T>` also has a public parameterless constructor, used as `new TaskCompletionSource<T>()`. Script code does not construct `Task` or `Task<T>` directly: a task is produced by an async call, `Task.Delay`, `ContinueWith`, or the `task` property of a completion source.
+`TaskCompletionSource<T>` also has a public parameterless constructor, used as `new TaskCompletionSource<T>()`. Script code does not construct `Task` or `Task<T>` directly: a task is produced by an async call, `Task.delay`, `continue_with`, or the `task` property of a completion source.
 
 ## Parameters / Arguments
 
-- `Task.Delay(milliseconds: int)`: the delay in milliseconds. `Task.Delay(0)` yields to the loop without waiting.
-- `ContinueWith(continuation: Action)`: the `Action` runs once the source task settles. The receiver is the task the continuation observes.
-- `SetResult(result: T)`: the value that awaiting the produced `Task<T>` will return.
-- `SetException(exception: IThrowable)`: the fault that awaiting the produced `Task<T>` will raise. The argument is any `IThrowable`, including `RuntimeException`.
+- `Task.delay(milliseconds: int)`: the delay in milliseconds. `Task.delay(0)` yields to the loop without waiting.
+- `continue_with(continuation: Action)`: the `Action` runs once the source task settles. The receiver is the task the continuation observes.
+- `set_result(result: T)`: the value that awaiting the produced `Task<T>` will return.
+- `set_exception(exception: IThrowable)`: the fault that awaiting the produced `Task<T>` will raise. The argument is any `IThrowable`, including `RuntimeException`.
 
 ## Returns
 
-- `Task.Delay(ms)` returns a fresh `Task` that completes when the timer fires.
-- `ContinueWith` returns a new task, not the source: a `Task` for a `Task` receiver, and a `Task<T>` for a `Task<T>` receiver.
-- `SetResult` / `SetException` return `void`; they settle the source, they do not return a task.
-- The `task` property returns the `Task<T>` that the completion source drives. Reading it before and after `SetResult` yields the same handle.
+- `Task.delay(ms)` returns a fresh `Task` that completes when the timer fires.
+- `continue_with` returns a new task, not the source: a `Task` for a `Task` receiver, and a `Task<T>` for a `Task<T>` receiver.
+- `set_result` / `set_exception` return `void`; they settle the source, they do not return a task.
+- The `task` property returns the `Task<T>` that the completion source drives. Reading it before and after `set_result` yields the same handle.
 
 Calling an async function returns its task to the caller: `async func Foo() -> int` gives callers a `Task<int>`, `async func Bar() -> void` gives them a `Task`. See [Async Functions](/syntax/async/async-functions).
 
@@ -58,9 +58,9 @@ Calling an async function returns its task to the caller: `async func Foo() -> i
 
 - **Faulted await**: awaiting a task that faulted raises the exception it stored, not a wrapper.
 - **Unobserved fault**: a faulted task that no live function observes is rethrown when the function that started it returns.
-- **Deadlock**: awaiting a task that cannot settle raises `deadlock: awaited task never completed`.
-- **Non-task receiver**: `ContinueWith` on a value that is not a task raises `ContinueWith target is not a Task`.
-- **Late settle**: `SetResult` and `SetException` on a source that already settled are ignored; they do not fault.
+- **Deadlock**: awaiting a task that cannot settle raises `RuntimeException` with the message `deadlock: awaited task never completed`.
+- **Non-task receiver**: `continue_with` on a value that is not a task raises `InvalidOperationException` with the message `ContinueWith target is not a Task`.
+- **Late settle**: `set_result` and `set_exception` on a source that already settled are ignored; they do not fault.
 - **No cancellation**: there is no cancellation token, so no await fails for being cancelled.
 
 ## Remarks
@@ -85,9 +85,9 @@ There is no member to poll these states; observe the task by awaiting it, or by 
 
 Awaiting a task marks it observed: if it faulted, the exception surfaces at the `await`.
 
-### ContinueWith
+### continue_with
 
-`ContinueWith` attaches an `Action` to the source task and immediately returns a new task. When the source settles, the continuation runs and the returned task then settles as well:
+`continue_with` attaches an `Action` to the source task and immediately returns a new task. When the source settles, the continuation runs and the returned task then settles as well:
 
 - If the source produced a result, the continuation's task carries the same result.
 - If the source faulted, the continuation's task carries the same exception.
@@ -113,7 +113,7 @@ using stdio;
 func Main() -> void
 {
     source: TaskCompletionSource<int> = new TaskCompletionSource<int>();
-    source.SetResult(42);
+    source.set_result(42);
     println(await source.task);
 }
 ```
@@ -135,12 +135,12 @@ async func Produce() -> int
 func Main() -> void
 {
     task: Task<int> = Produce();
-    chained: Task<int> = task.ContinueWith(| | => println(3));
+    chained: Task<int> = task.continue_with(| | => println(3));
     println(await chained);
 }
 ```
 
-The continuation runs first; the chained task then carries the source's result. `Produce` returns immediately, so the source task is already settled when `ContinueWith` is called, and the continuation runs at once.
+The continuation runs first; the chained task then carries the source's result. `Produce` returns immediately, so the source task is already settled when `continue_with` is called, and the continuation runs at once.
 
 ```text
 3
@@ -154,8 +154,8 @@ using stdio;
 
 func Main() -> void
 {
-    task: Task = Task.Delay(1);
-    chained: Task = task.ContinueWith(| | => println(4));
+    task: Task = Task.delay(1);
+    chained: Task = task.continue_with(| | => println(4));
     await chained;
     println(5);
 }
@@ -183,8 +183,8 @@ func Main() -> void
     first: Task = WaitFor(source, 1);
     second: Task = WaitFor(source, 2);
 
-    await Task.Delay(10);
-    source.SetResult(10);
+    await Task.delay(10);
+    source.set_result(10);
 
     await first;
     await second;

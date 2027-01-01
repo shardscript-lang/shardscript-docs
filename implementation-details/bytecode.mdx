@@ -63,17 +63,17 @@ reserves one 16-byte `ObjectHeader`. Returning opcodes differ:
 
 ## Exceptions / Errors
 
-Opcodes that can raise at run time build a `RuntimeException` whose `message` names the fault. The
-messages the VM raises include:
+Opcodes that can raise at run time build the matching built-in exception struct. The type and
+default message the VM raises include:
 
-| Condition | Message on the raised `RuntimeException` |
-| --- | --- |
-| Dereferencing a null instance | `NullReferenceException` |
-| Integer division or modulo by zero | `DivideByZeroException` |
-| Checked integer arithmetic overflow | `OverflowException` |
-| Array index out of range | `IndexOutOfRangeException` |
-| Failed `CAST` | `InvalidCastException` |
-| `ASSERT_NONNULL` on a null value, including a flow-narrowed nullable read | `InvalidOperationException: nullable value is null` |
+| Condition | Exception type | Default message |
+| --- | --- | --- |
+| Dereferencing a null instance | `NullReferenceException` | `Object reference not set to an instance of an object.` |
+| Integer division or modulo by zero | `DivideByZeroException` | `Attempted to divide by zero.` |
+| Checked integer arithmetic overflow | `OverflowException` | `Arithmetic operation resulted in an overflow.` |
+| Array index out of range | `IndexOutOfRangeException` | `Index was outside the bounds of the array.` |
+| Failed `CAST` | `InvalidCastException` | `Specified cast is not valid.` |
+| `ASSERT_NONNULL` on a null value, including a flow-narrowed nullable read | `InvalidOperationException` | `nullable value is null` |
 
 A malformed or misaligned stream can also produce an `unknown` opcode, a decoder boundary error
 (`ByteCodeDecoder: Tried to read out of code boundaries`), or an evaluation-stack
@@ -97,14 +97,14 @@ literal once and reuses the instance per id, so the decoder does not scan the da
 
 ### Opcode families
 
-All 83 opcodes in `OperationCode.hpp`, grouped by role:
+All 93 opcodes in `OperationCode.hpp`, grouped by role:
 
 | Family | Opcodes |
 | --- | --- |
 | Stack and control | `NOP`, `HALT`, `POP`, `DUP` |
-| Constants | `LOADCONST_NULL`, `LOADCONST_BOOLEAN`, `LOADCONST_INTEGER8`, `LOADCONST_INTEGER64`, `LOADCONST_NATIVE_INTEGER`, `LOADCONST_RATIONAL64`, `LOADCONST_CHAR`, `LOADCONST_STRING` |
-| Locals and arguments | `LOAD_LOCAL`, `STORE_LOCAL`, `LOAD_ARG`, `STORE_ARG`, `LOAD_SLOT_ADDR` |
-| Branches | `JUMP`, `JUMP_TRUE`, `JUMP_FALSE`, `JUMP_NULL`, `JUMP_TABLE` |
+| Constants | `LOADCONST_NULL`, `LOADCONST_BOOLEAN`, `LOADCONST_INTEGER8`, `LOADCONST_INTEGER64`, `LOADCONST_NATIVE_INTEGER`, `LOADCONST_RATIONAL64`, `LOADCONST_CHAR`, `LOADCONST_STRING`, `LOAD_DEFAULT` |
+| Locals and arguments | `LOAD_LOCAL`, `STORE_LOCAL`, `LOAD_ARG`, `STORE_ARG`, `LOAD_SLOT_ADDR`, `LOAD_LOCAL_PAIR`, `LOAD_LOCAL_FIELD`, `ADD_STORE_LOCAL` |
+| Branches | `JUMP`, `JUMP_TRUE`, `JUMP_FALSE`, `JUMP_NULL`, `JUMP_TABLE`, `JUMP_FALSE_EQUAL`, `JUMP_FALSE_NOTEQUAL`, `JUMP_FALSE_GREATER`, `JUMP_FALSE_GREATER_OR_EQUAL`, `JUMP_FALSE_LESS`, `JUMP_FALSE_LESS_OR_EQUAL` |
 | Returns and throw | `RETURN`, `RETURN_PLACED`, `THROW` |
 | Arithmetic and bitwise | `MATH_ADDITION`, `MATH_SUBTRACT`, `MATH_MULTIPLY`, `MATH_DIVISION`, `MATH_MODULO`, `MATH_POWER`, `MATH_NEGATIVE`, `MATH_SHL`, `MATH_SHR`, `MATH_OR`, `MATH_AND` |
 | Comparison and logic | `COMPARE_EQUAL`, `COMPARE_NOTEQUAL`, `COMPARE_GREATER`, `COMPARE_GREATER_OR_EQUAL`, `COMPARE_LESS`, `COMPARE_LESS_OR_EQUAL`, `LOGICAL_NOT`, `LOGICAL_AND`, `LOGICAL_OR` |
@@ -114,6 +114,15 @@ All 83 opcodes in `OperationCode.hpp`, grouped by role:
 | Type tests and nullability | `ISINSTANCE`, `CAST_AS`, `CAST`, `CASTPRIMITIVE`, `IS_NOT_NULL`, `ASSERT_NONNULL` |
 | Exceptions | `ENTER_TRY`, `LEAVE_TRY`, `RETHROW`, `END_CATCH`, `LOAD_CURRENT_EXCEPTION`, `STORE_CURRENT_EXCEPTION` |
 | Deferred execution | `DEFER`, `DEFER_BREAK`, `DEFER_DRAIN` |
+
+`LOAD_DEFAULT` pushes the runtime default value of a declared type: null for nullable types, a
+zeroed scalar for value types, or a new instance built through the parameterless constructor when
+one exists. It covers generic type parameters, whose concrete type is only known at run time.
+
+The encoder also fuses common instruction sequences into superinstructions as it emits bytecode:
+`LOAD_LOCAL_PAIR` (two local slots), `LOAD_LOCAL_FIELD` (a local slot and a field slot),
+`ADD_STORE_LOCAL` (add and store back into a local), and the six `JUMP_FALSE_*` compare-and-branch
+forms. The fused forms keep the same operand semantics as the instructions they replace.
 
 <Note>
 Construction is `ALLOC_HEAP`, and it is
@@ -125,11 +134,11 @@ taken from the receiver's vtable at that slot. The null test is `JUMP_NULL`, whi
 </Note>
 
 <Note>
-Five enum entries are defined and disassembled but not emitted by the current emitter:
-`JUMP_TABLE`, `NEWDELEGATE`, `LOAD_TYPEARGUMENT`, `LOGICAL_AND`, and `LOGICAL_OR`. Generic methods are
-monomorphized into concrete bodies rather than passing type arguments at run time, `and` and `or`
-lower to conditional jumps instead of `LOGICAL_AND`/`LOGICAL_OR`, and lambdas build `CaptureBox`
-objects instead of `NEWDELEGATE`.
+Some enum entries are defined and disassembled but not emitted by the current emitter:
+`JUMP_TABLE`, `NEWDELEGATE`, `LOGICAL_AND`, and `LOGICAL_OR`. `LOAD_TYPEARGUMENT` is emitted at
+generic call sites to bind the resolved type arguments onto the call frame; generic methods are not
+monomorphized into separate bodies. `and` and `or` lower to conditional jumps instead of
+`LOGICAL_AND`/`LOGICAL_OR`, and lambdas build `CaptureBox` objects instead of `NEWDELEGATE`.
 </Note>
 
 ### Operand semantics worth noting
@@ -147,10 +156,10 @@ objects instead of `NEWDELEGATE`.
 
 ## Examples
 
-Compile a file and disassemble it with the interpreter's `-d` flag:
+Compile a file and disassemble it with the `disasm` subcommand:
 
 ```bash
-shard -d hello.shard
+shard disasm hello.shard
 ```
 
 Given this program:
@@ -180,26 +189,25 @@ text-section byte offsets:
 ; ============================================================
 ;  DISASSEMBLY: Main
 ; ============================================================
-; Offset           Opcode Arguments
-; -------- -------------- -----------------------------------------
-SS_0002:           ldc.i8 3
-SS_000C:            stloc 0
-SS_0010:            ldloc 0
-SS_0014:           ldc.i8 0
-SS_001E:           cmp_gt
-SS_0020:             jmpf SS_0048
-SS_002A:            ldstr literal[0]
-SS_0030:             call println [ret 65535]
-SS_0040:              jmp SS_005E
-SS_004A:            ldstr literal[1]
-SS_0050:             call println [ret 65535]
-SS_0060:              ret
+; Offset                   Opcode Arguments
+; ------ ------------------------ -----------------------------------------
+SS_0002:          load_const_int8 3
+SS_0005:              store_local 0
+SS_0009:               load_local 0
+SS_000D:          load_const_int8 0
+SS_0010:            jump_false_gt SS_0038
+SS_001A:        load_const_string literal[0]
+SS_0020:              call_method println [ret 65535]
+SS_0030:                     jump SS_004E
+SS_003A:        load_const_string literal[1]
+SS_0040:              call_method println [ret 65535]
+SS_0050:                   return
 ; --- DISASSEMBLY END ---
 ```
 
-In the listing, `ldc.i8` loads a 64-bit integer, `ldstr literal[N]` pushes interned string literal `N`,
-and `call println [ret 65535]` calls `println` with `ReturnSlotSentinel` because `println` returns
-`void`.
+The comparison and the conditional jump share one `jump_false_gt` instruction. `load_const_string
+literal[N]` pushes interned string literal `N`, and `call_method println [ret 65535]` calls
+`println` with `ReturnSlotSentinel` because `println` returns `void`.
 
 ## See also
 

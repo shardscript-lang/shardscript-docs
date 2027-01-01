@@ -168,6 +168,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.arrayhelpers";
     lib.Description = L"Array manipulation helpers";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -258,7 +259,7 @@ The build emits `array_helpers.dll` on Windows, `libarray_helpers.so` on Linux, 
 
 5. **Consume the library from ShardScript.**
 
-   Pass the shared library with `-l`. Arrays expose `Length` and indexers; iteration uses `for value in values` with a braced body.
+   Pass the shared library with `-l`. Arrays expose `length` and indexers; iteration uses `for value in values` with a braced body.
 
 ```csharp
 using stdio;

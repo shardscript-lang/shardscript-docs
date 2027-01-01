@@ -157,7 +157,7 @@ in-flight asynchronous work: timers, socket and file operations, and other async
 that native libraries supply. There is one thread, and only one piece of managed code runs at a
 time; script code yields only at an `await`.
 
-`Task.Delay(ms)` is the canonical path. It schedules a one-shot timer on the loop; when the timer
+`Task.delay(ms)` is the canonical path. It schedules a one-shot timer on the loop; when the timer
 fires, the task settles and any code awaiting it is ready to resume.
 
 An `async func` declares its unwrapped result type: `async func Double(x: int) -> int` gives callers a `Task<int>`, and the callers receive that
@@ -181,7 +181,7 @@ async func Double(value: int) -> int
 func Main() -> void
 {
     task: Task<int> = Double(21);
-    int result = await task;
+    result: int = await task;
     println(result);
 }
 ```

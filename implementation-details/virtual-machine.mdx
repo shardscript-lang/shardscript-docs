@@ -143,26 +143,26 @@ A `CallStackFrame` is laid out as one block with these regions:
 
 ## Exceptions / Errors
 
-Runtime faults are raised as a built-in `RuntimeException` whose `message` names the condition. The
-messages the VM itself raises are:
+Runtime faults are raised as typed exception structs (all implementing `IThrowable`). The type
+and default message the VM itself raises are:
 
-| Condition | Message |
-| --- | --- |
-| Null instance dereference or field write | `NullReferenceException` |
-| Integer divide or modulo by zero | `DivideByZeroException` |
-| Checked integer arithmetic overflow | `OverflowException` |
-| Array index out of range | `IndexOutOfRangeException` |
-| Failed cast | `InvalidCastException` |
-| `ASSERT_NONNULL` on a null value | `InvalidOperationException: nullable value is null` |
-| Calling a delegate whose target is not callable | `delegate target is not callable` |
-| `await` on something that is not a `Task` | `await target is not a Task` |
-| A sync frame waiting on a task that does not settle | `deadlock: awaited task never completed` |
-| A sync frame waiting on children that do not settle | `deadlock: async children never completed` |
-| Children abandoned while a frame unwinds | `async operation was abandoned` |
+| Condition | Exception type | Default message |
+| --- | --- | --- |
+| Null instance dereference or field write | `NullReferenceException` | `Object reference not set to an instance of an object.` |
+| Integer divide or modulo by zero | `DivideByZeroException` | `Attempted to divide by zero.` |
+| Checked integer arithmetic overflow | `OverflowException` | `Arithmetic operation resulted in an overflow.` |
+| Array index out of range | `IndexOutOfRangeException` | `Index was outside the bounds of the array.` |
+| Failed cast | `InvalidCastException` | `Specified cast is not valid.` |
+| `ASSERT_NONNULL` on a null value | `InvalidOperationException` | `nullable value is null` |
+| Calling a delegate whose target is not callable | `InvalidOperationException` | `delegate target is not callable` |
+| `await` on something that is not a `Task` | `InvalidOperationException` | `await target is not a Task` |
+| Unsupported operand for a runtime comparison or arithmetic | `NotSupportedException` | `unsupported operands for comparison`, `unsupported operands for arithmetic operation`, or `unsupported operand for negation` |
+| A sync frame waiting on a task that does not settle | `RuntimeException` | `deadlock: awaited task never completed` |
+| A sync frame waiting on children that do not settle | `RuntimeException` | `deadlock: async children never completed` |
+| Children abandoned while a frame unwinds | `RuntimeException` | `async operation was abandoned` |
 
 <Note>
-`DivideByZeroException`, `OverflowException` and the rest are messages on a `RuntimeException`, not distinct exception types. Catch them with `catch error: RuntimeException` and inspect
-`error.message`.
+These are distinct exception structs, not messages on `RuntimeException`. Catch the exact type or `IThrowable`; a `RuntimeException` handler does not catch `DivideByZeroException` or the other specific faults. Throwing an exception captures a `StackTrace` from the managed frames and assigns it through the `IThrowable.stackTrace` setter before the exception unwinds.
 </Note>
 
 The host API also throws plain C++ exceptions for a broken program or a broken host call:
@@ -321,6 +321,8 @@ if (machine.get_has_unhandled_exception())
     std::wcerr << L"Unhandled exception: " << machine.get_unhandled_message() << std::endl;
 }
 ```
+
+The `shard` interpreter does not print the raw message. It calls `write_exception_pretty` from `StandardLibrary.hpp`, which renders the `IThrowable` type, message, and `StackTrace` frames with ANSI colors.
 
 A program whose return-buffer placement is visible in its shape:
 

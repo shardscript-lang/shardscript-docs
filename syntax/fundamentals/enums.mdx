@@ -123,7 +123,7 @@ Enums are value types and cannot be `null`; a nullable enum uses `Color?`.
 
 ## Printing enum values
 
-Every enum implements `IPrintable` and has a `ToString()` member. Printing a value writes the declared constant name when the integer matches one; otherwise it writes the integer. A flags enum first looks for an exact constant, then joins the matching flags with ` | ` in declaration order and appends any unnamed bits as a decimal number. A value of `0` prints as `0`.
+Every enum implements `IPrintable` and has a `to_string()` member. Printing a value writes the declared constant name when the integer matches one; otherwise it writes the integer. A flags enum first looks for an exact constant, then joins the matching flags with ` | ` in declaration order and appends any unnamed bits as a decimal number. A value of `0` prints as `0`.
 
 ```csharp
 using stdio;
@@ -145,19 +145,19 @@ enum Perm : flags
 
 func PrintViaInterface(value: IPrintable) -> void
 {
-    println(value.ToString());
+    println(value.to_string());
 }
 
 func Main() -> void
 {
     color: Color = Color.Green;
     println(color);
-    println(color.ToString());
+    println(color.to_string());
     println(10 as Color);
 
     access: Perm = Perm.Read | Perm.Write;
     println(access);
-    println(access.ToString());
+    println(access.to_string());
     println(5 as Perm);
     println(12 as Perm);
     println(0 as Perm);

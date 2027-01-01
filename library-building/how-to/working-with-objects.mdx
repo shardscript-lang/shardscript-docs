@@ -195,7 +195,7 @@ A slot that holds a `Cell<T>` may be declared as the raw generic or as an interf
         const TypeShape* concrete = cell.get_concrete_shape();
         if (concrete == nullptr || concrete->get_generic_arguments().empty())
         {
-            state.throw_runtime(L"ArgumentException: expected a constructed Cell<T>.");
+            state.throw_argument(L"expected a constructed Cell<T>.");
             return;
         }
 
@@ -245,6 +245,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.objectsdemo";
     lib.Description = L"Object allocation, field slots, and generic instances";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -332,17 +333,17 @@ namespace demo;
 
 public static func Main() -> void
 {
-    Counter counter = Counter.create(7);
+    counter: Counter = Counter.create(7);
 
     counter.increment();
     counter.increment();
     println(counter.get_value());
 
-    Counter.incremented = Counter.create(0);
+    incremented: Counter = Counter.create(0);
     Counter.increment_twice(incremented);
     println(incremented.get_value());
 
-    Cell<int> cell = make_int_cell();
+    cell: Cell<int> = make_int_cell();
     println(cell.value);
     println(describe_cell(cell));
 }

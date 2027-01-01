@@ -1,0 +1,215 @@
+---
+title: Version
+description: "Reference for the root-namespace Version type: semantic version construction, parsing, comparison, transforms, and range checks."
+---
+
+## Summary
+
+`Version` represents a semantic version (SemVer 2.0.0) with major, minor, and patch numbers, an optional prerelease suffix, and optional build metadata. It is declared in the root namespace, so script code can use it without an import.
+
+## Syntax
+
+```csharp
+new Version()
+new Version(major: int, minor: int)
+new Version(major: int, minor: int, patch: int)
+new Version(major: int, minor: int, patch: int, prerelease: string)
+new Version(major: int, minor: int, patch: int, prerelease: string, buildMetadata: string)
+new Version(version: string)
+
+Version.parse(input: string) -> Version
+Version.try_parse(input: string) -> Version?
+```
+
+| Member | Signature | Result |
+| --- | --- | --- |
+| `major`, `minor`, `patch` | properties | Numeric components. |
+| `prerelease` | property | Prerelease suffix without the leading `-`, or `""`. |
+| `buildMetadata` | property | Build metadata without the leading `+`, or `""`. |
+| `isPrerelease` | property | `true` when `prerelease` is not empty. |
+| `parse` | `Version.parse(input: string)` | Parses a version string or raises `FormatException`. |
+| `try_parse` | `Version.try_parse(input: string)` | Parses a version string, or returns `null` when the input is invalid. |
+| `to_string` | `to_string()` | Canonical `MAJOR.MINOR.PATCH[-prerelease][+buildMetadata]`. |
+| `to_string` | `to_string(fieldCount: int)` | The first `fieldCount` numeric components, separated by dots. |
+| `compare_to` | `compare_to(other: Version) -> int` | Negative, zero, or positive by SemVer precedence. |
+| `equals_exact` | `equals_exact(other: Version) -> bool` | Compares all five components, including build metadata. |
+| `get_hash_code` | `get_hash_code() -> int` | Hash consistent with `==`. |
+| `clone` | `clone() -> Version` | Returns an independent copy. |
+| `next_major`, `next_minor`, `next_patch` | methods | Return a new `Version` with the component incremented and lower components reset. |
+| `with_prerelease` | `with_prerelease(prerelease: string) -> Version` | Returns a copy with a replaced prerelease suffix. |
+| `with_build_metadata` | `with_build_metadata(buildMetadata: string) -> Version` | Returns a copy with replaced build metadata. |
+| `satisfies` | `satisfies(expression: string) -> bool` | Tests the version against a range expression. |
+
+`Version` supports the comparison operators `==`, `!=`, `<`, `<=`, `>`, and `>=`, and implements `IPrintable`, `IHashable`, and `IComparable<Version>`.
+
+## Parameters / Arguments
+
+| Constructor | Meaning |
+| --- | --- |
+| `new Version()` | Creates `0.0.0` with empty prerelease and build metadata. |
+| `new Version(major, minor)` | Creates `major.minor.0`. |
+| `new Version(major, minor, patch)` | Creates a release version. |
+| `new Version(major, minor, patch, prerelease)` | Adds a prerelease suffix such as `"rc.1"`. |
+| `new Version(major, minor, patch, prerelease, buildMetadata)` | Adds both suffixes. |
+| `new Version(version: string)` | Parses a string such as `"3.4.5-alpha.1+sha.abc123"`. |
+
+String parsing trims surrounding whitespace and accepts both three-component versions and the two-component shorthand `MAJOR.MINOR`, which becomes `MAJOR.MINOR.0`.
+
+`to_string(fieldCount)` accepts `0` through `3`: `0` returns `""`, `1` returns the major number, `2` returns `major.minor`, and `3` returns `major.minor.patch`.
+
+`satisfies` parses a range expression made of one or more constraints separated by whitespace or commas. All constraints must hold:
+
+| Constraint | Satisfied by |
+| --- | --- |
+| `1.2.3` or `=1.2.3` | Exactly `1.2.3`. |
+| `>1.2.3`, `>=1.2.3`, `<2.0.0`, `<=2.0.0` | The matching comparison against the given version. |
+| `^1.2.3` | `>=1.2.3` and `<2.0.0`. For `0.x` ranges, `^0.2.3` means `>=0.2.3` and `<0.3.0`; for `0.0.x`, `^0.0.3` means `>=0.0.3` and `<0.0.4`. |
+| `~1.2.3` | `>=1.2.3` and `<1.3.0`. |
+
+There is no space between an operator and its version. The `||` separator is not supported by `satisfies`; it raises `FormatException`.
+
+## Returns
+
+Each constructor and static parser returns a `Version` value. Methods such as `next_major`, `next_minor`, `next_patch`, `with_prerelease`, `with_build_metadata`, and `clone` return a new `Version`; they do not mutate the receiver.
+
+`compare_to`, the comparison operators, `==`, `!=`, and `get_hash_code` follow SemVer precedence: compare `major`, then `minor`, then `patch`, then the prerelease identifiers. A version without a prerelease suffix ranks above one with the same numeric core. Numeric prerelease identifiers rank below alphanumeric identifiers, and numeric identifiers compare by numeric value. Build metadata is ignored by precedence, equality, hashing, and `satisfies`; use `equals_exact` when build metadata matters.
+
+## Exceptions / Errors
+
+| Condition | Exception | Message |
+| --- | --- | --- |
+| A constructor receives a negative component | `ArgumentOutOfRangeException` | `Version components cannot be negative.` |
+| A string is not a valid semantic version | `FormatException` | `Invalid semantic version string.` |
+| A null string is passed to the string constructor or `Version.parse` | `ArgumentNullException` | `Version string cannot be null.` |
+| A prerelease suffix is invalid | `FormatException` | `Invalid semantic version prerelease identifier.` |
+| Build metadata is invalid | `FormatException` | `Invalid semantic version build metadata.` |
+| `to_string(fieldCount)` receives a value outside `0..3` | `ArgumentOutOfRangeException` | `Version fieldCount must be between 0 and 3.` |
+| `with_prerelease` receives an invalid suffix | `FormatException` | `Invalid semantic version prerelease identifier.` |
+| `with_build_metadata` receives invalid metadata | `FormatException` | `Invalid semantic version build metadata.` |
+| `satisfies` receives an empty expression | `FormatException` | `Version range expression cannot be empty.` |
+| `satisfies` receives an invalid constraint | `FormatException` | `Invalid semantic version range expression.` |
+| A `next_*` call overflows its component | `OverflowException` | `Version major component overflow.`, `Version minor component overflow.`, or `Version patch component overflow.` |
+
+`Version.try_parse` does not throw on invalid input. It returns `null` for a null or unparsable string.
+
+## Remarks
+
+**Semantic version grammar.** Numeric components are non-negative integers without leading zeroes. A prerelease suffix is a dot-separated list of identifiers containing ASCII letters or digits, plus hyphens; purely numeric identifiers cannot have leading zeroes. Build metadata uses the same identifier characters but may contain leading zeroes. `Version.parse("  1.2.3-alpha.1+meta  ")` trims surrounding whitespace; `"v1.2.3"`, `"01.2.3"`, `"1.2.3-"`, and `"1.2.3.4"` are rejected.
+
+**Precedence example.** `1.0.0-alpha < 1.0.0-alpha.1 < 1.0.0-alpha.beta < 1.0.0-beta < 1.0.0-beta.2 < 1.0.0-beta.11 < 1.0.0-rc.1 < 1.0.0`.
+
+**Build metadata is not precedence.** `Version.parse("1.2.3+001") == Version.parse("1.2.3+002")` is `true`, `compare_to` returns `0`, and both produce the same `get_hash_code()`. `equals_exact` returns `false` for those two values.
+
+**Transforms preserve immutability.** `next_major`, `next_minor`, and `next_patch` clear the prerelease and build metadata of the source. `with_prerelease` and `with_build_metadata` only replace the named suffix. Assigning a new result does not change the original object.
+
+**Range expressions in metadata.** The `CoreVersion` field and `ShardLibDependencyInfo::VersionExpression` use the library loader's version-expression parser, which is broader than `Version.satisfies`: metadata expressions accept `||` between alternative groups. See [SHARDLIB_GETMETADATA and SHARDLIB_ENTRYPOINT](/library-building/reference/shardlib-entrypoint).
+
+## Examples
+
+### Construct, parse, and print
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    v: Version = new Version(1, 2, 3, "rc.1", "build.5");
+    println(v.to_string());
+    println(v.major);
+    println(v.isPrerelease);
+
+    parsed: Version = Version.parse("  4.7  ");
+    println(parsed.to_string());
+}
+```
+
+```text
+1.2.3-rc.1+build.5
+1
+true
+4.7.0
+```
+
+### Compare and check a range
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    current: Version = Version.parse("1.5.0");
+
+    println(current > Version.parse("1.2.3"));
+    println(current.satisfies("^1.2.3"));
+    println(current.satisfies(">=1.0.0 <2.0.0"));
+    println(current.satisfies("^2.0.0"));
+}
+```
+
+```text
+true
+true
+true
+false
+```
+
+### Transform without mutating
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    base: Version = new Version(1, 2, 3, "alpha.1", "meta");
+
+    println(base.next_minor().to_string());
+    println(base.with_prerelease("rc.2").to_string());
+    println(base.with_build_metadata("").to_string());
+    println(base.to_string());
+}
+```
+
+```text
+1.3.0
+1.2.3-rc.2+meta
+1.2.3-alpha.1
+1.2.3-alpha.1+meta
+```
+
+### Handle invalid input
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    candidate: Version? = Version.try_parse("not-a-version");
+
+    if candidate == null
+    {
+        println("invalid version");
+    }
+
+    try
+    {
+        Version.parse("1.2.3.4");
+    }
+    catch error: FormatException
+    {
+        println(error.message);
+    }
+}
+```
+
+```text
+invalid version
+Invalid semantic version string.
+```
+
+## See also
+
+- [Primitive Types](/syntax/fundamentals/primitive-types): the built-in scalar types.
+- [Strings](/syntax/fundamentals/strings): string literals and the `to_string()` convention.
+- [Interfaces](/syntax/object-oriented/interfaces): `IPrintable`, `IHashable`, and `IComparable<T>`.
+- [Operators](/syntax/fundamentals/operators): comparison operators and operator overloading.
+- [Inter-Library Dependencies](/library-building/how-to/inter-library-dependencies): version expressions used in library metadata.

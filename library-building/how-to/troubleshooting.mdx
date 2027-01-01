@@ -129,6 +129,7 @@ void buffer_set(FuncCallState& state)
 | `ESC_BORROW` | Read or mutate during the call only. | A source buffer, a key, a value compared but not stored. |
 | `ESC_BOUNDED` | Stored in the receiver and bounded by its lifetime. | An item added to the receiver's collection. |
 | `ESC_GLOBAL` | May be stored anywhere, including another heap object. | A callback or value the receiver hands to a third party. |
+| `ESC_RETURN_ALIAS` | Not stored by the callee, but returned as an alias of the call result. | A fluent method returning `this`, or a pass-through helper returning an argument. |
 
 For a method, `set_instance_escape(...)` states how far the receiver itself travels. A listener attached to the receiver is `ESC_BOUNDED`; the receiver being handed to another object is `ESC_GLOBAL`.
 
@@ -153,7 +154,7 @@ TypeParameterSymbol* t = cell.add_type_parameter(L"T").get();
 cell.add_field(L"_value", t, LINK_INSTANCE, ACS_PRIVATE);
 ```
 
-At run time there is no "current type argument" in the native frame. Natives are not generic instantiations; an instance carries its concrete arguments in its shape.
+At run time a generic call binds its type arguments on the frame. Read them with `state.get_type_arguments()` or `state.get_type_argument_shape(index)` (owner arguments first, then method-level arguments); an instance also carries its concrete arguments in `get_concrete_shape()`.
 
 ```cpp
 void describe_value(FuncCallState& state)
@@ -163,7 +164,7 @@ void describe_value(FuncCallState& state)
 
     if (shape == nullptr || shape->get_generic_arguments().empty())
     {
-        state.throw_runtime(L"ArgumentException: expected a constructed generic instance.");
+        state.throw_argument(L"expected a constructed generic instance.");
         return;
     }
 
@@ -236,7 +237,7 @@ A delegate stored in a field is rooted by that field through the ordinary `store
 
 ### 10. Write valid semantic versions in metadata
 
-`lib.Version` and each dependency's version expression are parsed by the semantic-version parser, which is stricter than a string comparison.
+`lib.Version`, `lib.CoreVersion`, and each dependency's version expression are parsed by the semantic-version parser. `CoreVersion` is required: a missing, malformed, or unsatisfied constraint stops library loading before any entry point runs.
 
 ```cpp
 static const ShardLibDependencyInfo dependencies[] =
@@ -248,12 +249,12 @@ static const ShardLibDependencyInfo dependencies[] =
 
 Rules:
 
-- `MAJOR.MINOR.PATCH` is required. `1.0` and `v1.0.0` are rejected.
-- The operator must touch the number: `>=1.0.0`, not `>= 1.0.0`.
-- Constraints are separated by whitespace or commas and are combined with AND.
-- Supported operators are `=`, `>`, `>=`, `<`, `<=`, `^` and `~`; a bare version means exact equality.
-- A prerelease suffix is allowed (`1.2.0-beta.1`); build metadata (`+build`) is not modeled and fails parsing.
-- Ordering compares `major`, `minor` and `patch` only; two versions that differ only in prerelease compare equal.
+- A version is `MAJOR.MINOR` (patch defaults to `0`) or `MAJOR.MINOR.PATCH`, with optional `-prerelease` and `+build` suffixes. A bare `1` or a `v` prefix is rejected.
+- Whitespace between an operator and its version is allowed.
+- Constraints are separated by whitespace or commas and are ANDed; `||` separates OR groups.
+- Supported operators are `=`, `>`, `>=`, `<`, `<=`, `^` and `~`; a bare version means exact equality. `*` accepts any version for `CoreVersion` and dependency expressions.
+- A prerelease suffix (`1.2.0-beta.1`) participates in SemVer precedence. Build metadata (`+build`) is accepted during parsing and ignored by comparison and equality.
+- Ordering compares `major`, `minor`, and `patch`, then prerelease identifiers. `1.0.0-alpha` precedes `1.0.0`.
 
 ## Verification
 
@@ -280,7 +281,7 @@ Both runs must produce the same output. Then exercise the registration surface: 
 | `#error Never include Windows.h before ShardScript.hpp` | Platform header included first. | Put `#include <ShardScript.hpp>` at the top of the translation unit. |
 | C API reads wrong offsets from a struct payload | Type not declared as a native layout. | Call `declare_native_layout` before the first shape lookup. |
 | Delegate fails after an allocation | `DelegateRef` is not a root. | Keep the delegate in a field or pin it with `ScopedPin`. |
-| Library is skipped or a dependency is rejected | Malformed `lib.Version` or dependency expression, or a missing dependency. | Use three-part versions with the operator attached; declare every dependency. |
+| Library is skipped or a dependency is rejected | Missing or unsatisfied `CoreVersion`, malformed `lib.Version` or dependency expression, or a missing dependency. | Set `lib.CoreVersion`, use a valid constraint, and declare every dependency. |
 | Callback does not run | `.set_callback` or `.set_async_handler` omitted, or linking mode mismatched. | Match `LINK_STATIC`/`LINK_INSTANCE` to the call site and set a handler. |
 | Namespace or type is unknown at compile time | The library was not loaded. | Pass it with `--library`; only the `system` folder is scanned automatically. |
 
@@ -290,7 +291,7 @@ For a fault that is not in this table, check the registration contract first: bo
 
 - [Garbage Collection Rules](/library-building/concepts/garbage-collection-rules): deferred counting, stack pinning and cycles.
 - [Scoped Pins](/library-building/reference/scoped-pin): `ScopedPin` and `PinBatch` in detail.
-- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL` and `Sink`.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`, `ESC_RETURN_ALIAS` and `Sink`.
 - [Interface Symbol Builder](/library-building/reference/interface-symbol-builder): virtual and async interface members.
 - [Indexer Symbol Builder](/library-building/reference/indexer-symbol-builder): parameter and accessor ordering.
 - [Inter-Library Dependencies](/library-building/how-to/inter-library-dependencies): metadata and version expressions.

@@ -171,7 +171,7 @@ func Main() -> void
 }
 ```
 
-**Generic interface with a type parameter.** `T` becomes both the parameter type of `CompareTo` and the type argument the implementing struct supplies.
+**Generic interface with a type parameter.** `T` becomes both the parameter type of `compare_to` and the type argument the implementing struct supplies.
 
 ```cpp
 #include <ShardScript.hpp>
@@ -188,7 +188,7 @@ SHARDLIB_ENTRYPOINT(context)
 
     TypeParameterSymbol* element = comparable.add_type_parameter(L"T").get();
 
-    SymbolBuilder<MethodSymbol> compare = comparable.add_method(L"CompareTo", intType, LINK_INSTANCE, ACS_PUBLIC);
+    SymbolBuilder<MethodSymbol> compare = comparable.add_method(L"compare_to", intType, LINK_INSTANCE, ACS_PUBLIC);
     compare.add_parameter(L"other", element, ESC_GLOBAL);
     compare.get()->set_is_virtual(true);
 }
@@ -209,7 +209,7 @@ struct Score : IComparable<Score>
         this.Value = value;
     }
 
-    public func CompareTo(other: Score) -> int
+    public func compare_to(other: Score) -> int
     {
         return this.Value - other.Value;
     }
@@ -219,7 +219,7 @@ func Main() -> void
 {
     left: Score = new Score(40);
     right: Score = new Score(2);
-    println(left.CompareTo(right));   // 38
+    println(left.compare_to(right));   // 38
 }
 ```
 

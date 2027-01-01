@@ -12,7 +12,7 @@ This guide wraps synchronous work with `complete_sync`, defers to a libuv timer 
 - A native library project linked against the ShardScript runtime, with `ShardLib_GetMetadata` and `ShardLib_EntryPoint` exported; see [Library Build Setup](/library-building/how-to/library-build-setup).
 - `#include <ShardScript.hpp>` before any platform header. The umbrella header provides `AsyncFuncCallState`, `AsyncToken`, `EventLoop`, `NativeAsyncResource`, `AsyncMutex`, `Heaped` and `ArrayView`.
 - Familiarity with synchronous handlers in [Reading Arguments](/library-building/how-to/reading-arguments) and object lifetime in [Working with Objects](/library-building/how-to/working-with-objects).
-- A consumer script run with the interpreter; async needs no extra import, because `Task`, `Task<T>` and `Task.Delay` live in the root namespace.
+- A consumer script run with the interpreter; async needs no extra import, because `Task`, `Task<T>` and `Task.delay` live in the root namespace.
 - If the library calls libuv directly, build against the same libuv the engine uses (`USING_UV_SHARED`). A second libuv copy creates a loop the VM does not pump.
 
 ## Goal
@@ -21,7 +21,7 @@ Build a library `shard.asyncdemo` with three async members in the `asyncdemo` na
 
 - `double_it(value: int) -> int`, completed from a synchronous handler.
 - `measure_after(buffer: int[], milliseconds: int) -> int`, completed by an event-loop timer while holding the array alive.
-- `fail_always() -> void`, faulted with a `RuntimeException`.
+- `fail_always() -> void`, faulted with an `InvalidOperationException`.
 
 ShardScript callers see `Task<int>`, `Task<int>` and `Task` respectively.
 
@@ -59,7 +59,7 @@ namespace
 
     void fail_always_async(AsyncFuncCallState& state)
     {
-        state.fail(L"InvalidOperationException: fail_always always fails");
+        state.fail(StandardTypes::InvalidOperationException, L"fail_always always fails");
     }
 }
 
@@ -68,6 +68,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.asyncdemo";
     lib.Description = L"Asynchronous native operations for ShardScript";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -125,14 +126,14 @@ namespace
         ObjectInstance buffer = state.get_argument(0);
         if (buffer.is_null())
         {
-            state.fail(L"ArgumentNullException: buffer cannot be null.");
+            state.fail(StandardTypes::ArgumentNullException, L"buffer cannot be null.");
             return;
         }
 
         std::int64_t milliseconds = state.get_integer_argument(1);
         if (milliseconds < 0)
         {
-            state.fail(L"ArgumentOutOfRangeException: milliseconds cannot be negative.");
+            state.fail(StandardTypes::ArgumentOutOfRangeException, L"milliseconds cannot be negative.");
             return;
         }
 
@@ -229,14 +230,14 @@ func Main() -> void
     {
         await asyncdemo.fail_always();
     }
-    catch error: RuntimeException
+    catch error: InvalidOperationException
     {
         println(error.message);
     }
 }
 ```
 
-`catch` takes no parentheses. The three forms are `catch ex: T { }`, `catch T { }` and `catch { }`; `IThrowable` exposes `message` and `stack_trace`, both lowercase.
+`catch` takes no parentheses. The three forms are `catch ex: T { }`, `catch T { }` and `catch { }`; `IThrowable` exposes `message` (lowercase, a `string`) and `stackTrace` (camelCase, a `StackTrace`).
 
 ## Verification
 
@@ -258,7 +259,7 @@ Expected output:
 ```text
 42
 4
-InvalidOperationException: fail_always always fails
+fail_always always fails
 ```
 
 Add `--gc-stress` to the same command while developing. It collects before every allocation, which exposes an async operation that kept a borrowed argument without a `Heaped` holder or a pin. A correct implementation prints the same output under stress.
@@ -271,14 +272,14 @@ Add `--gc-stress` to the same command while developing. It collects before every
 - **A borrowed argument is collected before the timer fires**. `AsyncFuncCallState` returns `ObjectInstance` handles that are valid for the call only. Promote the ones the operation needs with `Heaped<ObjectInstance>`, which counts a heap value and copies a frame-resident one onto the heap.
 - **The return type is rejected or the caller gets `Task<Task<int>>`**. Register the unwrapped type. `set_async_handler` already changes the calling convention and marks the method async; do not pass `Task<int>` as the return type.
 - **`complete_sync` does not compile**. It accepts `FuncHandler` (`void (*)(FuncCallState&)`). An `AsyncFuncHandler` belongs on `set_async_handler`, not on `complete_sync`.
-- **The exception type is unknown at the call site**. `fail(std::wstring_view)` raises the built-in `RuntimeException`. `fail(ObjectInstance)` accepts any instance implementing `IThrowable`, whose `stack_trace` needs both a getter and a setter.
+- **The exception type is unknown at the call site**. `fail(std::wstring_view)` raises the built-in `RuntimeException`. `fail(StandardTypes::X, message)` and `fail(StructSymbol*, message)` raise typed exception structs, and `fail(ObjectInstance)` accepts any existing `IThrowable` instance.
 
 ## See also
 
 - [`AsyncFuncCallState`](/library-building/reference/async-func-call-state): every getter, `complete`, `fail`, `complete_sync` and `defer`.
 - [The Event Loop](/implementation-details/event-loop): how libuv timers drive task completion.
 - [Async Functions](/syntax/async/async-functions): unwrapped return types and `await` rules.
-- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.Delay` and `ContinueWith`.
+- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.delay` and `continue_with`.
 - [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime): `drop`, handles and resource ownership.
 - [Scoped Pins](/library-building/reference/scoped-pin): pinning values that must survive allocations.
 - [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `Borrowed`, `Bounded` and `Heaped`.

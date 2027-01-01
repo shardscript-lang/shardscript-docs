@@ -47,11 +47,12 @@ SHARDLIB_ENTRYPOINT(context)
 
 | Method | Parameters | Returns | Description |
 | --- | --- | --- | --- |
-| `add_parameter(name, type, escapeContract)` | `name` (`std::wstring_view`), `type` (`StructSymbol*`), `escapeContract` (`EscapeContract`, default `EscapeContract::GLOBAL`) | `SymbolBuilder<MethodSymbol>&` | Appends a parameter in signature order. The escape contract tells the compiler how far the callee may carry the argument value (`ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`), which decides whether callers heap allocate it. |
+| `add_parameter(name, type, escapeContract)` | `name` (`std::wstring_view`), `type` (`StructSymbol*`), `escapeContract` (`EscapeContract`, default `EscapeContract::GLOBAL`) | `SymbolBuilder<MethodSymbol>&` | Appends a parameter in signature order. The escape contract tells the compiler how far the callee may carry the argument value (`ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`, `ESC_RETURN_ALIAS`), which decides whether callers heap allocate it. |
 | `set_callback(callback)` | `callback` (`FuncHandler`) | `SymbolBuilder<MethodSymbol>&` | Binds a synchronous native handler (`void(FuncCallState&)`) and sets `CallingConvention::NativeSync`. |
 | `set_callback(callback)` | `callback` (`AsyncFuncHandler`) | `SymbolBuilder<MethodSymbol>&` | Overload that forwards to `set_async_handler`. |
 | `set_handler(handler)` | `handler` (`FuncHandler`) | `SymbolBuilder<MethodSymbol>&` | Synonym for `set_callback(FuncHandler)`. |
 | `set_async_handler(handler)` | `handler` (`AsyncFuncHandler`) | `SymbolBuilder<MethodSymbol>&` | Binds an asynchronous native handler (`void(AsyncFuncCallState&)`), sets `CallingConvention::NativeAsync` and `is_async`. |
+| `set_direct_callback(callback)` | `callback` (any C function pointer, or `void*`) | `SymbolBuilder<MethodSymbol>&` | Binds a direct C ABI function pointer, sets `CallingConvention::CDecl`, and marks effects computed. The declared parameter and return types drive a `libffi` call using the platform C ABI; no `FuncCallState` is created. |
 | `add_type_parameter(name)` | `name` (`std::wstring_view`) | `SymbolBuilder<TypeParameterSymbol>` | Adds a method-level generic type parameter. Call `add_constraint(type)` on the returned builder to constrain it, and `.get()` to capture the `TypeParameterSymbol*` for use in parameter and return types. |
 | `declare_global()` | None | `SymbolBuilder<MethodSymbol>&` | Declares the method in the root namespace so it can be called without a namespace prefix. |
 | `set_may_throw(value)` | `value` (`bool`, default `true`) | `SymbolBuilder<MethodSymbol>&` | Marks the method as possibly throwing. |
@@ -75,6 +76,7 @@ The `add_method` factory that produces this builder is declared on `SymbolBuilde
 | `set_callback` (both overloads) | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
 | `set_handler` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
 | `set_async_handler` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
+| `set_direct_callback` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
 | `add_type_parameter` | `SymbolBuilder<TypeParameterSymbol>` | A new builder for the type parameter. Its `add_constraint(type)` method returns the same type-parameter builder, and `get()` returns the `TypeParameterSymbol*`. |
 | `declare_global` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
 | `set_may_throw` | `SymbolBuilder<MethodSymbol>&` | The same method builder. |
@@ -97,7 +99,7 @@ The `add_method` factory that produces this builder is declared on `SymbolBuilde
 
 ## Remarks
 
-**Handler signature and result writing.** Every synchronous method handler has the signature `void(FuncCallState&)`, and every async handler has `void(AsyncFuncCallState&)`. A handler returns nothing; results are written on the call state with `set_return(...)`, `set_return_integer(...)`, `set_return_float(...)`, `set_return_boolean(...)`, `set_return_string(...)`, or the nullable variants such as `set_return_nullable_integer(hasValue, value)`. Argument indices follow the frame: for `LINK_STATIC` methods argument `0` is the first declared parameter, and for `LINK_INSTANCE` methods argument `0` is the receiver (`this`) and arguments `1..n` are the declared parameters. Read arguments with the individual getters (`get_integer_argument`, `get_string_argument`, `get_argument`, and the rest) or with `get_arguments<T...>()`. Faults are raised with `throw_runtime`, `throw_argument_null`, `throw_argument_out_of_range`, or `propagate`. See [Func Call State](/library-building/reference/func-call-state) for the full surface.
+**Handler signature and result writing.** Every synchronous method handler has the signature `void(FuncCallState&)`, and every async handler has `void(AsyncFuncCallState&)`. A handler returns nothing; results are written on the call state with `set_return(...)`, `set_return_integer(...)`, `set_return_float(...)`, `set_return_boolean(...)`, `set_return_string(...)`, or the nullable variants such as `set_return_nullable_integer(hasValue, value)`. Argument indices follow the frame: for `LINK_STATIC` methods argument `0` is the first declared parameter, and for `LINK_INSTANCE` methods argument `0` is the receiver (`this`) and arguments `1..n` are the declared parameters. Read arguments with the individual getters (`get_integer_argument`, `get_string_argument`, `get_argument`, and the rest) or with `get_arguments<T...>()`. Faults are raised with `throw_runtime`, the typed `throw_*` helpers, `throw_exception(type, message)`, or `propagate`. See [Func Call State](/library-building/reference/func-call-state) for the full surface.
 
 ```cpp
 void handler(FuncCallState& state)
@@ -113,24 +115,31 @@ void handler(FuncCallState& state)
 }
 ```
 
-**Escape contracts.** `add_parameter` takes an `EscapeContract` for each parameter and `set_instance_escape` takes one for the receiver. The contract reports how far a value handed to the callee may travel: `ESC_BORROW` (read or mutate for the duration of the call), `ESC_BOUNDED` (may be stored inside the receiver), and `ESC_GLOBAL` (may be stored anywhere and outlive the call). Parameters and the receiver default to `EscapeContract::GLOBAL`, so declare tighter contracts when the handler does not store the value; an unnecessarily wide contract forces the caller to heap allocate the argument on every call. Managed methods declare nothing; the compiler works that out from the body. See [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts).
+**Escape contracts.** `add_parameter` takes an `EscapeContract` for each parameter and `set_instance_escape` takes one for the receiver. The contract reports how far a value handed to the callee may travel: `ESC_BORROW` (read or mutate for the duration of the call), `ESC_BOUNDED` (may be stored inside the receiver), `ESC_GLOBAL` (may be stored anywhere and outlive the call), and `ESC_RETURN_ALIAS` (not stored by the callee but may be returned as the call result). Use `ESC_RETURN_ALIAS` on the receiver or a parameter of a fluent method that returns `this` or the argument unchanged. Parameters and the receiver default to `EscapeContract::GLOBAL`, so declare tighter contracts when the handler does not store the value; an unnecessarily wide contract forces the caller to heap allocate the argument on every call. Managed methods declare nothing; the compiler works that out from the body. See [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts).
 
 **Declared effects.** The compiler infers effects from managed method bodies only, so a native handler declares its own with the fluent setters. The flags are `mayThrow`, `mutatesInstance`, `mutatesStatic`, `mutatesArguments`, and `hasUnknownSideEffects`, plus the set of thrown types populated by `set_throws_type`. The checked-exception rule reads `mayThrow` and the thrown types: a script call to a method that may throw must be handled or propagated with `try <expr>`. Declare the setters in the same chain as `set_callback`; nothing infers them later. `promise_pure_function()` is the shortcut for a handler with no effects at all; `promise_pure_function(false)` marks every effect as present.
 
 **Interface implementations are resolved structurally.** To implement an interface member, the struct registers a method with the same name, `LINK_INSTANCE` linking, the same return type, and the same parameter types, and the struct builder calls `implements(interfaceSymbol)`. The compiler matches the struct's methods against the interface members by signature, and a call through the interface dispatches to the matching struct method at run time. Static methods do not satisfy an instance interface contract. Accessors on properties and indexers are matched through their owning property or indexator.
 
-**Method-level type parameters.** `add_type_parameter(name)` adds a type parameter scoped to the method. Capture the returned builder's `get()` pointer to use the parameter in the return type and in parameter types, and call `add_constraint(type)` on the returned builder to constrain it. When script code calls a generic method, the call runs against a concrete instantiation that carries the type arguments, and the handler can read them from its frame:
+**Method-level type parameters.** `add_type_parameter(name)` adds a type parameter scoped to the method. Capture the returned builder's `get()` pointer to use the parameter in the return type and in parameter types, and call `add_constraint(type)` on the returned builder to constrain it. A generic method is not monomorphized into a separate `MethodSymbol`; the call frame carries runtime type arguments instead. Read them in declaration order from the call state:
 
 ```cpp
-MethodSymbol* method = state.get_frame()->get_method();
-if (method != nullptr && method->get_is_generic_instantiation())
+std::span<const RuntimeTypeArgument> typeArguments = state.get_type_arguments();
+if (typeArguments.empty())
 {
-    GenericMethodSymbol* generic = static_cast<GenericMethodSymbol*>(method);
-    const gmt::vector<StructSymbol*>& typeArguments = generic->get_type_arguments();
+    return nullptr;
 }
+
+RuntimeTypeArgument first = state.get_type_argument(0);
+const TypeShape* firstShape = state.get_type_argument_shape(0);
+StructSymbol* firstSymbol = firstShape != nullptr
+    ? first.to_symbol(state.get_symbol_table())
+    : nullptr;
 ```
 
-Check `get_is_generic_instantiation()` first; the underlying symbol only reports `true` for a concrete instantiation, and the type arguments are in declaration order.
+`get_type_argument_shape(index)` is the fast path when only the shape is needed; `to_symbol` resolves a `RuntimeTypeArgument` back to a `StructSymbol*` through the table. `RuntimeTypeArgument` also carries a nullable flag, so `T` and `T?` remain distinct at run time. To forward type arguments into a nested generic call, pass the span to `try_invoke_method(method, args, typeArguments)`.
+
+**Direct C ABI callbacks.** `set_direct_callback` registers a plain C function pointer instead of a `FuncCallState` handler. The method's declared parameter types (receiver first for `LINK_INSTANCE`) and return type are marshalled through `libffi`; supported shapes are `void`, `bool`, `byte`, `char`, integer and enum types, `nint`, `float`, `string`, and reference arguments. Reference and array returns are not supported, and calling a direct callback on WebAssembly raises `NotSupportedException` with `CDecl direct native calls are not supported on WebAssembly.`. Use direct callbacks for hot scalar operations that cannot fault through the managed exception model.
 
 **Async methods.** Use `set_async_handler` (or `set_callback` with an `AsyncFuncHandler`) to register an async handler. It sets `is_async` and `CallingConvention::NativeAsync`, so the method's declared return type is the inner result type and script callers see `Task<T>` (or `Task` for `void`). The handler receives `AsyncFuncCallState&` and settles the task with `complete(...)` or `fail(...)`; to finish later it calls `defer()` for an `AsyncToken` and completes through that token. See [Async Func Call State](/library-building/reference/async-func-call-state).
 
@@ -261,7 +270,7 @@ Expected output:
 7
 ```
 
-**Generic method returning `T[]`.** Build the array type from the method's type parameter with `table.find_or_create_array_type`, and resolve the concrete element type from the instantiated method inside the handler.
+**Generic method returning `T[]`.** Build the array type from the method's type parameter with `table.find_or_create_array_type`, and resolve the concrete element type from the runtime type argument inside the handler.
 
 ```cpp
 #include <ShardScript.hpp>
@@ -273,20 +282,13 @@ namespace
 {
     StructSymbol* element_type_of(FuncCallState& state)
     {
-        MethodSymbol* method = state.get_frame()->get_method();
-        if (method == nullptr || !method->get_is_generic_instantiation())
+        RuntimeTypeArgument first = state.get_type_argument(0);
+        if (first.is_null())
         {
             return nullptr;
         }
 
-        GenericMethodSymbol* generic = static_cast<GenericMethodSymbol*>(method);
-        const gmt::vector<StructSymbol*>& typeArguments = generic->get_type_arguments();
-        if (typeArguments.empty())
-        {
-            return nullptr;
-        }
-
-        return typeArguments.front();
+        return first.to_symbol(state.get_symbol_table());
     }
 
     void utils_single(FuncCallState& state)

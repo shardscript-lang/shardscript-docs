@@ -23,14 +23,14 @@ using stdio;
 // Callers receive Task<int>; the body returns int.
 async func Compute(x: int) -> int
 {
-    await Task.Delay(10);
+    await Task.delay(10);
     return x * 2;
 }
 
 // Callers receive Task; the body returns nothing.
 async func Notify() -> void
 {
-    await Task.Delay(10);
+    await Task.delay(10);
     println("notified");
 }
 ```
@@ -65,7 +65,7 @@ The body uses an ordinary `return` with the unwrapped type:
 ```csharp
 async func GetCount() -> int
 {
-    await Task.Delay(1);
+    await Task.delay(1);
     return 42;
 }
 ```
@@ -79,6 +79,7 @@ A caller of `GetCount` holds a `Task<int>`, which it can `await` to obtain the `
 - **Deadlock**: if a synchronous function awaits a task that cannot settle, the runtime raises `deadlock: awaited task never completed`. The same guard for child tasks reports `deadlock: async children never completed`.
 - **Unobserved child fault**: an unawaited child task that faults does not lose its exception; the fault is rethrown when the calling function returns, so it surfaces as an ordinary exception at that point.
 - **Faulted await**: awaiting a faulted task raises the exact exception the task stored.
+- **Prefix `try` with `await`**: `try await Load()` and `await try Load()` are equivalent; both propagate the async callee's exception set to the caller.
 
 ## Remarks
 
@@ -153,7 +154,7 @@ using stdio;
 
 async func Delayed() -> void
 {
-    await Task.Delay(10);
+    await Task.delay(10);
     println(1);
 }
 
@@ -182,7 +183,7 @@ struct Counter
 
     public async func Get() -> int
     {
-        await Task.Delay(1);
+        await Task.delay(1);
         return this.Number;
     }
 }
@@ -238,7 +239,7 @@ using stdio;
 
 async func Failing() -> void
 {
-    await Task.Delay(5);
+    await Task.delay(5);
     throw new RuntimeException();
 }
 
@@ -274,7 +275,7 @@ async func Work() -> void
 {
     defer println("released");
     println("before");
-    await Task.Delay(10);
+    await Task.delay(10);
     println("after");
 }
 
@@ -292,10 +293,10 @@ released
 
 ## See also
 
-- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.Delay`, `ContinueWith`, and `TaskCompletionSource<T>`.
+- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.delay`, `continue_with`, and `TaskCompletionSource<T>`.
 - [Await and Suspension](/syntax/async/await-and-state-machines): when `await` suspends, what survives, and how results and faults return.
 - [Cooperative Multitasking](/syntax/async/cooperative-multitasking): single-threaded execution, ordering, and structured concurrency.
 - [Deferred Execution](/syntax/control-flow/deferred-execution): `defer` and when deferred work runs.
-- [Lambda Expressions](/syntax/functional/lambda-expressions): pipe lambdas, including the continuations passed to `ContinueWith`.
+- [Lambda Expressions](/syntax/functional/lambda-expressions): pipe lambdas, including the continuations passed to `continue_with`.
 - [The Event Loop](/implementation-details/event-loop): how timers and resumptions are scheduled.
 - [The Virtual Machine](/implementation-details/virtual-machine): how suspended functions are stored and resumed.

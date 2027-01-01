@@ -31,6 +31,7 @@
               "getting-started/philosophy",
               "getting-started/installation",
               "getting-started/cli-and-repl",
+              "getting-started/projects-and-manifests",
               "getting-started/hello-world",
               "getting-started/building-from-source",
               "getting-started/runtime-architecture"
@@ -53,7 +54,9 @@
               "syntax/fundamentals/enums",
               "syntax/fundamentals/strings",
               "syntax/fundamentals/arrays",
-              "syntax/fundamentals/lists-and-dictionaries"
+              "syntax/fundamentals/lists-and-dictionaries",
+              "syntax/fundamentals/version",
+              "syntax/fundamentals/progress"
             ]
           },
           {
@@ -62,6 +65,7 @@
               "syntax/control-flow/conditionals",
               "syntax/control-flow/loops",
               "syntax/control-flow/exceptions",
+              "syntax/control-flow/stack-trace",
               "syntax/control-flow/deferred-execution"
             ]
           },
@@ -171,7 +175,8 @@
               "library-building/reference/scoped-pin",
               "library-building/reference/sink-and-escape-contracts",
               "library-building/reference/native-error-handling",
-              "library-building/reference/c-abi"
+              "library-building/reference/c-abi",
+              "library-building/reference/wasm-bridge"
             ]
           }
         ]

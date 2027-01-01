@@ -16,21 +16,40 @@ class SHARD_API FuncCallState
 public:
     FuncCallState(VirtualMachine& vm, CallStackFrame* frame, MethodSymbol* method = nullptr);
 
-    // frame
+    // frame and semantic model
     VirtualMachine& get_vm() const;
     CallStackFrame* get_frame() const;
+    GarbageCollector& get_collector() const;
+    SymbolTable& get_symbol_table() const;
+    const TypeShape* get_type_shape(StructSymbol* type, std::span<StructSymbol* const> genericArgs = {}) const;
+    bool has_exception() const;
+    ScopedPin pin(ObjectInstance value) const;
+
+    // type arguments
+    std::span<const RuntimeTypeArgument> get_type_arguments() const;
+    RuntimeTypeArgument get_type_argument(std::size_t index) const;
+    const TypeShape* get_type_argument_shape(std::size_t index) const;
 
     // arguments
     std::size_t get_argument_count() const;
+    bool has_argument(std::size_t index) const;
+    ObjectInstance self() const;
     ObjectInstance get_argument(std::size_t index) const;
+    ObjectInstance as_concrete(ObjectInstance value) const;
     Borrowed<ObjectInstance> borrow_argument(std::size_t index) const;
     Heaped<ObjectInstance> heaped(ObjectInstance value) const;
     Bounded<ObjectInstance> store_field(std::uint32_t slot, ObjectInstance value) const;
+    Bounded<ObjectInstance> store_field(FieldSymbol* field, ObjectInstance value) const;
     FieldView field(std::uint32_t slot) const;
+    FieldView field(FieldSymbol* field) const;
     ArrayView array(ObjectInstance value) const;
+    bool check_slice(ObjectInstance array, std::int64_t offset, std::int64_t count);
 
     bool get_boolean_argument(std::size_t index) const;
+    bool get_boolean_argument_or(std::size_t index, bool defaultValue) const;
+    std::uint8_t get_byte_argument(std::size_t index) const;
     std::int64_t get_integer_argument(std::size_t index) const;
+    std::int64_t get_integer_argument_or(std::size_t index, std::int64_t defaultValue) const;
     double get_float_argument(std::size_t index) const;
     std::uintptr_t get_nint_argument(std::size_t index) const;
     wchar_t get_char_argument(std::size_t index) const;
@@ -68,17 +87,38 @@ public:
 
     // faults
     void propagate(ObjectInstance exception);
+    bool try_propagate(const InvokeResult& result);
+    void throw_exception(StructSymbol* exceptionType, std::wstring_view message = L"");
+    void throw_exception(StandardTypes exceptionType, std::wstring_view message = L"");
     void throw_runtime(std::wstring_view message);
-    void throw_argument_null(std::wstring_view message);
-    void throw_argument_out_of_range(std::wstring_view message);
+    void throw_null_reference(std::wstring_view message = L"");
+    void throw_index_out_of_range(std::wstring_view message = L"");
+    void throw_divide_by_zero(std::wstring_view message = L"");
+    void throw_overflow(std::wstring_view message = L"");
+    void throw_invalid_cast(std::wstring_view message = L"");
+    void throw_invalid_operation(std::wstring_view message = L"");
+    void throw_argument(std::wstring_view message = L"");
+    void throw_argument_null(std::wstring_view message = L"");
+    void throw_argument_out_of_range(std::wstring_view message = L"");
+    void throw_not_supported(std::wstring_view message = L"");
+    void throw_object_disposed(std::wstring_view message = L"");
+    void throw_format(std::wstring_view message = L"");
 
     // allocation
+    ObjectInstance allocate_instance(StructSymbol* type, std::span<StructSymbol* const> genericArgs = {});
     ObjectInstance allocate_array(StructSymbol* elementType, std::int64_t length);
     ObjectInstance allocate_byte_array(std::int64_t length);
+    ObjectInstance create_string(std::wstring_view value);
+    ObjectInstance box_boolean(bool value);
+    ObjectInstance box_byte(std::uint8_t value);
+    ObjectInstance box_integer(std::int64_t value);
+    ObjectInstance box_float(double value);
 
     // invocation
     InvokeResult try_invoke_method(MethodSymbol* method, std::span<const ObjectInstance> args);
+    InvokeResult try_invoke_method(MethodSymbol* method, std::span<const ObjectInstance> args, std::span<const RuntimeTypeArgument> typeArgs);
     InvokeResult try_invoke_method(MethodSymbol* method, std::initializer_list<ObjectInstance> args);
+    InvokeResult try_invoke_method(MethodSymbol* method, std::initializer_list<ObjectInstance> args, std::initializer_list<RuntimeTypeArgument> typeArgs);
     ObjectInstance invoke_native(FuncHandler handler, std::span<const ObjectInstance> args);
     ObjectInstance invoke_native(FuncHandler handler, std::initializer_list<ObjectInstance> args);
     InvokeResult try_invoke_into(MethodSymbol* method, std::span<const ObjectInstance> args, ObjectInstance destination);
@@ -229,9 +269,9 @@ C++ exceptions thrown by `FuncCallState` and its helpers:
 Managed faults raised through the call state:
 
 - `throw_runtime(message)` raises a `RuntimeException` with the given message.
-- `throw_argument_null(message)` raises a `RuntimeException` whose message begins with `ArgumentNullException: `.
-- `throw_argument_out_of_range(message)` raises a `RuntimeException` whose message begins with `ArgumentOutOfRangeException: `.
-- `propagate(exception)` raises an already-constructed exception object.
+- The typed helpers `throw_null_reference`, `throw_index_out_of_range`, `throw_divide_by_zero`, `throw_overflow`, `throw_invalid_cast`, `throw_invalid_operation`, `throw_argument`, `throw_argument_null`, `throw_argument_out_of_range`, `throw_not_supported`, `throw_object_disposed`, and `throw_format` raise their named exception structs.
+- `throw_exception(StructSymbol*, message)` and `throw_exception(StandardTypes, message)` build and raise any throwable struct.
+- `propagate(exception)` raises an already-constructed exception object; `try_propagate(result)` forwards a failed `InvokeResult` and returns `true`.
 
 Managed exceptions raised by nested calls do not escape as C++ exceptions: `try_invoke_method`, `try_invoke_into`, `new_object`, `get_property`, and `set_property` return the exception inside an `InvokeResult`; `try_invoke_integer` and `try_invoke_boolean` write it to `outException`. `invoke_native` and the unguarded `DelegateRef` call paths raise through the VM. `new_object_into` calls `propagate` on a constructor exception, so the fault is already raised when the helper returns.
 
@@ -258,6 +298,10 @@ The `set_return_*` setters write into the return slot, which may be the caller's
 `get_return_destination()` returns the caller-provided destination when there is one, and is the storage `try_invoke_into` and `new_object_into` accept as a fully tracked place to build a result. `get_return_value()` reads the current return slot.
 
 `get_arguments<T...>()` supports `bool`, `std::int64_t`, `double`, `wchar_t`, `std::uint8_t`, `std::wstring_view`, `gmt::wstring`, `gmt::string`, `ObjectInstance`, and any native pointer `T*`. It throws `std::invalid_argument` on an arity mismatch and returns a null `ObjectInstance` / `nullptr` for a null reference or pointer argument.
+
+### Generic type arguments
+
+`get_type_arguments()`, `get_type_argument(index)`, and `get_type_argument_shape(index)` read the runtime type arguments bound for the current call. Each `RuntimeTypeArgument` pairs a `TypeShape*` with a nullable flag and converts to a `StructSymbol*` through `to_symbol(table)`. Native generic methods registered with `add_type_parameter` read their arguments from this span in declaration order; there is no `GenericMethodSymbol` instantiation on the frame. `try_invoke_method` also accepts an explicit `typeArgs` span to forward type arguments into a nested generic call.
 
 ### InvokeResult and InvokeScratch
 
@@ -299,9 +343,9 @@ Calling a `DelegateRef` has two shapes:
 
 `DelegateRef` values are wrapped from delegates the caller already holds. The wrapper does not keep the originating delegate alive on its own, so keep the delegate reachable (for example, in a field of a live object or in a pinned holder) for as long as the ref is used.
 
-### Faults: `throw_*` and `propagate`
+### Faults: typed helpers, `throw_exception`, and `propagate`
 
-`throw_runtime(message)` builds a `RuntimeException` with the given message, keeps it alive while the message string is allocated, and raises it through the same path as `propagate`. `throw_argument_null(message)` and `throw_argument_out_of_range(message)` prefix the message with `ArgumentNullException: ` and `ArgumentOutOfRangeException: ` respectively and raise a `RuntimeException`. `propagate(exception)` re-raises an already-constructed exception for this call, so unwinding continues in script code once the handler returns.
+`throw_runtime(message)` builds a `RuntimeException` with the given message, keeps it alive while the message string is allocated, and raises it through the same path as `propagate`. Each typed helper builds its named exception struct with the supplied message and captures a stack trace. `throw_exception(type, message)` does the same for any `IThrowable` struct, including one registered with `SymbolBuilder<NamespaceSymbol>::add_exception`. `propagate(exception)` re-raises an already-constructed exception object for this call, and `try_propagate(result)` forwards the exception from a failed nested invocation. Unwinding continues in script code once the handler returns.
 
 `throw_*` and `propagate` are for managed faults. Do not let C++ exceptions cross the handler boundary; they are not converted into script exceptions. A handler that calls `throw_*` should `return;` immediately.
 

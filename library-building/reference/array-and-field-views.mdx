@@ -5,7 +5,7 @@ description: Reference for the v0.7 libframework views over script storage — A
 
 ## Summary
 
-`ArrayView` is a borrowed view of a script array: its length, its elements by index, and the storage of a byte array. `FieldView` is a borrowed view of one slot of an instance, so a native handler reads or writes a field without naming the slot twice. `ArrayAdapter` makes a script array usable as a C++ range-for source, and `EnumerableAdapter` does the same for a value that implements `IEnumerable<T>`, driving `GetEnumerator`, `MoveNext`, and `Current` through a call state.
+`ArrayView` is a borrowed view of a script array: its length, its elements by index, and the storage of a byte array. `FieldView` is a borrowed view of one slot of an instance, so a native handler reads or writes a field without naming the slot twice. `ArrayAdapter` makes a script array usable as a C++ range-for source, and `EnumerableAdapter` does the same for a value that implements `IEnumerable<T>`, driving `get_enumerator`, `move_next`, and `current` through a call state.
 
 All four own nothing and pin nothing. A view stays valid only while the object it views is alive, and the object is alive only while something the collector can see holds it. Keep it pinned with [ScopedPin](/library-building/reference/scoped-pin) when a view or a value has to survive an allocating call.
 
@@ -178,7 +178,7 @@ The usual route to a view is the call state rather than a constructor: `state.ar
 | `FieldView::read_as<T>()` | The slot read out as `T`. |
 | `FieldView::elements()` | An `ArrayView` over the value the slot holds. |
 | `ArrayAdapter::begin()` / `end()` | Iterators over the array; equal for a null or empty array. `operator*` yields an `ObjectInstance` element. |
-| `EnumerableAdapter::begin()` / `end()` | Iterators over the sequence; `begin()` is not `const` because the first `MoveNext` runs there. `operator*` yields the current `ObjectInstance`. |
+| `EnumerableAdapter::begin()` / `end()` | Iterators over the sequence; `begin()` is not `const` because the first `move_next` runs there. `operator*` yields the current `ObjectInstance`. |
 
 Every mutator (`set_at`, `set_at_as<T>`, `clear_at`, `write`, `write_as<T>`, `operator++`) returns `void`.
 
@@ -191,8 +191,8 @@ Every mutator (`set_at`, `set_at_as<T>`, `clear_at`, `write`, `write_as<T>`, `op
 - **Writing a scalar into an empty non-packed slot throws.** `set_at_as<T>` writes through the element the array already holds; when a non-packed value slot has no cell yet, the read inside `set_at_as` yields a null instance and the write raises `std::logic_error`. Use `set_at` with an `ObjectInstance` to fill such a slot.
 - **`FieldView::write` on a null instance is undefined behaviour.** `set_field` dereferences the instance's shape without a null guard. `FieldView::write_as<T>` on a null instance throws `std::runtime_error("field access has no type shape")` from `get_field` instead, and `read_as<T>` throws `std::logic_error` from the null cell.
 - **Unsupported `T` is a compile-time error.** Each template ends in `static_assert(sizeof(T) == 0, "no cell holds this kind")`, so `at_as<float>` or `write_as<std::wstring_view>` fails to compile rather than misreading a cell.
-- **A fault raised by `EnumerableAdapter` is raised on the enclosing frame.** `begin()` and `advance()` call `GetEnumerator`, `MoveNext`, and `Current` through `try_invoke_method`; a failed call is passed to `state.propagate` and the walk ends immediately. Check `state.get_frame()->get_interruption() == InterruptionReason::ExceptionRaised` after the loop and return without writing a result.
-- **`EnumerableAdapter` requires the enumerable protocol.** Arrays do not implement `IEnumerable<T>` in v0.7; passing one to `EnumerableAdapter` propagates a fault from the missing `GetEnumerator`. Use `ArrayAdapter` for arrays.
+- **A fault raised by `EnumerableAdapter` is raised on the enclosing frame.** `begin()` and `advance()` call `get_enumerator`, `move_next`, and `current` through `try_invoke_method`; a failed call is passed to `state.propagate` and the walk ends immediately. Check `state.get_frame()->get_interruption() == InterruptionReason::ExceptionRaised` after the loop and return without writing a result.
+- **`EnumerableAdapter` requires the enumerable protocol.** Arrays do not implement `IEnumerable<T>` in v0.7; passing one to `EnumerableAdapter` propagates a fault from the missing `get_enumerator`. Use `ArrayAdapter` for arrays.
 
 ## Remarks
 
@@ -221,7 +221,7 @@ Four routes reach the same slot, and each answers a different question:
 
 ### Arrays are not `IEnumerable<T>`
 
-An array gets only `Length` from the standard type resolution, and script code iterates it by index. `ArrayAdapter` does the same thing from native code: it reads the length and then each element by index, with no call state and no indirect call. `EnumerableAdapter` is the opposite tool: it costs a managed call per step because that is the only way to reach the `MoveNext` and `Current` members of a type that implements the protocol.
+An array gets only `length` from the standard type resolution, and script code iterates it by index. `ArrayAdapter` does the same thing from native code: it reads the length and then each element by index, with no call state and no indirect call. `EnumerableAdapter` is the opposite tool: it costs a managed call per step because that is the only way to reach the `move_next` and `current` members of a type that implements the protocol.
 
 ### Adapter lifetime
 
@@ -374,7 +374,7 @@ namespace
             total += item.as_integer();
         }
 
-        // A failed MoveNext or Current was raised on this frame; the walk ended there.
+        // A failed move_next or Current was raised on this frame; the walk ended there.
         if (state.get_frame()->get_interruption() == InterruptionReason::ExceptionRaised)
         {
             return;
@@ -431,5 +431,5 @@ namespace
 - [`ShardScript/include/shard/libframework/adapters/ArrayAdapter.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/libframework/adapters/ArrayAdapter.hpp): `ArrayAdapter` and its iterator.
 - [`ShardScript/include/shard/libframework/adapters/EnumerableAdapter.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/libframework/adapters/EnumerableAdapter.hpp): `EnumerableAdapter` and its protocol-driving iterator.
 - [`ShardScript/src/libframework/adapters/ArrayAdapter.cpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/src/libframework/adapters/ArrayAdapter.cpp): index-based iteration over `array_length` and `array_element`.
-- [`ShardScript/src/libframework/adapters/EnumerableAdapter.cpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/src/libframework/adapters/EnumerableAdapter.cpp): `GetEnumerator`, `MoveNext`, and `Current` dispatch and fault propagation.
+- [`ShardScript/src/libframework/adapters/EnumerableAdapter.cpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/src/libframework/adapters/EnumerableAdapter.cpp): `get_enumerator`, `move_next`, and `current` dispatch and fault propagation.
 - [`ShardScript/src/runtime/ObjectInstance.cpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/src/runtime/ObjectInstance.cpp): the array and field primitives the views call, including packed storage and counted stores.

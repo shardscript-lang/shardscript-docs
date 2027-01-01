@@ -61,7 +61,7 @@ SymbolFactory& get_factory();
 
 **Flags enums are opt-in, and the opt-in is narrow.** `SymbolBuilder<NamespaceSymbol>::add_enum` forwards `isFlags` to the created symbol, and `set_flags` flips it afterwards. For an enum with `IsFlags` set, the expression binder permits `|` and `&` between two values of the same flags enum and returns that enum type; `^` returns `bool` and tests flags, while `-` returns the enum with the right bits cleared. For any other enum, these operators are rejected.
 
-- **Printing is built in.** The symbol factory binds an `IPrintable` implementation and a `ToString()` member for every enum, including one registered from a library. Printing writes the matching constant name, or a flags combination joined with ` | `; unnamed bits are appended as a decimal. Convert with `as int` when the numeric value is needed.
+- **Printing is built in.** The symbol factory binds an `IPrintable` implementation and a `to_string()` member for every enum, including one registered from a library. Printing writes the matching constant name, or a flags combination joined with ` | `; unnamed bits are appended as a decimal. Convert with `as int` when the numeric value is needed.
 - No `==` or `!=` members are added by the builder. Comparison between two values of the same enum works through the built-in enum handling.
 
 **Values become static fields.** `add_value` creates a `FieldSymbol` whose return type is the enum itself, with `LINK_STATIC`, `ACS_PUBLIC`, and the enum-value flag set, holding the `int64_t` you supplied. ShardScript code reaches it as `EnumName.Value`; the value is not a constructor or a namespace member.
@@ -86,6 +86,7 @@ SHARDLIB_GETMETADATA(metadata)
     metadata.Name = L"shard.diagnostics";
     metadata.Description = L"Diagnostic enums for ShardScript";
     metadata.Version = L"1.0.0";
+    metadata.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -154,6 +155,7 @@ SHARDLIB_GETMETADATA(metadata)
     metadata.Name = L"shard.transfer";
     metadata.Description = L"Transfer helpers for ShardScript";
     metadata.Version = L"1.0.0";
+    metadata.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)

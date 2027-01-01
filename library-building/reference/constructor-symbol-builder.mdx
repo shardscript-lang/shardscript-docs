@@ -60,6 +60,7 @@ The builder base supplies `ConstructorSymbol* get()` and an implicit conversion 
 | `ESC_BORROW` | The reference is read or mutated during the call only; nothing keeps it afterwards. |
 | `ESC_BOUNDED` | The reference is stored inside the receiver, so it lives as long as the instance does. |
 | `ESC_GLOBAL` | The reference may be stored anywhere, including static storage. |
+| `ESC_RETURN_ALIAS` | The reference is not stored, but may be returned as an alias of the call result. |
 
 ## Returns
 
@@ -125,6 +126,7 @@ SHARDLIB_GETMETADATA(metadata)
     metadata.Name = L"shard.geometry";
     metadata.Description = L"Geometry types for ShardScript";
     metadata.Version = L"1.0.0";
+    metadata.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -194,11 +196,11 @@ range
     .add_parameter(L"high", table.get_integer_primitive(), ESC_BORROW)
     .set_instance_escape(ESC_BORROW)
     .set_mutates_instance(true)
-    .set_throws_type(static_cast<StructSymbol*>(table.get_standard_type(StandardTypes::RuntimeException)))
+    .set_throws_type(static_cast<StructSymbol*>(table.get_standard_type(StandardTypes::ArgumentOutOfRangeException)))
     .set_callback(&range_ctor);
 ```
 
-`throw_argument_out_of_range` raises a `RuntimeException`, which is why that standard type is the one registered. With it registered, a script call site needs a `try` block or a `catch` clause:
+`throw_argument_out_of_range` raises an `ArgumentOutOfRangeException`, which is why that standard type is registered. With it registered, a script call site needs a `try` block or a `catch` clause:
 
 ```csharp
 func TryCreateRange(low: int, high: int) -> Range?

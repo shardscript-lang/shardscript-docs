@@ -1,0 +1,152 @@
+---
+title: WebAssembly Bridge
+description: Build the ShardScript core for Emscripten and drive it from JavaScript with the exported wasm bridge functions and Module.onNativeCall.
+---
+
+## Summary
+
+The WebAssembly build compiles the ShardScript core and a C bridge into an ES module named `shardscript.mjs`. The bridge exports context and domain management, source parsing, analysis, emission, execution, diagnostics, and native method registration. Native methods are backed by a JavaScript callback, `Module.onNativeCall(callbackId, args)`, reached through fixed trampoline slots.
+
+## Syntax
+
+Build with the Emscripten toolchain:
+
+```bash
+emcmake cmake -S . -B out/build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out/build/wasm --parallel
+```
+
+The output is `out/build/wasm/bin/shardscript.mjs` and its `.wasm` module. `SHARD_BUILD_WASM` defaults to `ON` when CMake runs under Emscripten. The WebAssembly configuration builds the core library and bridge only; it does not build the `shard` interpreter or the framework libraries.
+
+The exported C functions are available on the module as `_shard_wasm_*`:
+
+```c
+const char* shard_wasm_version();
+void shard_wasm_reset_native_registry();
+
+CompilationContext* shard_wasm_create_context();
+void shard_wasm_destroy_context(CompilationContext* ctx);
+
+int shard_wasm_register_method(
+    CompilationContext* ctx,
+    const char* namespaceName,
+    const char* methodName,
+    const char* paramTypesCsv,
+    const char* returnTypeName,
+    uint32_t callbackId);
+
+int shard_wasm_parse_source(CompilationContext* ctx, const char* name, const char* source);
+int shard_wasm_analyze(CompilationContext* ctx);
+int shard_wasm_emit(CompilationContext* ctx);
+ApplicationDomain* shard_wasm_compile(CompilationContext* ctx);
+void shard_wasm_destroy_domain(ApplicationDomain* domain);
+int shard_wasm_run(ApplicationDomain* domain);
+
+const char* shard_wasm_get_diagnostics_json(CompilationContext* ctx);
+const char* shard_wasm_get_last_error();
+const char* shard_wasm_get_domain_error(ApplicationDomain* domain);
+const char* shard_wasm_get_stats_json(ApplicationDomain* domain);
+```
+
+The module also exports `UTF8ToString`, `stringToNewUTF8`, `lengthBytesUTF8`, `_malloc`, and `_free` as runtime helpers.
+
+## Parameters / Arguments
+
+| Function | Arguments | Effect |
+| --- | --- | --- |
+| `shard_wasm_register_method` | `ctx`, namespace and method names, comma-separated parameter types, return type, integer callback ID | Registers one static native method in the named namespace. Returns `1` on success. |
+| `shard_wasm_parse_source` | context, virtual file name, source text | Adds one source unit and updates diagnostics. Returns `1` when it has no errors. |
+| `shard_wasm_analyze` | context | Runs semantic and pragmatic analysis. Returns `1` on success. |
+| `shard_wasm_emit` | context | Emits bytecode. Returns `1` on success. |
+| `shard_wasm_compile` | context | Compiles the context into an `ApplicationDomain`, or returns `NULL` on failure. |
+| `shard_wasm_run` | domain | Runs the program. Returns `1` when it completes without an unhandled exception. |
+| `shard_wasm_reset_native_registry` | none | Clears registered callback slots and the last error. Call it between independent runs in the same module instance. |
+
+Type names accepted in `paramTypesCsv` and `returnTypeName` are `void` (return only), `bool`, `byte`, `char`, `int`, `float`, `nint`, `string`, and `IPrintable`. A trailing `?` marks a nullable parameter or return. Parameters are comma-separated with no spaces required; `paramTypesCsv` may be empty or `NULL` for a parameterless method.
+
+Native callback IDs are limited to 256 trampoline slots. In JavaScript, set `Module.onNativeCall` before running code:
+
+```javascript
+Module.onNativeCall = (callbackId, args) => {
+    if (callbackId === 1) {
+        return args[0] + args[1];
+    }
+
+    throw new Error("unknown callback");
+};
+```
+
+The callback receives parsed arguments and returns a value converted to a string; returning `null` or `undefined` satisfies a nullable return as null, and throwing an error raises a managed `RuntimeException` with the error message.
+
+## Returns
+
+The registration, parse, analyze, emit, and run entry points return `1` for success and `0` for failure. `shard_wasm_create_context` and `shard_wasm_compile` return a handle pointer or `NULL`. String getters return pointers owned by the bridge; read them with `UTF8ToString` before the next bridge call that may replace the buffer.
+
+`shard_wasm_get_diagnostics_json` returns a JSON array of diagnostic objects for the context. `shard_wasm_get_stats_json` returns an object with `allocations`, `allocatedBytes`, `collections`, `instances`, and `mappedBytes`. `shard_wasm_get_last_error` and `shard_wasm_get_domain_error` return the last bridge or runtime error text.
+
+## Exceptions / Errors
+
+- **Registration failures.** A null context or name, an unsupported type name, a missing type in the symbol table, or exhausted callback slots returns `0` and writes a message readable through `shard_wasm_get_last_error()`.
+- **Diagnostics.** Parse, analysis, and emission failures are available as JSON through `shard_wasm_get_diagnostics_json(ctx)` and the last error string.
+- **Runtime faults.** An unhandled managed exception makes `shard_wasm_run` return `0` and exposes its text through `shard_wasm_get_domain_error(domain)`.
+- **Direct C ABI calls.** `CallingConvention::CDecl` callbacks are not available on WebAssembly. Invoking one raises `NotSupportedException` with the message `CDecl direct native calls are not supported on WebAssembly.`.
+- **Filesystem.** The bridge module is built without an Emscripten filesystem (`-sFILESYSTEM=0`), so source text is supplied through `shard_wasm_parse_source` rather than read from paths.
+
+## Remarks
+
+**Fixed trampolines.** Emscripten cannot call arbitrary C function pointers directly from generated code in this build, so registration writes one of 256 generated trampolines as the method handler. Each trampoline forwards its `FuncCallState` arguments to JavaScript as JSON and converts the result back to the declared return type. Keep `callbackId` values unique per registered method and reset the registry when reusing a module instance for a fresh application.
+
+**Linking.** The bridge links privately against `ShardScript::ShardScript` and is built with Emscripten exceptions (`-fwasm-exceptions`). It exports ES module output with `MODULARIZE`, `EXPORT_ES6`, and `ALLOW_MEMORY_GROWTH`.
+
+**Allocation lifetime.** Pointers returned from source and error string helpers are owned by the bridge. Copy the text with `UTF8ToString` immediately; a later call can overwrite the underlying buffer. Optional struct/array/string arguments are converted to and from JavaScript values by the trampoline, and an exception thrown by `onNativeCall` becomes a managed `RuntimeException`.
+
+## Examples
+
+Load the module and evaluate a source string:
+
+```javascript
+import createShardScript from "./shardscript.mjs";
+
+const module = await createShardScript();
+const ctx = module._shard_wasm_create_context();
+
+function withUtf8(text, callback) {
+    const ptr = module.stringToNewUTF8(text);
+    const result = callback(ptr);
+    module._free(ptr);
+    return result;
+}
+
+const okParse = withUtf8("using stdio;\nfunc Main() -> void { println(1 + 2); }\n", (sourcePtr) => {
+    const namePtr = module.stringToNewUTF8("main.shard");
+    const result = module._shard_wasm_parse_source(ctx, namePtr, sourcePtr);
+    module._free(namePtr);
+    return result;
+});
+
+if (okParse && module._shard_wasm_analyze(ctx) && module._shard_wasm_emit(ctx)) {
+    const domain = module._shard_wasm_compile(ctx);
+    if (domain !== 0) {
+        module._shard_wasm_run(domain);
+        module._shard_wasm_destroy_domain(domain);
+    }
+}
+
+module._shard_wasm_destroy_context(ctx);
+```
+
+## See also
+
+- [Building from Source](/getting-started/building-from-source): the CMake options and build presets.
+- [Flat C ABI](/library-building/reference/c-abi): the native C embedding surface for desktop platforms.
+- [FuncCallState](/library-building/reference/func-call-state): the native callback state the bridge marshals.
+- [Native Error Handling](/library-building/reference/native-error-handling): exception types surfaced by bridge errors.
+
+## Source
+
+- `wasm/shard_wasm.cpp`: the exported bridge functions, type specs, and JavaScript trampoline.
+- `wasm/CMakeLists.txt`: the `shardscript_wasm` target and Emscripten link settings.
+- `CMakeLists.txt`: the `SHARD_BUILD_WASM` option and WebAssembly subdirectory selection.
+
+- https://github.com/shardscript-lang/ShardScript/blob/main/wasm/shard_wasm.cpp
+- https://github.com/shardscript-lang/ShardScript/blob/main/wasm/CMakeLists.txt

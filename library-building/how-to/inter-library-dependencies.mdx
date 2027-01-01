@@ -17,7 +17,8 @@ This guide builds two libraries from scratch: `shard.base`, which publishes a ty
 ## Goal
 
 - `shard.base` version `1.2.0` registers `base.Messenger` with a static `Greeting() -> string`.
-- `shard.textutils` version `1.0.0` declares a dependency on `shard.base` with the expression `^1.0.0`, resolves `base.Messenger.Greeting` in its entry point, and exposes `textutils.TextUtils.BaseGreeting() -> string`, which invokes the dependency.
+- `shard.textutils` version `1.0.0` declares `CoreVersion = "^0.7.0"` and a dependency on `shard.base` with the expression `^1.0.0`, resolves `base.Messenger.Greeting` in its entry point, and exposes `textutils.TextUtils.BaseGreeting() -> string`, which invokes the dependency.
+- Both libraries declare the required `CoreVersion` metadata field.
 - Running a script with both libraries on the command line prints the greeting.
 
 ## Step-by-Step Instructions
@@ -44,6 +45,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.base";
     lib.Description = L"Base symbols consumed by other native libraries";
     lib.Version = L"1.2.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -75,23 +77,23 @@ lib.Dependencies = dependencies;
 lib.DependenciesLength = 1;
 ```
 
-   Version expressions use the runtime's strict `SemanticVersion` grammar:
+   Version expressions use the runtime's `SemanticVersion` grammar:
 
 | Expression | Satisfied by | Notes |
 | --- | --- | --- |
-| `1.2.0` | `1.2.0` | Exact; three numeric components are mandatory. |
+| `1.2.0` | `1.2.0` | Exact. `MAJOR.MINOR` shorthand is accepted as patch `0`. |
 | `^1.0.0` | `>=1.0.0` and `<2.0.0` | For `0.x`, the compatible range narrows to the next minor. |
 | `~1.2.3` | `>=1.2.3` and `<1.3.0` | Patch-level compatibility. |
 | `>=1.0.0 <2.0.0` | Both constraints | Space- or comma-separated constraints are ANDed. |
-| empty string | any version | The loader substitutes `*`. |
+| `^0.6.0 \|\| ^0.7.0` | Either branch | `\|\|` separates OR groups. |
+| `*` or empty string | any version | The star version accepts every candidate. |
 
-   The exact spelling matters:
+   Details of the expression grammar:
 
-- `1.0` and `1` are rejected; all three components are required.
-- Operators bind directly to the version: write `>=1.0.0`, not `>= 1.0.0`. A space splits the text into two constraints, and `>=` alone is invalid.
-- Space- or comma-separated constraints are ANDed, so one expression is a conjunction of bounds.
-- Build metadata such as `1.0.0+build.7` is rejected. A prerelease suffix such as `1.0.0-rc.1` is accepted.
-- An expression the parser rejects is reported as `invalid version expression` and no library entry point runs.
+- A version is `MAJOR.MINOR` (patch defaults to `0`) or `MAJOR.MINOR.PATCH`, with optional `-prerelease` and `+build` suffixes. A single numeric component such as `1` is rejected.
+- Operators bind to a version, and whitespace between the operator and the version is allowed. Constraints are separated by whitespace or commas and are ANDed; `||` separates alternative OR groups.
+- Build metadata is accepted and ignored by comparison. Prerelease suffixes participate in SemVer precedence.
+- An expression the parser rejects is reported as `invalid version expression` and no library entry point runs. A missing or unsatisfied `CoreVersion` constraint stops loading in the same way.
 
 3. **Resolve the dependency during registration.**
 
@@ -109,6 +111,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.textutils";
     lib.Description = L"Text helpers built on shard.base";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 
     static const ShardLibDependencyInfo dependencies[] =
     {
@@ -290,7 +293,7 @@ Two additional checks confirm that the loader, not the flag order, established t
 ## Troubleshooting
 
 - **Loading fails with `depends on 'shard.base' which was not found`.** Pass every native library the program needs with `-l`. Dependency names match `lib.Name` in metadata, not file names, so renaming `base.dll` does not change the declared name.
-- **Loading fails with `invalid version expression`.** The parser is strict: use three numeric components, attach the operator directly to the version, and remove any `+build` metadata. `>=1.0.0 <2.0.0` is valid; `>= 1.0.0` is not.
+- **Loading fails with `invalid version expression`.** Check the constraint syntax: versions need `MAJOR.MINOR` or `MAJOR.MINOR.PATCH`, operators are `^`, `~`, `>=`, `>`, `<=`, `<`, `=`, and `*`, and OR groups use `||`. `>=1.0.0 <2.0.0` and `>= 1.0.0` are both valid; an empty constraint or a version starting with `v` is not.
 - **Loading fails with `requires 'shard.base ^2.0.0' but no matching version was found`.** The loaded `shard.base` version does not satisfy the range. When several versions of a dependency are loaded, the loader picks the highest one that satisfies the expression for that dependent.
 - **Loading fails with `Circular library dependency detected`.** Two or more libraries depend on each other. Break the cycle by moving the shared types into a lower-level library that neither depends on.
 - **The entry point reports a missing symbol.** Look names up as the dependency published them: `table.get_root_namespace()->lookup(L"base")` for the namespace, then scan `ns->members` for the struct and `type->methods` for the method. Every name is case-sensitive.

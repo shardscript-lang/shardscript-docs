@@ -5,10 +5,10 @@ description: Follow the v0.7 async HTTP design, where HttpServer serves routes f
 
 ShardScript's HTTP library is one of the clearest examples of the v0.7 async model. A server binds with libuv on the loop the runtime already runs, hands control back to the interpreter, and serves each request by invoking a managed delegate on that same loop thread.
 
-This tutorial follows the design of `ShardScript.Framework/HttpLib`: the `http` namespace, the `HttpHandler` delegate, the `HttpRequest`/`HttpResponse` pair, and the async `Listen`/`Stop` lifecycle. It then shows how a client consumes the same surface and how to build such a library without duplicating the engine's libuv or allocator.
+This tutorial follows the design of `ShardScript.Framework/Http`: the `http` namespace, the `HttpHandler` delegate, the `HttpRequest`/`HttpResponse` pair, and the async `Listen`/`Stop` lifecycle. It then shows how a client consumes the same surface and how to build such a library without duplicating the engine's libuv or allocator.
 
 <Warning>
-`HttpLib` is present in the repository but not built in v0.7.0: its `add_subdirectory(HttpLib)` line is commented out in `ShardScript.Framework/CMakeLists.txt`. Treat everything below as the current in-tree design target, not as a released component you can load from a v0.7.0 install.
+`ShardScript.Framework/Http` provides the in-tree `shard.http` library when `SHARD_BUILD_HTTP` is enabled, but its script API is not documented here. The tutorial builds its own example library so the mechanics stand on their own.
 </Warning>
 
 ## Prerequisites
@@ -33,7 +33,7 @@ public static func Main() -> void
 
     defer
     {
-        endpoint.Dispose();
+        endpoint.dispose();
     }
 
     response: HttpResponse = endpoint.Get("/status");
@@ -79,6 +79,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.examplehttp";
     lib.Description = L"Async HTTP client and server example";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -138,7 +139,7 @@ StructSymbol* register_request_type(SymbolTable& table, NamespaceSymbol* httpNam
 
 ### 3. Register the response type
 
-`HttpResponse` carries a status, a body, and a native header map. It implements `IDisposable`, and its `Dispose` frees the header map; the dispatcher releases a response it produced even if the caller ignores it.
+`HttpResponse` carries a status, a body, and a native header map. It implements `IDisposable`, and its `dispose` frees the header map; the dispatcher releases a response it produced even if the caller ignores it.
 
 ```cpp
 StructSymbol* register_response_type(SymbolTable& table, NamespaceSymbol* httpNamespace)
@@ -180,7 +181,7 @@ StructSymbol* register_response_type(SymbolTable& table, NamespaceSymbol* httpNa
         .add_getter(ACS_PUBLIC)
         .set_callback(&response_get_content_type);
 
-    response.add_method(L"Dispose", voidType, LINK_INSTANCE, ACS_PUBLIC)
+    response.add_method(L"dispose", voidType, LINK_INSTANCE, ACS_PUBLIC)
         .set_callback(&response_dispose);
 
     return response.get();
@@ -279,7 +280,7 @@ void register_server(
     server.add_method(L"Stop", voidType, LINK_INSTANCE, ACS_PUBLIC)
         .set_callback(&server_stop);
 
-    server.add_method(L"Dispose", voidType, LINK_INSTANCE, ACS_PUBLIC)
+    server.add_method(L"dispose", voidType, LINK_INSTANCE, ACS_PUBLIC)
         .set_callback(&server_dispose);
 }
 ```
@@ -296,13 +297,13 @@ void server_listen_async(AsyncFuncCallState& state)
     ServerState* server = get_state(self);
     if (server == nullptr)
     {
-        state.fail(L"ObjectDisposedException: the HTTP server has been disposed");
+        state.fail(StandardTypes::ObjectDisposedException, L"the HTTP server has been disposed");
         return;
     }
 
     if (server->running)
     {
-        state.fail(L"InvalidOperationException: the server is already listening");
+        state.fail(StandardTypes::InvalidOperationException, L"the server is already listening");
         return;
     }
 
@@ -314,7 +315,7 @@ void server_listen_async(AsyncFuncCallState& state)
 
     if (!server->listener.listen_uv(loop, host, port))
     {
-        state.fail(L"HttpRequestException: cannot bind the requested endpoint");
+        state.fail(L"cannot bind the requested endpoint");
         return;
     }
 
@@ -346,7 +347,7 @@ void server_stop(FuncCallState& state)
     ServerState* server = get_state(self);
     if (server == nullptr)
     {
-        state.throw_runtime(L"ObjectDisposedException: the HTTP server has been disposed");
+        state.throw_object_disposed(L"the HTTP server has been disposed");
         return;
     }
 
@@ -410,7 +411,7 @@ void server_get_route(FuncCallState& state)
     MethodSymbol* target = resolve_delegate_target(vm, handler);
     if (target == nullptr)
     {
-        state.throw_runtime(L"ArgumentException: the route handler is not callable");
+        state.throw_argument(L"the route handler is not callable");
         return;
     }
 
@@ -492,7 +493,7 @@ void register_client(SymbolTable& table, NamespaceSymbol* httpNamespace, StructS
         .add_parameter(L"body", stringType, ESC_GLOBAL)
         .set_callback(&client_post);
 
-    client.add_method(L"Dispose", voidType, LINK_INSTANCE, ACS_PUBLIC)
+    client.add_method(L"dispose", voidType, LINK_INSTANCE, ACS_PUBLIC)
         .set_callback(&client_dispose);
 }
 ```
@@ -565,7 +566,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ```
 
-The framework's own `HttpLib/CMakeLists.txt` applies exactly these two definitions (`MI_SHARED_LIB`, and `USING_UV_SHARED` on Windows) and lists `ShardScript` as its only ShardScript link dependency.
+The framework's own `Http/CMakeLists.txt` applies exactly these two definitions (`MI_SHARED_LIB`, and `USING_UV_SHARED` on Windows) and lists `ShardScript` as its only ShardScript link dependency.
 
 ### 11. Run a server and a client
 
@@ -582,12 +583,12 @@ public static func Main() -> void
     server: HttpServer = new HttpServer(8080);
     server.Host = "127.0.0.1";
 
-    server.Get("/status", |request| =>
+    server.Get("/status", |request|
     {
         return new HttpResponse(200, "ready");
     });
 
-    server.Get("/echo", |request| =>
+    server.Get("/echo", |request|
     {
         if (request.Body == "")
         {
@@ -597,15 +598,15 @@ public static func Main() -> void
         return new HttpResponse(200, "Echo: " + request.Body);
     });
 
-    server.Post("/greet", |request| =>
+    server.Post("/greet", |request|
     {
         return new HttpResponse(201, "Hello, " + request.Body);
     });
 
     // Stopping from a route lets the pending Listen task finish.
-    server.Get("/shutdown", |request| =>
+    server.Get("/shutdown", |request|
     {
-        HttpResponse closing = new HttpResponse(200, "stopping");
+        closing: HttpResponse = new HttpResponse(200, "stopping");
         server.Stop();
         return closing;
     });
@@ -630,7 +631,7 @@ public static func Main() -> void
 
     defer
     {
-        client.Dispose();
+        client.dispose();
     }
 
     client.SetHeader("Accept", "text/plain");
@@ -667,4 +668,4 @@ Pointing the client at a closed port raises an `HttpRequestException` carrying t
 
 - Read [Async Func Call State](/library-building/reference/async-func-call-state) to see every `complete`, `fail`, and `defer` overload used by `Listen`.
 - Read [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts) to understand the `ESC_GLOBAL` annotations on the handler and string parameters.
-- Read [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime) to make the native server handle survive `Dispose`, `drop`, and collection.
+- Read [Native Handles and Object Lifetime](/library-building/concepts/native-handles-and-object-lifetime) to make the native server handle survive `dispose`, `drop`, and collection.

@@ -76,6 +76,7 @@ SHARDLIB_GETMETADATA(lib)
 	lib.Name = L"shard.mathlib";
 	lib.Description = L"Math and RNG for ShardScript";
 	lib.Version = L"6.2.0";
+	lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -91,8 +92,9 @@ Points to take from this file:
   `math`.
 - **`lookup_or_create` reuses an existing namespace** rather than failing on a duplicate. Registering
   into an already-populated namespace is normal.
-- **`lib.Version` is a three-part semantic version.** A two-part spelling such as `6.2` does not
-  parse.
+- **`lib.Version` is a semantic version and `lib.CoreVersion` is required.** Both use the
+  semantic-version grammar; `lib.CoreVersion = L"^0.7.0"` states the corelib range the library
+  supports.
 - **Only the compiler calls entry points.** A library does not call another library's `register_*`; it
   declares a dependency in `lib.Dependencies` and reads the other library's symbols instead.
 
@@ -304,8 +306,7 @@ namespace
 
 Two rules go with that:
 
-- **`return;` immediately after `throw_runtime`, `throw_argument_null` or
-  `throw_argument_out_of_range`.** Raising a fault does not stop the C++ function; returning does.
+- **`return;` immediately after a throw helper such as `throw_argument_out_of_range`.** Raising a fault does not stop the C++ function; returning does.
 - **Do not use C++ exceptions for script errors.** The VM boundary translates `std::exception` into a
   managed `RuntimeException`, but a thrown type that is not derived from `std::exception` skips frame
   cleanup and corrupts the call stack.

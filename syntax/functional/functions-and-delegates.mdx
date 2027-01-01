@@ -60,6 +60,21 @@ A delegate declaration is only allowed at namespace scope: at the top level of a
 
 A delegate type has a name, so the signature of a callable value is written by declaring a delegate such as `IntFunc` and using that name.
 
+### Standard delegate types
+
+The root namespace declares three delegate families, so they can be used without a `using` directive:
+
+| Delegate | Signature | Arities |
+| --- | --- | --- |
+| `Action` | `delegate Action() -> void` | 0 |
+| `Action<T1, ...>` | `delegate Action<T1, ...>(arg1: T1, ...) -> void` | 1 to 12 |
+| `Func<TResult>` | `delegate Func<TResult>() -> TResult` | 0 parameters plus result |
+| `Func<T1, ..., TResult>` | `delegate Func<T1, ..., TResult>(arg1: T1, ...) -> TResult` | 1 to 12 parameters plus result |
+| `Predicate<T>` | `delegate Predicate<T>(obj: T) -> bool` | 1 |
+| `Predicate<T1, ...>` | `delegate Predicate<T1, ...>(arg1: T1, ...) -> bool` | 2 to 12 |
+
+For arity 1 the type parameter is named `T`; `Predicate<T>` uses `obj` for its parameter, while `Action<T>` and `Func<T, TResult>` use `arg`. For arities 2 through 12 the type parameters are `T1` through `T12` and the parameters are `arg1` through `arg12`. `Action` with no type arguments is the parameterless `void` delegate used by `Task.continue_with(Action)`.
+
 ## Parameters / Arguments
 
 | Element | Description |
@@ -91,7 +106,7 @@ A parameter whose type is a delegate accepts any lambda whose parameter types an
 | A delegate is invoked without `try` and without an enclosing `try` / `catch` | Compile error: `Delegate call may throw an exception; handle it with 'try/catch' or propagate with 'try'`. |
 | A lambda cannot be given a parameter type because neither the target delegate nor the enclosing call supplies one | Compile error: `Cannot infer lambda parameter types: specify parameter types explicitly or provide a target delegate type`. |
 | A function name is assigned to a delegate variable (method-group conversion) | Compile error: assigning a named function directly to a delegate is not supported yet. Wrap the call in a lambda instead. |
-| A delegate variable that holds `null` is invoked | Runtime `NullReferenceException`. Nullable delegate types must be narrowed with a null check before invocation. |
+| A nullable delegate variable is invoked directly | Compile error: `No method named '<name>' exists in the current context`. Check it for `null`, then assign it to a non-nullable delegate binding before invoking. |
 
 ## Remarks
 
@@ -107,13 +122,13 @@ tripler: IntFunc = |value: int| => Triple(value);
 
 **Delegates hold a single target.** ShardScript delegates are not multicast. Operators that combine or compose delegates do not exist, and there is no removal operation. To run several handlers, store them in an array and iterate with `for`.
 
-**Delegates are reference types and non-nullable by default.** A delegate variable cannot be assigned `null` unless its type is nullable, written `IntFunc?`. Nullable flow analysis narrows a nullable delegate after a comparison with `null`, so the null check needed before invocation can be written without a cast.
+**Delegates are reference types and non-nullable by default.** A delegate variable cannot be assigned `null` unless its type is nullable, written `IntFunc?`. A nullable delegate cannot be invoked directly. After a `null` check, assign it to an `IntFunc` binding and invoke that; flow analysis accepts the assignment because the check narrowed the value.
 
-**Callable values cross the native library boundary as `DelegateRef`.** When a script passes a lambda to a native library whose parameter is a delegate type, the library receives the value through a `DelegateRef` wrapper; see [FuncCallState](/library-building/reference/func-call-state). The root namespace also declares `Action` as a parameterless `-> void` delegate, which the async APIs use, for example `Task.ContinueWith(Action)`.
+**Callable values cross the native library boundary as `DelegateRef`.** When a script passes a lambda to a native library whose parameter is a delegate type, the library receives the value through a `DelegateRef` wrapper; see [FuncCallState](/library-building/reference/func-call-state). The root namespace declares the `Action`, `Func`, and `Predicate` families; `Action` is the parameterless `-> void` delegate used by `Task.continue_with`, and `Func` and `Predicate` cover callbacks with return values.
 
 **Delegate declarations live at namespace scope.** Write `delegate` declarations at the top level of a file or inside a `namespace` block, not inside a `struct` or `interface`.
 
-**Overloading and generics.** Free functions overload on their parameter lists, and generic functions infer their type arguments at the call site. Generic constraints are written with `where`; see [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints).
+**Overloading and generics.** Free functions overload on their parameter lists, and generic functions infer their type arguments at the call site. A concrete overload is preferred over a generic overload that matches by substitution; between two generic candidates, the one with fewer substituted parameters wins. Generic constraints are written with `where`; see [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints).
 
 **Async functions return wrapped types.** `async func Foo() -> int` is called as a function returning `Task<int>`. `async func Bar() -> void` returns `Task`. There is no separate delegate syntax for asynchronous callables, and lambdas cannot be asynchronous; see [Async Functions](/syntax/async/async-functions).
 
@@ -245,8 +260,39 @@ func Square(value: int) -> int
 
 Assigning `Triple` directly to `wrapped` is not supported yet, so each named function is wrapped in a forwarding lambda.
 
-<Warning title="Do not invoke a nullable delegate without a null check">
-A delegate variable of type `IntFunc` cannot be `null`. If you store an optional callback in an `IntFunc?`, the compiler requires a null check before the invocation, and the invocation still needs the `try` prefix:
+### Standard delegates
+
+```csharp
+using stdio;
+
+func Main() -> void
+{
+    add: Func<int, int, int> = |left, right| => left + right;
+    isPositive: Predicate<int> = |value| => value > 0;
+    print: Action<string> = |text| => println(text);
+
+    try
+    {
+        sum: int = add(20, 22);
+        print("sum " + sum.to_string());
+        println(isPositive(7));
+    }
+    catch
+    {
+        println("delegate failed");
+    }
+}
+```
+
+```text
+sum 42
+true
+```
+
+`Func<int, int, int>` takes two `int` parameters and returns `int`; `Predicate<int>` returns `bool`; `Action<string>` returns `void`. Standard delegates are ordinary delegate types, so they use the same `try` / `catch` rules and can be stored, passed, and captured like any other delegate.
+
+<Warning title="Unwrap a nullable delegate before invoking it">
+A delegate variable of type `IntFunc` cannot be `null`. To call an optional callback stored in an `IntFunc?`, check it for `null`, assign it to an `IntFunc` binding, and call the binding with `try`:
 
 ```csharp
 using stdio;
@@ -255,11 +301,12 @@ public delegate IntFunc(value: int) -> int;
 
 func Main() -> void
 {
-    maybe: IntFunc? = null;
+    maybe: IntFunc? = |value: int| => value * 3;
 
     if maybe != null
     {
-        println(try maybe(3));
+        callback: IntFunc = maybe;
+        println(try callback(3));
     }
 }
 ```
@@ -273,3 +320,4 @@ func Main() -> void
 - [Generics](/syntax/object-oriented/generics) and [Generic Constraints](/syntax/object-oriented/generic-constraints): generic functions and delegates.
 - [Exceptions](/syntax/control-flow/exceptions): `try <expr>`, `catch`, and the effect rules that make `try` mandatory here.
 - [Async Functions](/syntax/async/async-functions) and [Tasks](/syntax/async/tasks): `async func` return types and `Action`.
+- [Progress](/syntax/fundamentals/progress): `IProgress<T>`, `Progress`, and `Progress<T>`, which take an `Action<T>` handler.

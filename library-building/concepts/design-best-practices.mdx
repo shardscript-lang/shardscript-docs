@@ -16,7 +16,7 @@ Registration code runs once, while the library is being loaded; callback code ru
 - **Inconsistent naming.** A library whose methods are `PascalCase` while the rest of the engine is `snake_case` makes every call site look wrong, and fields with `m_`/`s_` prefixes collide with the conventions tooling assumes.
 - **C++ exceptions across the boundary.** A `std::runtime_error` escaping a handler unwinds through the runtime's C++ frames and leaves the script without a catchable ShardScript exception.
 - **Unpinned objects across allocations.** A handler holds an `ObjectInstance`, allocates something else, and the first object is gone by the time the second allocation returns.
-- **Leaked OS handles.** A type wraps a file descriptor, socket, or native pointer and nothing ever releases it, because the release path was only wired to `Dispose`.
+- **Leaked OS handles.** A type wraps a file descriptor, socket, or native pointer and nothing ever releases it, because the release path was only wired to `dispose`.
 
 ## How it works
 
@@ -68,7 +68,7 @@ A symbol belongs to exactly one namespace. Do not copy a namespace's members int
 | Types, delegates, enums, enum constants | `PascalCase` | `Vector3`, `Pair`, `SeekOrigin`, `FirstSlot` (no `EnumName_` prefixes) |
 | Functions, methods, native callbacks | `snake_case` | `register_type`, `vector3_normalize`, `pair_ctor` |
 
-Engine-fixed spellings override the table and must match verbatim: the script entry point `Main`, the finalizer `drop`, `StandardTypes` interface members (`GetEnumerator`, `MoveNext`, `Current`, `ToString`, `Dispose`, `GetHashCode`, `CompareTo`, `Count`, `message`, `stack_trace`), and the framework aliases whose historical spelling is part of the ABI (`SymbolAccesibility`, `ACS_PUBLIC`/`ACS_PRIVATE`, `LINK_INSTANCE`/`LINK_STATIC`).
+Engine-fixed spellings override the table and must match verbatim: the script entry point `Main`, the finalizer `drop`, `StandardTypes` interface members (`get_enumerator`, `move_next`, `current`, `to_string`, `dispose`, `get_hash_code`, `compare_to`, `count`, `message`, `stackTrace`), and the framework aliases whose historical spelling is part of the ABI (`SymbolAccesibility`, `ACS_PUBLIC`/`ACS_PRIVATE`, `LINK_INSTANCE`/`LINK_STATIC`).
 
 ```cpp
 namespace
@@ -124,7 +124,7 @@ When the caller and the callee are both C++ built with the same toolchain, a sha
 
 ### Report expected failures through the call state
 
-Do not throw a C++ exception from a handler. The call state carries the fault path: `state.throw_runtime(message)` raises a `RuntimeException` that propagates to the script caller like any script exception. The standard argument faults are spelled the way the framework's libraries report them, with the exception type name as the message prefix.
+Do not throw a C++ exception from a handler. The call state carries the fault path: `state.throw_runtime(message)` raises a `RuntimeException` that propagates to the script caller like any script exception. Typed helpers such as `throw_argument_null`, `throw_argument_out_of_range`, and `throw_object_disposed` raise distinct exception structs, and `throw_exception` raises any built-in or library-defined throwable.
 
 ```cpp
 void sprite_set_opacity(FuncCallState& state)
@@ -143,7 +143,7 @@ void sprite_set_opacity(FuncCallState& state)
 }
 ```
 
-A handler that has thrown must `return;` immediately: the fault is raised on the callback's frame and unwinding continues once the native returns. Use `state.throw_argument_null(...)` for a null argument, `state.throw_argument_out_of_range(...)` for a value outside its domain, and `state.propagate(exception)` when re-raising a custom `IThrowable` struct instance you built yourself.
+A handler that has thrown must `return;` immediately: the fault is raised on the callback's frame and unwinding continues once the native returns. Use `state.throw_argument_null(...)` for a null argument, `state.throw_argument_out_of_range(...)` for a value outside its domain, `state.throw_object_disposed(...)` for a released resource, and `state.propagate(exception)` or `state.try_propagate(result)` when forwarding an existing exception object.
 
 ### Pin anything that must survive another allocation
 
@@ -175,11 +175,11 @@ void list_ensure_capacity(FuncCallState& state, std::int64_t needed)
 }
 ```
 
-Declare how far each parameter's reference may travel with an escape contract on `add_parameter`. `ESC_BORROW` means the callback only reads the reference and does not store it past the call, `ESC_BOUNDED` means it may store the reference in an instance bounded by the argument, and `ESC_GLOBAL` (the default) means it may be stored anywhere, which forces the caller to keep the argument alive for the process lifetime. Choosing the narrowest honest contract is what lets the compiler keep instances in the caller's frame instead of allocating them on the heap.
+Declare how far each parameter's reference may travel with an escape contract on `add_parameter`. `ESC_BORROW` means the callback only reads the reference and does not store it past the call, `ESC_BOUNDED` means it may store the reference in an instance bounded by the argument, `ESC_GLOBAL` (the default) means it may be stored anywhere, and `ESC_RETURN_ALIAS` means it is not stored but may be returned as an alias of the call result. Choosing the narrowest honest contract is what lets the compiler keep instances in the caller's frame instead of allocating them on the heap.
 
 ### Free native resources through one idempotent callback
 
-A type that owns an OS handle should expose `close`, `Dispose` (implementing `IDisposable`), and the engine-discovered `drop` finalizer, all with `ESC_BORROW` and all pointing at the same idempotent function. `drop` runs when the runtime reclaims an unreferenced instance, so it is the only path that fires when script code forgets to dispose.
+A type that owns an OS handle should expose `close`, `dispose` (implementing `IDisposable`), and the engine-discovered `drop` finalizer, all with `ESC_BORROW` and all pointing at the same idempotent function. `drop` runs when the runtime reclaims an unreferenced instance, so it is the only path that fires when script code forgets to dispose.
 
 ```cpp
 namespace
@@ -211,7 +211,7 @@ Native async callbacks receive `AsyncFuncCallState&`. Call `state.defer()` to ob
 
 ### Declare dependencies in metadata, and avoid conditional surfaces
 
-A library that uses another library's symbols declares that dependency in `SHARDLIB_GETMETADATA` with a semantic-version expression. The loader topologically sorts the batch, so a dependency's registration runs before its dependents'. Version expressions require three numeric components and no space after the operator: `1.0.0`, `^1.2.0`, `>=1.0.0 <2.0.0`, `~1.2.3`.
+A library that uses another library's symbols declares that dependency in `SHARDLIB_GETMETADATA` with a semantic-version expression. The loader topologically sorts the batch, so a dependency's registration runs before its dependents'. Version expressions accept constraints such as `1.0.0`, `^1.2.0`, `>=1.0.0 <2.0.0`, `~1.2.3`, and `^0.6.0 || ^0.7.0`. The metadata must also declare `CoreVersion`, the constraint on the ShardScript corelib the library supports, for example `lib.CoreVersion = L"^0.7.0";`; loading fails when the field is missing or unsatisfied.
 
 ```cpp
 SHARDLIB_GETMETADATA(lib)
@@ -219,6 +219,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name        = L"shard.mygraphics";
     lib.Description = L"Sprite and texture binding";
     lib.Version     = L"0.1.0";
+    lib.CoreVersion = L"^0.7.0";
 
     static const shard::ShardLibDependencyInfo dependencies[] =
     {
@@ -233,7 +234,7 @@ SHARDLIB_GETMETADATA(lib)
 Avoid registering members only when an external condition holds: another library being present, a file existing, an environment variable being set. The API is not blocked from doing it, but a symbol surface that changes with the environment makes tooling, diagnostics, and documentation unreliable. Register a stable surface and expose availability through an explicit property or factory method that script code can test.
 
 <Info>
-The framework libraries under `ShardScript.Framework/` (Collections, Mathlib, Linq, Streams, FileSystem) are useful as reference implementations, but their script-level APIs are not documented here yet. Treat them as source examples, not as a stable surface to build against.
+The framework libraries under `ShardScript.Framework/` are useful as reference implementations, but their script-level APIs are not documented here yet. Treat them as source examples, not as a stable surface to build against.
 </Info>
 
 ## When to use

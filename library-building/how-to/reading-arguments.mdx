@@ -163,7 +163,7 @@ When a handler serves an instance of a generic type, the argument's shape is the
 </Warning>
 
 <Info>
-Every parameter carries an `EscapeContract`, and `add_parameter` defaults to `ESC_GLOBAL`. Declare the tightest claim the handler honours: `ESC_BORROW` when the handler only reads the argument for the call, `ESC_BOUNDED` when the value is stored into the receiver, and `ESC_GLOBAL` only when the handler keeps it beyond both. The contract is what lets the engine prove that a handler does not retain a call-scoped reference. See [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts).
+Every parameter carries an `EscapeContract`, and `add_parameter` defaults to `ESC_GLOBAL`. Declare the tightest claim the handler honours: `ESC_BORROW` when the handler only reads the argument for the call, `ESC_BOUNDED` when the value is stored into the receiver, `ESC_RETURN_ALIAS` when it returns the argument as the call result, and `ESC_GLOBAL` only when the handler keeps it beyond both. The contract is what lets the engine prove that a handler does not retain a call-scoped reference. See [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts).
 </Info>
 
 ### 5. Read a parameter list with `get_arguments<T...>()`
@@ -290,6 +290,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name        = L"shard.argdemo";
     lib.Description = L"Argument reading demonstrations";
     lib.Version     = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -363,7 +364,7 @@ func Main() -> void
         letter: char = ArgDemo.first_char("");
         println(letter);
     }
-    catch ex: RuntimeException
+    catch ex: ArgumentOutOfRangeException
     {
         println("raised: " + ex.message);
     }
@@ -385,4 +386,4 @@ func Main() -> void
 - [Working with Objects](/library-building/how-to/working-with-objects) covers reading fields and invoking managed members.
 - [`FuncCallState`](/library-building/reference/func-call-state) is the complete call-state reference.
 - [Native Callback Helpers](/library-building/reference/native-callback-helpers) documents `get_arguments` and the `wrap_native` shape.
-- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts) covers choosing `ESC_BORROW`, `ESC_BOUNDED`, or `ESC_GLOBAL`.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts) covers choosing `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`, or `ESC_RETURN_ALIAS`.

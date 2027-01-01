@@ -16,7 +16,7 @@ The call-state contract solves four problems at once:
 - **Uniform dispatch.** Methods, properties, indexators, operators, constructors, and extension methods all use the same handler type. The only structural difference is whether argument 0 is the receiver.
 - **Argument passing.** The state exposes arguments by index and, when you want the type system to enforce call-local lifetime, as `Borrowed<ObjectInstance>` claims.
 - **Ownership.** Returns go through explicit setters that write into the caller's return destination, or through helpers that hand back a move-only `Heaped<ObjectInstance>` refcount holder. A handler does not allocate a return value and then forget who owns it.
-- **Faults.** Failures are raised with the state's fault API, which allocates, roots, and unwinds a managed exception correctly. A handler does not construct `RuntimeException` by hand, and it does not rely on C++ exceptions for ordinary script errors.
+- **Faults.** Failures are raised with the state's fault API, which allocates, roots, and unwinds a managed exception correctly. A handler does not construct exception structs by hand, and it does not rely on C++ exceptions for ordinary script errors.
 
 ## How it works
 
@@ -207,10 +207,11 @@ if (index < 0 || index >= size)
 }
 ```
 
-- `state.throw_runtime(message)`: a managed `RuntimeException`.
-- `state.throw_argument_null(message)`: a null-argument fault.
-- `state.throw_argument_out_of_range(message)`: an index fault.
+- `state.throw_runtime(message)`: a general `RuntimeException`.
+- `state.throw_argument_null(message)`, `state.throw_argument_out_of_range(message)`, `state.throw_object_disposed(message)`, and the other typed helpers: the matching built-in exception struct.
+- `state.throw_exception(type, message)`: any built-in or library-defined exception struct.
 - `state.propagate(exception)`: re-raise an `ObjectInstance` that is already an exception, typically one returned by `try_invoke_*` or `new_object`.
+- `state.try_propagate(result)`: forward the exception inside a failed `InvokeResult` and return whether it did.
 
 <Warning>
 The runtime converts a thrown `std::exception` into a script error, but it does not catch any other C++ exception. A throw that is not a `std::exception` therefore unwinds out of the handler and corrupts the call stack. Do not use C++ exceptions for ordinary script errors. Validate and call `state.throw_*` or `state.propagate` explicitly.
@@ -318,7 +319,7 @@ Native work must not block the event loop thread. For state shared across concur
 
 **Handlers return `void` and write through the state.** A `void` native is a handler that does not call a return setter.
 
-**`ObjectInstance` is a value handle.** It is a non-owning `(shape, payload, collector)` view passed and returned by value, with `is_null()` for nullness, `ObjectInstance::null()` for the null literal, `get_shape()` and `get_concrete_shape()` for type inspection, and `get_memory()` for direct payload access.
+**`ObjectInstance` is a value handle.** It is a non-owning `(shape, payload, collector)` view passed and returned by value, with `is_null()` for nullness, `ObjectInstance::null()` for the null literal, `get_shape()` and `get_concrete_shape()` for type inspection, and `get_memory()` for direct payload access. `copy_to` writes the value into raw storage or another instance's storage, and `clone()` returns an independent handle (a reference returns itself; a value type gets a fresh heap cell with its payload copied).
 
 **Arguments are borrowed; returns are owned by the runtime.** Read arguments freely; do not `delete`, `free`, or destroy one. Anything you keep past the call must go through `ScopedPin`, `PinBatch`, `state.heaped(...)`, `InvokeResult::take_owned()`, or a counted `store_field`.
 
@@ -351,7 +352,7 @@ state.store_field(ItemsSlot, items);
 - The logic is ordinary application code. A script function already has correct argument, return, and nullability semantics.
 - You only want to expose a thin wrapper over a plain C function. `wrap_native<&Func>` generates the whole handler for you.
 - You need to hold an argument past the call without pinning it. Use `ScopedPin`, `PinBatch`, or `Heaped<ObjectInstance>`; a `Borrowed` claim cannot be widened.
-- You need scoped cleanup of a native resource. Implement `Dispose()` or register a `drop` finalizer so the runtime can release it deterministically.
+- You need scoped cleanup of a native resource. Implement `dispose()` or register a `drop` finalizer so the runtime can release it deterministically.
 
 <Note>
 The libraries shipped in the ShardScript source tree (`ShardScript.Framework/`) are not documented on this site yet. Their source is useful as a worked example of this contract, but not as a documented API.
@@ -368,4 +369,4 @@ The libraries shipped in the ShardScript source tree (`ShardScript.Framework/`) 
 - [Async/Await for Natives](/library-building/how-to/async-await-native): completion shapes, tokens, and resources.
 - [Func Call State Reference](/library-building/reference/func-call-state): the full member list with signatures.
 - [Async Func Call State Reference](/library-building/reference/async-func-call-state): the async handler surface and `AsyncToken`.
-- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `Borrowed`, `Bounded`, `Heaped`, and `ESC_BORROW`/`ESC_BOUNDED`/`ESC_GLOBAL`.
+- [Sink and Escape Contracts](/library-building/reference/sink-and-escape-contracts): `Borrowed`, `Bounded`, `Heaped`, and `ESC_BORROW`/`ESC_BOUNDED`/`ESC_GLOBAL`/`ESC_RETURN_ALIAS`.

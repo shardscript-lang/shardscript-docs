@@ -1,11 +1,11 @@
 ---
 title: Sink and Escape Contracts
-description: "Reference for the two compile-time lifetime systems in ShardScript v0.7.0: EscapeContract (ESC_BORROW, ESC_BOUNDED, ESC_GLOBAL) declared on native symbols, and the Sink wrappers (Borrowed, Bounded, Heaped, sink_upcast) that mirror them in handler code."
+description: "Reference for the two compile-time lifetime systems in ShardScript v0.7.0: EscapeContract (ESC_BORROW, ESC_BOUNDED, ESC_GLOBAL, ESC_RETURN_ALIAS) declared on native symbols, and the Sink wrappers (Borrowed, Bounded, Heaped, sink_upcast) that mirror them in handler code."
 ---
 
 ## Summary
 
-ShardScript tracks how far a reference can travel in two complementary places. On the registration side, every native parameter and receiver carries an `EscapeContract` (`ESC_BORROW`, `ESC_BOUNDED`, or `ESC_GLOBAL`) that says whether the callee may keep the value after the call returns, so the compiler can decide whether the argument may stay in the caller's frame or must be allocated on the heap. In handler code, the `Sink` wrappers (`Borrowed<T>`, `Bounded<T>`, `Heaped<T>`) state the same fact as a type, so moving a value to storage that outlives its source fails to compile.
+ShardScript tracks how far a reference can travel in two complementary places. On the registration side, every native parameter and receiver carries an `EscapeContract` (`ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`, or `ESC_RETURN_ALIAS`) that says whether the callee may keep the value after the call returns or hand it back as the result. In handler code, the `Sink` wrappers (`Borrowed<T>`, `Bounded<T>`, `Heaped<T>`) state the same fact as a type, so moving a value to storage that outlives its source fails to compile.
 
 ## Syntax
 
@@ -18,11 +18,13 @@ enum class EscapeContract
     BORROWED_REFERENCE,
     INSTANCE_BOUNDED,
     GLOBAL,
+    RETURNED_ALIAS,
 };
 
-inline constexpr EscapeContract ESC_BORROW  = EscapeContract::BORROWED_REFERENCE;
-inline constexpr EscapeContract ESC_BOUNDED = EscapeContract::INSTANCE_BOUNDED;
-inline constexpr EscapeContract ESC_GLOBAL  = EscapeContract::GLOBAL;
+inline constexpr EscapeContract ESC_BORROW       = EscapeContract::BORROWED_REFERENCE;
+inline constexpr EscapeContract ESC_BOUNDED      = EscapeContract::INSTANCE_BOUNDED;
+inline constexpr EscapeContract ESC_GLOBAL       = EscapeContract::GLOBAL;
+inline constexpr EscapeContract ESC_RETURN_ALIAS = EscapeContract::RETURNED_ALIAS;
 ```
 
 ```cpp
@@ -71,6 +73,7 @@ SymbolBuilder<AccessorSymbol>&    set_instance_escape(EscapeContract escapeContr
 | `ESC_BORROW` | `BORROWED_REFERENCE` | The callee reads or mutates the value only while the call runs. Nothing retains it. | The argument and the receiver may stay in the caller's frame. |
 | `ESC_BOUNDED` | `INSTANCE_BOUNDED` | The callee stores the value into its own instance: the receiver, or the object a static factory builds. The value lives exactly as long as that instance does. | On a method, the argument stays in the caller's frame while the receiver is frame-resident, and is heap allocated when the receiver escapes. On a constructor, the argument is heap allocated. |
 | `ESC_GLOBAL` | `GLOBAL` | The value may become reachable from anywhere: static state, an async continuation, a returned opaque reference. | The argument is heap allocated on every call. |
+| `ESC_RETURN_ALIAS` | `RETURNED_ALIAS` | The callee does not store the value, but may return it or an alias of it as the call result. | The argument is not stored by the call; its escape follows the call result, so it stays in the caller's frame while the result does and is heap allocated when the result escapes. |
 
 The default for every parameter, and for the receiver, is `ESC_GLOBAL`. Every `add_parameter` overload defaults its third argument to `EscapeContract::GLOBAL`, a receiver with no `set_instance_escape` call is `ESC_GLOBAL`, and a native call whose parameter index has no declared parameter is treated as `ESC_GLOBAL` too.
 
@@ -124,7 +127,7 @@ Conversion direction is one-way: a stronger rank implicitly converts to a weaker
 
 **What each contract costs the caller.** The declaration is a promise the compiler relies on, and declaring a wider contract than the handler needs costs every call an allocation:
 
-- A native parameter declared wider than `ESC_BORROW` forces that argument to be heap allocated before the call. `ESC_BOUNDED` is narrower than `ESC_GLOBAL`: the argument still stays in the caller's frame while the receiver does, and is heap allocated only when the receiver escapes or the object the call builds cannot stay in that frame.
+- A native parameter declared wider than `ESC_BORROW` forces that argument to be heap allocated before the call. `ESC_BOUNDED` is narrower than `ESC_GLOBAL`: the argument still stays in the caller's frame while the receiver does, and is heap allocated only when the receiver escapes or the object the call builds cannot stay in that frame. `ESC_RETURN_ALIAS` behaves like `ESC_BORROW` for storage, with the extra link that the aliased argument follows the result's escape.
 - For a native method, any parameter wider than `ESC_BORROW` also forces the receiver to the heap for that call, because the receiver must outlive the value it stores.
 - For a native constructor, any parameter wider than `ESC_BORROW`, including `ESC_BOUNDED`, forces that argument to the heap, and `set_instance_escape` wider than `ESC_BORROW` forces the constructed instance to the heap.
 - On `set_instance_escape`, only `ESC_BORROW` versus anything wider is meaningful: a wider value says the receiver may outlive the call.
@@ -132,7 +135,7 @@ Conversion direction is one-way: a stronger rank implicitly converts to a weaker
 
 For the compiler's side of those decisions, see [Compiler Pipeline](/implementation-details/compiler-pipeline).
 
-**Choosing a contract.** State the narrowest contract that is true. Primitives, scalars, and read-only views belong on `ESC_BORROW`; leaving `add_parameter(L"step", intType, ESC_GLOBAL)` is a bug that forces a heap allocation on every call. Use `ESC_BOUNDED` when a method or lazy factory stores a reference argument (a source, predicate, selector, or item) into the receiver or a newly built object. Reserve `ESC_GLOBAL` for genuine global or unbounded escapes: storing into static state, capturing into an async continuation, or returning an opaque generic or reference argument directly. An under-broad contract is a use-after-free; an over-broad `ESC_GLOBAL` is a wasted heap allocation.
+**Choosing a contract.** State the narrowest contract that is true. Primitives, scalars, and read-only views belong on `ESC_BORROW`; leaving `add_parameter(L"step", intType, ESC_GLOBAL)` is a bug that forces a heap allocation on every call. Use `ESC_BOUNDED` when a method or lazy factory stores a reference argument (a source, predicate, selector, or item) into the receiver or a newly built object. Use `ESC_RETURN_ALIAS` for a fluent method or pass-through call that returns the receiver or an argument unchanged, such as `return this;`; it tells the compiler the result may alias that value without claiming the callee stores it. Reserve `ESC_GLOBAL` for genuine global or unbounded escapes: storing into static state, capturing into an async continuation, or returning an opaque generic or reference argument that aliases nothing declared. An under-broad contract is a use-after-free; an over-broad `ESC_GLOBAL` is a wasted heap allocation.
 
 **What the Sink wrappers guarantee.** The `Sink` types are a compile-time discipline, not a runtime mechanism. A `Borrowed<T>` cannot be passed where a `Bounded<T>` or `Heaped<T>` is required, so the "promotion" has to be explicit:
 
@@ -286,7 +289,7 @@ func Place() -> void
 
 ## Source
 
-- [`ShardScript/include/shard/ReferenceContract.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/ReferenceContract.hpp): `EscapeContract` and `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`.
+- [`ShardScript/include/shard/ReferenceContract.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/ReferenceContract.hpp): `EscapeContract` and `ESC_BORROW`, `ESC_BOUNDED`, `ESC_GLOBAL`, `ESC_RETURN_ALIAS`.
 - [`ShardScript/include/shard/libframework/Sink.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/libframework/Sink.hpp) and [`Sink.impl.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/libframework/Sink.impl.hpp): `SinkRank`, `Borrowed`, `Bounded`, `Heaped`, `sink_upcast`.
 - [`ShardScript/include/shard/libframework/FuncCallState.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/libframework/FuncCallState.hpp): `borrow_argument`, `store_field`, `heaped`, `new_object_into`.
 - [`ShardScript/include/shard/semantic/SymbolBuilder.hpp`](https://github.com/shardscript-lang/ShardScript/blob/main/ShardScript/include/shard/semantic/SymbolBuilder.hpp): `add_parameter` and `set_instance_escape`.

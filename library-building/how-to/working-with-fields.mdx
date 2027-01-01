@@ -206,6 +206,7 @@ SHARDLIB_GETMETADATA(lib)
     lib.Name = L"shard.sensors";
     lib.Description = L"Demonstrates native field access.";
     lib.Version = L"1.0.0";
+    lib.CoreVersion = L"^0.7.0";
 }
 
 SHARDLIB_ENTRYPOINT(context)
@@ -254,8 +255,8 @@ using sensors;
 
 func Main() -> void
 {
-    first: sensors.Sensor = new sensors.Sensor("alpha");
-    second: sensors.Sensor = new sensors.Sensor("beta");
+    first: Sensor = new Sensor("alpha");
+    second: Sensor = new Sensor("beta");
 
     println(first.read());
     println(second.read());

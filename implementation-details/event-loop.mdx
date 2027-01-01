@@ -112,7 +112,7 @@ reference, which is how it resumes frames and raises exceptions.
 | `completed`, `status`, `observed` | Whether the state has settled, as which of the three `TaskStatus` values, and whether anyone consumed the outcome. |
 | `result`, `exception` | The settled payload. |
 | `waiters` | Frames suspended at `await` on this state. |
-| `continuations` | `ContinueWith` registrations waiting for this state to settle. |
+| `continuations` | `continue_with` registrations waiting for this state to settle. |
 
 `AsyncRuntime`'s bookkeeping fields:
 
@@ -142,20 +142,21 @@ reference, which is how it resumes frames and raises exceptions.
 
 ## Exceptions / Errors
 
-Async faults become `RuntimeException` instances. The messages the async machinery raises are:
+Async faults use the typed exception structs. The exception type and message the async machinery
+raises are:
 
-| Condition | Message |
-| --- | --- |
-| `await` on something that is not a `Task` | `await target is not a Task` |
-| `ContinueWith` on something that is not a `Task` | `ContinueWith target is not a Task` |
-| A suspended frame wakes after its state was already reclaimed | `awaited task state is no longer available` |
-| A sync frame waits on a task that does not settle | `deadlock: awaited task never completed` |
-| A frame waits on children that do not settle | `deadlock: async children never completed` |
-| A parent unwinds while children are outstanding | `async operation was abandoned` |
-| A native async handler returns without completing or taking a token | `Native async method returned without completing or deferring its task` |
-| A native async handler throws a C++ exception | the exception's `what()` text |
-| A native async handler throws a non-`std::exception` | `Native async callback threw an unknown exception` |
-| An `AsyncToken` is destroyed without being completed | `Asynchronous operation was abandoned` |
+| Condition | Exception type | Message |
+| --- | --- | --- |
+| `await` on something that is not a `Task` | `InvalidOperationException` | `await target is not a Task` |
+| `continue_with` on something that is not a `Task` | `InvalidOperationException` | `ContinueWith target is not a Task` |
+| A suspended frame wakes after its state was already reclaimed | `InvalidOperationException` | `awaited task state is no longer available` |
+| A sync frame waits on a task that does not settle | `RuntimeException` | `deadlock: awaited task never completed` |
+| A frame waits on children that do not settle | `RuntimeException` | `deadlock: async children never completed` |
+| A parent unwinds while children are outstanding | `RuntimeException` | `async operation was abandoned` |
+| A native async handler returns without completing or taking a token | `RuntimeException` | `Native async method returned without completing or deferring its task` |
+| A native async handler throws a C++ exception | `RuntimeException` | the exception's `what()` text |
+| A native async handler throws a non-`std::exception` | `RuntimeException` | `Native async callback threw an unknown exception` |
+| An `AsyncToken` is destroyed without being completed | `RuntimeException` | `Asynchronous operation was abandoned` |
 
 <Note>
 `AsyncToken::defer()` throws `std::logic_error("native async operation was already completed or
@@ -196,9 +197,9 @@ handle, then calls the callback if the request was not cancelled. The close call
 request again (idempotently), runs `cancel` when the timer was closed before firing, and frees the
 request. The handle is closed *before* the callback returns, so a completion only queues work and the loop does not re-enter the VM from inside libuv.
 
-### `Task.Delay` schedules a timer and returns immediately
+### `Task.delay` schedules a timer and returns immediately
 
-`Task.Delay(milliseconds)` is a synchronous native meeting the `FuncCallState` contract, not an async
+`Task.delay(milliseconds)` is a synchronous native meeting the `FuncCallState` contract, not an async
 frame. It calls `AsyncRuntime::delay`, which:
 
 1. Allocates a `__TaskState`, roots it, and wraps it in a `Task`.
@@ -206,14 +207,14 @@ frame. It calls `AsyncRuntime::delay`, which:
 3. Calls `eventLoop->schedule_timer(timeout, &delay_timer_elapsed, delay, &delay_timer_cancelled)`.
 
 `delay_timer_elapsed` calls `complete_state`, which is the settle path described below;
-`delay_timer_cancelled` drops the root instead. Because the call returns immediately, a discarded `Task.Delay` is a task that nothing awaits: it is not a child frame, so frame exit does not wait for
+`delay_timer_cancelled` drops the root instead. Because the call returns immediately, a discarded `Task.delay` is a task that nothing awaits: it is not a child frame, so frame exit does not wait for
 it, and the program can finish first.
 
 ### The task table and the runnable queue
 
 `tasks` is keyed by the task state's payload address. A managed async call creates a child
 `CallStackFrame` (`frameOwned = true`) with its async state set to that key, and registers a record
-with `child` and `parent` filled in. Externally completed tasks (`Task.Delay`, a `TaskCompletionSource<T>`, a native async method) get a record only when something awaits or observes
+with `child` and `parent` filled in. Externally completed tasks (`Task.delay`, a `TaskCompletionSource<T>`, a native async method) get a record only when something awaits or observes
 them (`ensure_record`), which also roots the state for the duration.
 
 A frame that suspends at `await` is appended to the record's `waiters` and skips the queue: it is not
@@ -238,7 +239,7 @@ saved offset.
 
 `AsyncRuntime::complete_status` is the only place a task settles. It:
 
-1. Returns immediately if the record is already completed, so a second `SetResult`, `SetException` or
+1. Returns immediately if the record is already completed, so a second `set_result`, `set_exception` or
    token completion is ignored.
 2. Drops the state's root. Completion is the one point every path reaches, including synchronous
    native callbacks, tokens and timers.
@@ -271,9 +272,9 @@ After the wait, `take_unobserved_fault` rethrows a completed child fault that we
 faulted child that *was* observed is forgotten. When a frame unwinds instead, `abandon_children`
 faults, detaches and destroys its children, so a child cannot outlive the storage its parent owned.
 
-### `ContinueWith` and pending continuations
+### `continue_with` and pending continuations
 
-`ContinueWith` is a static extension method on the root-namespace `Task` and `Task<T>`. It allocates a
+`continue_with` is a static extension method on the root-namespace `Task` and `Task<T>`. It allocates a
 result state with the source state's shape and registers a `TaskContinuation` on the source record.
 If the source is already completed, the continuation is queued immediately. `run_pending_continuation`
 resolves the capture box's `Invoke`, invokes it through `VirtualMachine::try_invoke`, and completes or
@@ -306,8 +307,8 @@ uv_loop_t* loop = static_cast<uv_loop_t*>(state.get_vm().get_async().get_event_l
 
 CPU-bound work is not offloaded: it runs on the loop thread like everything else, so heavy
 computation belongs in a native library that the script calls, not in an async task. Asynchronous
-work uses the root-namespace types `Task`, `Task<T>`, `Task.Delay(ms)`, `ContinueWith`,
-`TaskCompletionSource<T>` with a lowercase `.task` property, and `Action`.
+work uses the root-namespace types `Task`, `Task<T>`, `Task.delay(ms)`, `continue_with`,
+`TaskCompletionSource<T>` with a lowercase `.task` property, and `Action` from the standard delegate family.
 
 ## Examples
 
@@ -318,21 +319,21 @@ using stdio;
 
 async func Fetch(value: int) -> int
 {
-    await Task.Delay(10);
+    await Task.delay(10);
     return value;
 }
 
 func Main() -> void
 {
     pending: Task<int> = Fetch(7);
-    chained: Task<int> = pending.ContinueWith(| | => println(3));
+    chained: Task<int> = pending.continue_with(| | => println(3));
 
-    int value = await chained;
+    value: int = await chained;
     println(value);
 }
 ```
 
-`Fetch` runs until its `await`, suspends, and returns a `Task<int>` to `Main`. `ContinueWith` records
+`Fetch` runs until its `await`, suspends, and returns a `Task<int>` to `Main`. `continue_with` records
 the continuation while the delay is still outstanding. `await chained` pumps the loop: the timer
 settles the delay state, which makes `Fetch` runnable; its return settles the state that `chained`
 projects, its continuation prints `3`, and the awaited value is `7`.
@@ -383,7 +384,7 @@ VM resumes the waiting frame from its own pump.
 
 - [Virtual Machine Internals](/implementation-details/virtual-machine): frames, `execute_await` and `pump_async_once`.
 - [Async Functions](/syntax/async/async-functions): the language-level `async func` and `await`.
-- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.Delay`, `ContinueWith` and `TaskCompletionSource<T>`.
+- [Tasks](/syntax/async/tasks): `Task`, `Task<T>`, `Task.delay`, `continue_with` and `TaskCompletionSource<T>`.
 - [Cooperative Multitasking](/syntax/async/cooperative-multitasking): the execution model this loop implements.
 - [AsyncFuncCallState](/library-building/reference/async-func-call-state): the native async handler contract.
 
@@ -393,6 +394,7 @@ VM resumes the waiting frame from its own pump.
 - `ShardScript/src/runtime/EventLoop.cpp` (`EventLoopImpl`, timer lifecycle and loop teardown): [github.com/shardscript-lang/ShardScript](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript/src/runtime/EventLoop.cpp)
 - `ShardScript/include/shard/runtime/AsyncRuntime.hpp` (task table, runnable queue and `AsyncRuntime` API): [github.com/shardscript-lang/ShardScript](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript/include/shard/runtime/AsyncRuntime.hpp)
 - `ShardScript/src/runtime/VirtualMachine_Async.cpp` (`delay`, `continue_with`, `pump_async_once`, `wait_for_task`, `wait_for_children`, `abandon_children`): [github.com/shardscript-lang/ShardScript](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript/src/runtime/VirtualMachine_Async.cpp)
-- `ShardScript/src/semantic/components/AsyncTypes.cpp` (root-namespace `Task`, `Task<T>`, `Task.Delay`, `ContinueWith`, `TaskCompletionSource<T>`, `Action`): [github.com/shardscript-lang/ShardScript](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript/src/semantic/components/AsyncTypes.cpp)
+- `ShardScript/src/semantic/components/AsyncTypes.cpp` (root-namespace `Task`, `Task<T>`, `Task.delay`, `continue_with`, `TaskCompletionSource<T>`): [github.com/shardscript-lang/ShardScript](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript/src/semantic/components/AsyncTypes.cpp)
+- `ShardScript/src/semantic/components/Delegates.cpp` (root-namespace `Action`, `Func`, and `Predicate` families): [github.com/shardscript-lang/ShardScript](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript/src/semantic/components/Delegates.cpp)
 - `ShardScript/src/libframework/AsyncFuncCallState.cpp` (`AsyncFuncCallState` and `AsyncToken`): [github.com/shardscript-lang/ShardScript](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript/src/libframework/AsyncFuncCallState.cpp)
 - `ShardScript/src/gmt/Allocator.cpp` (mimalloc-backed `gmt::mem_alloc` and `uv_replace_allocator`): [github.com/shardscript-lang/ShardScript](https://github.com/shardscript-lang/ShardScript/blob/master/ShardScript/src/gmt/Allocator.cpp)
